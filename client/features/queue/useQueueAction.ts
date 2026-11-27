@@ -3,6 +3,21 @@ import { useState } from 'react'
 import { message } from '@/i18n/messages'
 import { useQueue, useQueueStore } from './hooks'
 import type { QueueCommand } from './types'
+import type { TrackListItem } from '@/features/tracks/types'
+import { createOccurrence } from './commands'
+
+export function useAppendTrack(track: TrackListItem) {
+  const state = useQueue()
+  const { run, feedback } = useQueueAction()
+  const disabled = !track.audio || state.status !== 'ready' || state.canonical.entries.length >= 100
+
+  function add() {
+    if (disabled) return
+    void run({ type: 'append', entries: [createOccurrence(track)] }, message('trackAddedToQueue'))
+  }
+
+  return { add, disabled, feedback }
+}
 
 /** Keep transport feedback beside the action that initiated the mutation. */
 export function useQueueAction() {

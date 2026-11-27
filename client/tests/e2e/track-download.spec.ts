@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { openTrackActions } from './track-actions'
 
 test('downloads from catalogue, track page and fullscreen player without interrupting playback', async ({ page }) => {
   await page.goto('/login?returnTo=/tracks')
@@ -22,7 +23,8 @@ test('downloads from catalogue, track page and fullscreen player without interru
     expect(download.url()).toMatch(/\/api\/tracks\/[a-f0-9]{24}\/download$/)
     expect(page.url()).toBe(before)
   }
-  await downloadFrom(page.locator('.MuiCard-root').filter({ has: track2 }).getByRole('link', { name: 'Скачать трек' }))
+  const menu = await openTrackActions(page, 'Track 2')
+  await downloadFrom(menu.getByRole('menuitem', { name: 'Скачать трек' }))
   await expect(audio).toHaveAttribute('src', /track-1\.mp3$/)
   await expect(footer.getByText('1 / 3', { exact: true })).toBeVisible()
   await expect.poll(() => audio.evaluate((node: HTMLAudioElement) => !node.paused)).toBe(true)

@@ -427,6 +427,7 @@
     "deselectAll": "Deselect all",
     "youSelectedMoreTracksThanThereIsSpaceFor": "You selected more tracks than there is space for. Deselect some rows.",
     "select335": "Select {p0}",
+    "selectTracks": "Select tracks",
     "searchByTitleOrArtist": "Search by title or artist",
     "clearSearch": "Clear search",
     "cataloguePlaybackHint": "Play starts the selected track. If it is already in the queue, the player uses that entry; otherwise, it adds just that track. If the queue is full, you can choose to play it once without adding it.",

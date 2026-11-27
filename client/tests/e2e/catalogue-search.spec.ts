@@ -89,3 +89,56 @@ test('retries failed pages, clears search, and restores filters with back and fo
   await expect(page).toHaveURL(/\/tracks$/)
   await expect(page.getByRole('link', { name: 'Track 1', exact: true })).toBeVisible()
 })
+
+test('keeps long track rows usable with the keyboard on a narrow screen', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 740 })
+  const name = 'Very long track title '.repeat(8).trim()
+  const artist = 'Very long artist name '.repeat(8).trim()
+  await page.route('**/api/tracks/search?*', (route) => route.fulfill({
+    json: { items: [{ ...track(1, name), artist }], nextCursor: null },
+  }))
+  await page.goto('/tracks?query=long')
+  const title = page.getByRole('link', { name, exact: true })
+  const trigger = page.getByRole('button', { name: `Другие действия: ${name}`, exact: true })
+  const selection = page.getByRole('button', { name: 'Выбрать треки', exact: true })
+  const checkbox = page.getByRole('checkbox', { name: `Выбрать ${name}`, exact: true })
+  const menu = page.getByRole('menu')
+
+  await expect(title).toBeVisible()
+  await expect(checkbox).toHaveCount(0)
+  await selection.press('Space')
+  await expect(selection).toHaveAttribute('aria-pressed', 'true')
+  await checkbox.press('Space')
+  await expect(checkbox).toBeChecked()
+  await page.keyboard.press('Tab')
+  await expect(title).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(trigger).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(menu.getByRole('menuitem', { name: 'Войти, чтобы добавить в избранное' })).toBeFocused()
+  await page.keyboard.press('ArrowDown')
+  await expect(menu.getByRole('menuitem', { name: 'Скачать трек' })).toBeFocused()
+  const queueAction = menu.getByRole('menuitem', { name: 'Добавить в очередь' })
+  await expect(queueAction).toBeEnabled()
+  await page.keyboard.press('ArrowDown')
+  await expect(queueAction).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(trigger).toBeFocused()
+
+  const artistText = page.getByText(artist, { exact: true })
+  const menuLeft = (await trigger.boundingBox())!.x
+  for (const text of [title, artistText]) {
+    const box = (await text.boundingBox())!
+    expect(box.width).toBeGreaterThan(80)
+    expect(box.x + box.width).toBeLessThanOrEqual(menuLeft)
+  }
+  await expect.poll(() => page.evaluate(() => {
+    const root = document.documentElement
+    return root.scrollWidth - root.clientWidth
+  })).toBeLessThanOrEqual(0)
+
+  await selection.press('Space')
+  await expect(checkbox).toHaveCount(0)
+  await selection.press('Space')
+  await expect(checkbox).not.toBeChecked()
+})

@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { addTrackToQueue, trackActionsTrigger } from './track-actions'
 
 async function signIn(page: import('@playwright/test').Page) {
   await page.goto('/login?returnTo=/tracks')
@@ -21,7 +22,7 @@ test('queue drawer supports reorder, occurrence playback, remove and confirmed c
   await panel.getByRole('button', { name: 'Закрыть' }).click()
 
   const add = page.waitForResponse((response) => response.url().endsWith('/api/queue') && response.request().method() === 'PUT')
-  await page.getByRole('main').getByRole('button', { name: 'Добавить в очередь: Track 4' }).click()
+  await addTrackToQueue(page, 'Track 4')
   expect((await add).status()).toBe(200)
   await footer.getByRole('button', { name: /Открыть очередь/ }).click()
   await expect(panel.getByText('4 / 100 треков')).toBeVisible()
@@ -45,6 +46,7 @@ test('queue drawer supports reorder, occurrence playback, remove and confirmed c
 
 test('bulk selection adds entries and confirms replacement of a nonempty queue', async ({ page }) => {
   await signIn(page)
+  await page.getByRole('button', { name: 'Выбрать треки', exact: true }).click()
   await page.getByRole('main').getByRole('checkbox', { name: 'Выбрать Track 5' }).check()
   await page.getByRole('main').getByRole('checkbox', { name: 'Выбрать Track 6' }).check()
   const append = page.waitForResponse((response) => response.url().endsWith('/api/queue') && response.request().method() === 'PUT')
@@ -67,6 +69,7 @@ test('bulk selection adds entries and confirms replacement of a nonempty queue',
 test('replacement confirmation traps keyboard focus, cancels with Escape and restores the trigger', async ({ page }) => {
   await signIn(page)
   const main = page.getByRole('main')
+  await page.getByRole('button', { name: 'Выбрать треки', exact: true }).click()
   await main.getByRole('checkbox', { name: 'Выбрать Track 5', exact: true }).check()
   const trigger = main.getByRole('button', { name: 'Заменить выбранными', exact: true })
   let writes = 0
@@ -101,9 +104,8 @@ test('shows failed additions beside their row and confirms successful additions'
     else await route.continue()
   })
   const main = page.getByRole('main')
-  const button = main.getByRole('button', { name: 'Добавить в очередь: Track 4', exact: true })
-  const row = main.locator('.MuiCard-root').filter({ has: page.getByRole('button', { name: 'Добавить в очередь: Track 4', exact: true }) })
-  await button.click()
+  const row = main.locator('.MuiCard-root').filter({ has: trackActionsTrigger(page, 'Track 4') })
+  await addTrackToQueue(page, 'Track 4')
   await expect(row.getByRole('alert')).toBeVisible()
   await expect(row.getByRole('status')).toHaveCount(0)
   await page.unroute('**/api/queue')
@@ -113,9 +115,8 @@ test('shows failed additions beside their row and confirms successful additions'
   await expect(panel.getByText('4 / 100 треков')).toBeVisible()
   await panel.getByRole('button', { name: 'Закрыть', exact: true }).click()
   await expect(row.getByRole('alert')).toHaveCount(0)
-  const added = main.getByRole('button', { name: 'Добавить в очередь: Track 5', exact: true })
-  await added.click()
-  await expect(main.locator('.MuiCard-root').filter({ has: page.getByRole('button', { name: 'Добавить в очередь: Track 5', exact: true }) }).getByRole('status')).toHaveText('Трек добавлен в очередь.')
+  await addTrackToQueue(page, 'Track 5')
+  await expect(main.locator('.MuiCard-root').filter({ has: trackActionsTrigger(page, 'Track 5') }).getByRole('status')).toHaveText('Трек добавлен в очередь.')
 })
 
 test('refuses a stale replacement confirmation after another tab changes the queue', async ({ page, context }) => {
@@ -124,10 +125,11 @@ test('refuses a stale replacement confirmation after another tab changes the que
   await other.goto('/tracks')
   await expect(other.getByRole('contentinfo').getByRole('button', { name: 'Открыть очередь, 3 из 100', exact: true })).toBeVisible()
   const main = page.getByRole('main')
+  await page.getByRole('button', { name: 'Выбрать треки', exact: true }).click()
   await main.getByRole('checkbox', { name: 'Выбрать Track 5', exact: true }).check()
   await main.getByRole('button', { name: 'Заменить выбранными', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: 'Заменить выбранными' })
-  await other.getByRole('main').getByRole('button', { name: 'Добавить в очередь: Track 4', exact: true }).click()
+  await addTrackToQueue(other, 'Track 4')
   await expect(dialog).toContainText('4 вхождений')
   let writes = 0
   page.on('request', request => { if (request.url().endsWith('/api/queue') && request.method() === 'PUT') writes++ })
@@ -166,7 +168,7 @@ test('account queue changes notify another tab without replacing its active iden
   await secondPanel.getByRole('button', { name: 'Закрыть' }).click()
 
   const update = page.waitForResponse((response) => response.url().endsWith('/api/queue') && response.request().method() === 'PUT')
-  await page.getByRole('main').getByRole('button', { name: 'Добавить в очередь: Track 4' }).click()
+  await addTrackToQueue(page, 'Track 4')
   expect((await update).status()).toBe(200)
   await secondFooter.getByRole('button', { name: /Открыть очередь/ }).click()
   await expect(secondPanel.getByText('4 / 100 треков')).toBeVisible()

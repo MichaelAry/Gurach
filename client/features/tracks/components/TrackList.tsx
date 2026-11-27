@@ -18,6 +18,7 @@ export function TrackList({ tracks }: { tracks: TrackListItem[] }) {
 
   const queue = useQueue()
   const action = useQueueAction()
+  const [selectionEnabled, setSelectionEnabled] = useState(false)
   const [replacement, setReplacement] = useState<{ entries: QueueEntry[]; revision: number } | null>(null)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const selected = useMemo(() => tracks.filter((track) => selectedIds.has(track._id) && track.audio), [tracks, selectedIds])
@@ -36,11 +37,19 @@ export function TrackList({ tracks }: { tracks: TrackListItem[] }) {
 
   return (
     <Stack direction="column" spacing={2}>
-      <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
-        <Typography variant="body2" aria-live="polite">{lt('selection', { count: selected.length, remaining })}</Typography>
-        <Button size="small" disabled={!selected.length || disabled || selected.length > remaining} onClick={() => void bulk('append')}>{lt('addSelected')}</Button>
-        <Button size="small" disabled={!selected.length || disabled} onClick={() => void bulk('replace')}>{lt('replaceWithSelected')}</Button>
-        {selectedIds.size > 0 && <Button size="small" onClick={() => setSelectedIds(new Set())}>{lt('deselectAll')}</Button>}
+      <Stack direction="row" sx={{ gap: 1, alignItems: 'center', flexWrap: 'wrap' }}>
+        <Button size="small" variant="outlined" aria-pressed={selectionEnabled} onClick={() => {
+          setSelectionEnabled(!selectionEnabled)
+          if (selectionEnabled) setSelectedIds(new Set())
+        }}>{lt('selectTracks')}</Button>
+        {selectionEnabled && (
+          <>
+            <Typography variant="body2" aria-live="polite">{lt('selection', { count: selected.length, remaining })}</Typography>
+            <Button size="small" disabled={!selected.length || disabled || selected.length > remaining} onClick={() => void bulk('append')}>{lt('addSelected')}</Button>
+            <Button size="small" disabled={!selected.length || disabled} onClick={() => void bulk('replace')}>{lt('replaceWithSelected')}</Button>
+            {selectedIds.size > 0 && <Button size="small" onClick={() => setSelectedIds(new Set())}>{lt('deselectAll')}</Button>}
+          </>
+        )}
       </Stack>
       {!replacement && <ActionFeedback {...action.feedback} />}
       <ConfirmDialog open={Boolean(replacement)} title={lt('replaceWithSelected')} confirmLabel={lt('replaceWithSelected')}
@@ -50,7 +59,7 @@ export function TrackList({ tracks }: { tracks: TrackListItem[] }) {
       </ConfirmDialog>
       {selected.length > remaining && <Alert severity="warning">{lt('youSelectedMoreTracksThanThereIsSpaceFor')}</Alert>}
       {tracks.map((track) => (
-        <TrackRow key={track._id} track={track} selectionEnabled selected={selectedIds.has(track._id)}
+        <TrackRow key={track._id} track={track} selectionEnabled={selectionEnabled} selected={selectedIds.has(track._id)}
           onSelectionChange={(checked) => setSelectedIds((old) => { const next = new Set(old); if (checked) next.add(track._id); else next.delete(track._id); return next })} />
       ))}
     </Stack>

@@ -1,12 +1,11 @@
 import { expect, test } from '@playwright/test'
+import { addTrackToQueue } from './track-actions'
 
 test('seeds fifty automatic tracks and keeps manual additions in FIFO order before the random remainder', async ({ page }) => {
   await page.goto('/tracks')
-  await expect(page.getByRole('button', { name: 'Добавить в очередь: Track 5', exact: true })).toBeEnabled()
   await page.getByRole('button', { name: 'Играть Track 1', exact: true }).click()
-  await page.getByRole('button', { name: 'Добавить в очередь: Track 5', exact: true }).click()
-  await expect(page.getByRole('button', { name: 'Добавить в очередь: Track 6', exact: true })).toBeEnabled()
-  await page.getByRole('button', { name: 'Добавить в очередь: Track 6', exact: true }).click()
+  await addTrackToQueue(page, 'Track 5')
+  await addTrackToQueue(page, 'Track 6')
   const footer = page.getByRole('contentinfo')
   await footer.getByRole('button', { name: /Открыть очередь/ }).click()
   const panel = page.getByRole('region', { name: 'Очередь воспроизведения' })
@@ -32,7 +31,7 @@ test('persists guest queue across reload, restores paused and imports by an expl
   await page.goto('/tracks')
   await expect(page.getByRole('button', { name: 'Играть Track 1', exact: true })).toBeVisible()
   const footer = page.getByRole('contentinfo'), audio = page.locator('audio')
-  await page.getByRole('button', { name: 'Добавить в очередь: Track 1', exact: true }).click()
+  await addTrackToQueue(page, 'Track 1')
   await page.getByRole('button', { name: 'Играть Track 1', exact: true }).click()
   await expect(footer.getByText('1 / 51', { exact: true })).toBeVisible()
   await expect.poll(() => audio.evaluate((node: HTMLAudioElement) => !node.paused)).toBe(true)
@@ -113,7 +112,7 @@ test('falls back to a visible per-tab in-memory queue when browser storage write
 
 test('keeps guest and account queues separate across account A and B', async ({ page }) => {
   await page.goto('/tracks')
-  await page.getByRole('button', { name: 'Добавить в очередь: Track 20', exact: true }).click()
+  await addTrackToQueue(page, 'Track 20')
   await page.getByRole('button', { name: 'Играть Track 20', exact: true }).click()
   await expect(page.getByRole('contentinfo').getByText('1 / 51', { exact: true })).toBeVisible()
   await page.getByRole('link', { name: 'Войти' }).first().click()
