@@ -4,11 +4,13 @@ import { getLocale } from '@/i18n/server'
 import { FormValidation } from '@/i18n/FormValidation'
 import { LocaleProvider } from '@/i18n/LocaleProvider'
 import localFont from 'next/font/local'
+import { cookies } from 'next/headers'
 
 import { AppThemeProvider } from '@/theme/AppThemeProvider'
+import { themeCookie } from '@/theme/preference'
 import './globals.css'
 
-// The locale cookie determines <html lang> before the document can render.
+// Apply the saved locale and theme on the initial render.
 // Allow this root layout to wait for the request with Cache Components enabled.
 export const instant = false
 
@@ -23,12 +25,15 @@ const onest = localFont({
 })
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
-  const locale = await getLocale()
+  const [locale, cookieStore] = await Promise.all([getLocale(), cookies()])
+  const mode = cookieStore.get(themeCookie)?.value === 'dark' ? 'dark' : 'light'
   return (
-    <html data-scroll-behavior="smooth" lang={locale} className={onest.variable}>
+    <html data-scroll-behavior="smooth" data-theme={mode} lang={locale} className={onest.variable}>
       <body suppressHydrationWarning>
         <AppRouterCacheProvider>
-          <LocaleProvider initialLocale={locale}><AppThemeProvider><FormValidation />{children}</AppThemeProvider></LocaleProvider>
+          <LocaleProvider initialLocale={locale}>
+            <AppThemeProvider initialMode={mode}><FormValidation />{children}</AppThemeProvider>
+          </LocaleProvider>
         </AppRouterCacheProvider>
       </body>
     </html>

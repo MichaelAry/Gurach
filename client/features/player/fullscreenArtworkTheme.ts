@@ -30,7 +30,8 @@ function expressiveAccent(candidates: readonly RGB[], background: RGB, fallback:
   return best
 }
 
-export function fullscreenArtworkTheme(theme: Theme, { colors: [main, glow, edge], accentCandidates, dark }: ArtworkPalette) {
+export function fullscreenArtworkTheme(theme: Theme, { colors: [main, glow, edge], accentCandidates, dark: darkCover }: ArtworkPalette) {
+  const dark = theme.palette.mode === 'dark' || darkCover
   const tone = dark ? 'dark' : 'light'
   const neutral = dark ? black : white
   const ink = dark ? white : black

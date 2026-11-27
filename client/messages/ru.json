@@ -5,7 +5,9 @@
     "favorites": "Избранное",
     "friends": "Друзья",
     "back": "Назад",
-    "language": "Язык"
+    "language": "Язык",
+    "switchToDarkTheme": "Включить тёмную тему",
+    "switchToLightTheme": "Включить светлую тему"
   },
   "home": {
     "fromFriends": "От друзей",

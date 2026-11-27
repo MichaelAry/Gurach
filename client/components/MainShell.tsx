@@ -8,6 +8,7 @@ import CloseRounded from '@mui/icons-material/CloseRounded'
 import { Navbar } from './navbar/Navbar'
 import { BackButton } from '@/features/navigation/components/BackButton'
 import { LanguageSwitcher } from './LanguageSwitcher'
+import { ThemeSwitcher } from './ThemeSwitcher'
 import { SessionControls } from '@/features/auth/SessionControls'
 import { NotificationIndicator } from '@/features/notifications/NotificationIndicator'
 import { NotificationCountProvider } from '@/features/notifications/NotificationCountProvider'
@@ -37,7 +38,7 @@ function SiteShell({ pathname, children }: { pathname: string; children: ReactNo
  <Box component="header" sx={{ borderBottom: '1px solid', borderColor: 'divider' }}>
   <Box sx={{ ...container, display: 'flex', alignItems: 'center', gap: 2, minHeight: 64 }}>
    <Typography component={Link} href="/" sx={{ fontSize: 24, fontWeight: 600, letterSpacing: '-.04em', color: 'text.primary', textDecoration: 'none', mr: 'auto' }}>{'Gurach'}</Typography>
-   <Stack direction="row" sx={{ display: { xs: 'none', md: 'flex' }, alignItems: 'center', gap: 2 }}><LanguageSwitcher /><SessionControls /></Stack>
+   <Stack direction="row" sx={{ display: { xs: 'none', md: 'flex' }, alignItems: 'center', gap: 2 }}><Stack direction="row" sx={{ alignItems: 'center', gap: .5 }}><LanguageSwitcher /><ThemeSwitcher /></Stack><SessionControls /></Stack>
    <Box sx={{ display: { xs: 'flex', md: 'none' }, alignItems: 'center' }}>{viewer.confirmed && viewer.user && <NotificationIndicator compact />}<IconButton aria-label={lt('openMenu')} aria-expanded={menu} aria-controls={menu ? 'mobile-menu' : undefined} onClick={() => setMenu(true)}><MenuRounded /></IconButton></Box>
   </Box>
   <Box sx={{ ...container, display: { xs: 'none', md: 'block' } }}><Suspense fallback={null}><Navbar /></Suspense></Box>
@@ -47,7 +48,7 @@ function SiteShell({ pathname, children }: { pathname: string; children: ReactNo
    <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between' }}><Typography variant="h6">{'Gurach'}</Typography><IconButton aria-label={lt('closeMenu')} onClick={() => setMenu(false)}><CloseRounded /></IconButton></Stack>
    <Suspense fallback={null}><Navbar onNavigate={() => setMenu(false)} /></Suspense>
    <Box onClick={event => { if ((event.target as HTMLElement).closest('a')) setMenu(false) }}><SessionControls /></Box>
-   <LanguageSwitcher />
+   <Stack direction="row" sx={{ alignItems: 'center', gap: .5 }}><LanguageSwitcher /><ThemeSwitcher /></Stack>
   </Stack>
  </Drawer>
  <Box component="main" id="main-content" tabIndex={-1} sx={{ ...container, pt: pathname === '/' ? { xs: 3, md: 5 } : density.pageTop, pb: 'calc(var(--player-bar-height, 200px) + 24px)', minHeight: '70dvh', minWidth: 0, '& :is([id], input, textarea, button, a, [tabindex])': { scrollMarginTop: 16, scrollMarginBottom: 'calc(var(--player-bar-height, 200px) + 24px)' } }}>

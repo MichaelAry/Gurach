@@ -24,3 +24,12 @@ test('picks a contrasting orange accent outside the three dominant colors', () =
   const { theme } = fullscreenArtworkTheme(createTheme(), { colors, accentCandidates: [...colors, orange], dark: true })
   expect(theme.palette.primary.main).toBe('rgb(233, 145, 60)')
 })
+
+test('keeps a dark background with bright artwork when the dark theme is selected', () => {
+  const colors = [[255, 232, 213], [252, 225, 195], [184, 78, 50]] as const
+  const { theme, tone } = fullscreenArtworkTheme(createTheme({ palette: { mode: 'dark' } }), {
+    colors, accentCandidates: colors, dark: false,
+  })
+  expect(tone).toBe('dark')
+  expect(getContrastRatio(theme.palette.primary.main, 'rgb(41, 41, 41)')).toBeGreaterThanOrEqual(4.5)
+})

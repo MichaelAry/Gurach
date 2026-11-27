@@ -34,6 +34,12 @@ html:has(.fullscreen-player) { scrollbar-gutter: auto; }
   --artwork-base: var(--artwork-dark-base, #141419);
   --artwork-glow: var(--artwork-dark-glow, #232329);
   --artwork-edge: var(--artwork-dark-edge, #1e1e25);
+  color-scheme: dark;
+}
+.fullscreen-player[data-artwork-tone='dark'][data-artwork-theme='default'] {
+  --artwork-base: var(--wae-page);
+  --artwork-glow: var(--wae-activeSurface);
+  --artwork-edge: var(--wae-surfaceMuted);
 }
 .fullscreen-player-ambient { position: absolute; inset: 0; overflow: hidden; z-index: -1; pointer-events: none; }
 .fullscreen-player-glow { position: absolute; inset: -4%; background: radial-gradient(ellipse at 26% 38%, var(--artwork-glow), transparent 63%), radial-gradient(ellipse at 92% 78%, var(--artwork-edge), transparent 70%); animation: playerAmbientBreathe 12s ease-in-out infinite; animation-play-state: paused; }
@@ -47,7 +53,7 @@ html:has(.fullscreen-player) { scrollbar-gutter: auto; }
 .fullscreen-player-recordLabel { position: absolute; inset: 34.5%; border-radius: 50%; overflow: hidden; animation: playerVinylSpin 20s linear infinite; animation-play-state: paused; }
 .fullscreen-player[data-playing='true'] .fullscreen-player-recordLabel { animation-play-state: running; }
 .fullscreen-player-recordLabel::after { content: ''; position: absolute; height: 6px; width: 6px; left: calc(50% - 3px); top: calc(50% - 3px); border-radius: 50%; background: #292a28; }
-.fullscreen-player-sleeve { position: absolute; width: 66%; aspect-ratio: 1; left: 0; top: 12%; box-shadow: 8px 12px 26px #242c2228; border-radius: 2px; overflow: hidden; }
+.fullscreen-player-sleeve { position: absolute; width: 66%; aspect-ratio: 1; left: 0; top: 12%; box-shadow: var(--wae-shadow-artwork); border-radius: 2px; overflow: hidden; }
 .fullscreen-player-details { min-width: 0; display: flex; flex-direction: column; gap: 28px; }
 .fullscreen-player-eyebrow { color: var(--wae-accentText); text-transform: uppercase; letter-spacing: .12em; }
 .fullscreen-player-track { display: flex; align-items: flex-start; gap: 12px; }

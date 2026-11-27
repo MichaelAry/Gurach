@@ -5,7 +5,9 @@
     "favorites": "Favorites",
     "friends": "Friends",
     "back": "Go back",
-    "language": "Language"
+    "language": "Language",
+    "switchToDarkTheme": "Switch to dark theme",
+    "switchToLightTheme": "Switch to light theme"
   },
   "home": {
     "fromFriends": "From friends",

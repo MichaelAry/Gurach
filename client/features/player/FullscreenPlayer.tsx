@@ -4,6 +4,8 @@ import { Suspense } from 'react'
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
 import { Box, Button, IconButton, Typography } from '@mui/material'
+import { ThemeSwitcher } from '@/components/ThemeSwitcher'
+import { useThemePreference } from '@/theme/AppThemeProvider'
 import { useFullscreenArtworkTheme } from './FullscreenPlayerTheme'
 import KeyboardArrowDownRounded from '@mui/icons-material/KeyboardArrowDownRounded'
 import QueueMusicRounded from '@mui/icons-material/QueueMusicRounded'
@@ -36,6 +38,7 @@ export function FullscreenPlayer() {
   const { current, selectedEntryId, playing, position, count, oneOff, shuffle, repeat } = usePlayerTransport()
   const openQueue = useOpenQueue()
   const artworkTheme = useFullscreenArtworkTheme()
+  const { mode } = useThemePreference()
   const loading = !viewer.resolved || queue.status === 'loading'
   const entries = queue.canonical.entries
   const index = entries.findIndex(entry => entry.entryId === selectedEntryId)
@@ -46,7 +49,7 @@ export function FullscreenPlayer() {
       : upcoming.find(entry => entry.availability === 'playable' && entry.track?.audio)?.track
 
   return <Box className="fullscreen-player" data-playing={playing} data-artwork-theme={artworkTheme ? 'cover' : 'default'}
-    data-artwork-tone={artworkTheme?.tone ?? 'light'} style={artworkTheme?.style} sx={{ color: 'text.primary' }}>
+    data-artwork-tone={artworkTheme?.tone ?? mode} style={artworkTheme?.style} sx={{ color: 'text.primary' }}>
     <div className="fullscreen-player-ambient" aria-hidden="true"><div className="fullscreen-player-glow" /></div>
     <header className="fullscreen-player-header">
       <Suspense fallback={<Box sx={{ width: 44, height: 44 }} />}><CollapsePlayer /></Suspense>
@@ -54,9 +57,12 @@ export function FullscreenPlayer() {
         <Typography component="h1" sx={{ fontSize: '1.25rem', fontWeight: 700, letterSpacing: '-.04em' }}>{'Gurach'}</Typography>
         <Typography variant="caption" color="text.secondary">{lt('musicPlayer')}</Typography>
       </div>
-      <IconButton onClick={openQueue} aria-label={lt('openQueueOf', { p0: count })} sx={{ minWidth: 44, minHeight: 44 }}>
-        <QueueMusicRounded />
-      </IconButton>
+      <Box sx={{ display: 'flex', alignItems: 'center' }}>
+        <IconButton onClick={openQueue} aria-label={lt('openQueueOf', { p0: count })}>
+          <QueueMusicRounded />
+        </IconButton>
+        <ThemeSwitcher />
+      </Box>
     </header>
 
     <div className="fullscreen-player-content">
