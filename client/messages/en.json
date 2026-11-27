@@ -48,13 +48,11 @@
     "queue": "Queue",
     "upload": "Upload track",
     "hero": "Music for today",
-    "greeting": "discover something new.",
-    "tagline": "New sounds, favorite artists, and people with similar tastes.",
+    "tagline": "Listen without an account.",
     "guestTitle": "Your music history",
     "guestDescription": "Sign in to save music and find friends.",
     "signIn": "Sign in",
-    "releasesEmpty": "The first releases will appear here soon.",
-    "brandCaption": "GURACH / MUSIC"
+    "releasesEmpty": "The first releases will appear here soon."
   },
   "notifications": {
     "title": "Notifications",

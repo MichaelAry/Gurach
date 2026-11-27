@@ -51,16 +51,17 @@ test('does not reuse the previous identity across logout and login', async ({ pa
     await expect(page.getByRole('link', { name: 'Мой аккаунт' })).toHaveText(displayName)
     const main = page.getByRole('main')
     await expect(main.getByRole('heading', { name: 'Музыка на сегодня', exact: true })).toBeVisible()
+    await expect(main.getByText('Пока нечего продолжать. Выберите трек в каталоге.', { exact: true })).toBeVisible()
     const releases = main.locator('section').filter({ has: page.getByRole('heading', { name: 'Новые треки', exact: true }) })
     await expect(releases.getByRole('link', { name: 'Track 1', exact: true })).toBeVisible()
     await expect(main.getByRole('alert')).toHaveCount(0)
-    const continuation = main.locator('section').filter({ has: page.getByRole('heading', { name: 'Продолжить прослушивание', exact: true }) })
+    const discovery = main.locator('section').filter({ has: page.getByRole('heading', { name: 'Для вас', exact: true }) })
     if (username === 'fixture_user') {
-      await expect(continuation.getByRole('link', { name: 'Track 81', exact: true })).toBeVisible()
+      await expect(discovery.getByRole('link', { name: 'Track 81', exact: true })).toBeVisible()
       await expect(releases.getByRole('link', { name: 'Track 81', exact: true })).toHaveCount(0)
     } else {
-      await expect(continuation.getByText(/Пока недостаточно данных о ваших исполнителях/)).toBeVisible()
-      await expect(continuation.getByRole('link', { name: 'Track 81', exact: true })).toHaveCount(0)
+      await expect(discovery.getByText(/Пока недостаточно данных о ваших исполнителях/)).toBeVisible()
+      await expect(discovery.getByRole('link', { name: 'Track 81', exact: true })).toHaveCount(0)
     }
     await expect(page.getByText(previous, { exact: true })).toHaveCount(0)
     await page.getByRole('button', { name: 'Выйти', exact: true }).click()

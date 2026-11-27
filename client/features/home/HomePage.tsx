@@ -1,13 +1,12 @@
 'use client'
-import { useText } from '@/i18n/LocaleProvider'
-import { useTranslations } from '@/i18n/LocaleProvider'
+import { useText, useTranslations } from '@/i18n/LocaleProvider'
 import type { components } from '@/lib/api/schema'
 import { useViewer } from '@/features/auth/ViewerProvider'
 import { useFavorites } from '@/features/favorites/FavoritesProvider'
 import { useListenRevision } from '@/features/tracks/components/ListenCountsProvider'
 import { usePlayerProgress, usePlayerTransport } from '@/features/player/PlayerProvider'
 import { useOpenQueue } from '@/features/queue/components/QueuePanelProvider'
-import { Box, Button, LinearProgress, Stack, Typography } from '@mui/material'
+import { Box, Button, LinearProgress, Paper, Stack, Typography } from '@mui/material'
 import Link from 'next/link'
 import { PlayerArtwork } from '@/features/player/PlayerArtwork'
 import { typeRoles } from '@/theme/tokens'
@@ -29,10 +28,7 @@ function Discovery() {
     `${listenRevision}:${revision}`,
   )
   return (
-    <>
-      <Typography component="h3" variant="subtitle1" sx={{ mt: 2 }}>
-        {t('forYou')}
-      </Typography>
+    <Section title={t('forYou')}>
       <BlockState {...block} />
       {block.data && (
         <>
@@ -49,7 +45,7 @@ function Discovery() {
           {!block.data.items.length && <Link href="/tracks">{t('catalog')}</Link>}
         </>
       )}
-    </>
+    </Section>
   )
 }
 
@@ -61,38 +57,61 @@ function ContinueListeningProgress() {
       aria-label={t('playbackProgress')}
       variant="determinate"
       value={duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0}
-      sx={{ mt: 1.5 }}
+      sx={{ gridArea: 'progress', borderRadius: 1 }}
     />
   )
 }
 
 function ContinueListening() {
   const t = useTranslations('home')
-  const player = usePlayerTransport()
-  const viewer = useViewer()
+  const lt = useText()
+  const { current, pending, playing, toggle } = usePlayerTransport()
+  if (!current) return null
+
   return (
-    <Section title={t('continue')}>
-      {player.current ? (
-        <>
-          <MusicRows tracks={[player.current]} />
-          <ContinueListeningProgress />
-          <Button disabled={player.pending} onClick={player.toggle} sx={{ mt: 1 }}>
-            {player.playing ? t('pause') : t('resume')}
-          </Button>
-        </>
-      ) : (
-        <Typography color="text.secondary">
-          {t('continueEmpty')} <Link href="/tracks">{t('catalog')}</Link>
-        </Typography>
-      )}
-      {viewer.user && !viewer.error ? (
-        <Discovery />
-      ) : (
-        <Typography variant="body2" color="text.secondary" sx={{ mt: 2 }}>
-          {t('guestDescription')} <Link href="/login">{t('signIn')}</Link>
-        </Typography>
-      )}
-    </Section>
+    <Paper
+      component="section"
+      aria-labelledby="continue-listening-heading"
+      variant="outlined"
+      sx={{
+        p: { xs: 1.5, sm: 2 },
+        display: 'grid',
+        gap: { xs: 1.5, sm: 2 },
+        alignItems: 'center',
+        gridTemplateAreas: {
+          xs: '"track" "progress" "play"',
+          sm: '"track play" "progress play"',
+        },
+        gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'minmax(0, 1fr) auto' },
+      }}
+    >
+      <Stack direction="row" spacing={1.5} sx={{ gridArea: 'track', alignItems: 'center', minWidth: 0 }}>
+        <Box sx={{ width: { xs: 48, sm: 64 }, aspectRatio: '1', flexShrink: 0, overflow: 'hidden', borderRadius: 'var(--wae-radius-artwork)' }}>
+          <PlayerArtwork picture={current.picture} name="" size={48} />
+        </Box>
+        <Box sx={{ minWidth: 0 }}>
+          <Typography component="h2" variant="body2" id="continue-listening-heading" color="text.secondary">
+            {t('continue')}
+          </Typography>
+          <Typography
+            component={Link}
+            href={`/tracks/${current._id}`}
+            title={current.name}
+            noWrap
+            sx={{ display: 'block', color: 'text.primary', fontWeight: 600 }}
+          >
+            {current.name}
+          </Typography>
+          <Typography variant="body2" color="text.secondary" noWrap title={current.artist ?? undefined}>
+            {current.artist || lt('unknownArtist')}
+          </Typography>
+        </Box>
+      </Stack>
+      <ContinueListeningProgress />
+      <Button variant="contained" disabled={pending} onClick={toggle} sx={{ gridArea: 'play' }}>
+        {playing ? t('pause') : t('resume')}
+      </Button>
+    </Paper>
   )
 }
 
@@ -182,43 +201,44 @@ export default function HomePage() {
 
 function HomeContent() {
   const t = useTranslations('home')
-  const viewer = useViewer()
-  const player = usePlayerTransport()
+  const { user, confirmed } = useViewer()
+  const { current, pending } = usePlayerTransport()
   const releases = useHomeBlock<HomeReleasesPage>('/api/home/releases')
   const openQueue = useOpenQueue()
+
   return (
-    <Box
-      data-home-page
-      sx={{ minWidth: 0 }}
-    >
-      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: 'minmax(0, 1.5fr) minmax(0, 1fr)' }, alignItems: 'center', gap: { xs: 3, md: 8 }, mb: { xs: 4, md: 8 } }}><Box>
-      <Typography variant="overline" color="text.secondary">
-        {t('brandCaption')}
-      </Typography>
-      <Typography component="h1" sx={{ ...typeRoles.hero, mb: 2 }}>
-        {t('hero')}
-      </Typography>
-      <Typography color="text.secondary" sx={{ mb: 2 }}>
-        {viewer.user ? `${viewer.user.displayName}, ${t('greeting')}` : t('tagline')}
-      </Typography>
-      <Stack direction="row" useFlexGap sx={{ flexWrap: 'wrap', gap: 1, mb: 2 }}>
-        <Button component={Link} href="/tracks" variant="contained">
-          {t('catalog')}
-        </Button>
-        <Button component={Link} href="/favorites">
-          {t('favorites')}
-        </Button>
-        <Button onClick={openQueue}>{t('queue')}</Button>
-        <Button component={Link} href="/upload">
-          {t('upload')}
-        </Button>
-      </Stack>
-      </Box><Box aria-hidden="true" sx={{ width: { xs: 180, md: '100%' }, maxWidth: 320, aspectRatio: '1', justifySelf: 'center', boxShadow: 'var(--wae-shadow-artwork)', borderRadius: 'var(--wae-radius-artwork)', overflow: 'hidden' }}><PlayerArtwork picture={player.current?.picture} name="" /></Box></Box>
-      <Stack spacing={4}>
+    <Stack data-home-page sx={{ minWidth: 0, gap: { xs: 2.5, md: 4 } }}>
+      <Stack spacing={1.5}>
+        <Box component="header">
+          <Typography component="h1" sx={typeRoles.page}>
+            {t('hero')}
+          </Typography>
+          {!current && (!user || !pending) && (
+            <Typography color="text.secondary" sx={{ mt: 0.5 }}>
+              {t(user ? 'continueEmpty' : 'tagline')}
+            </Typography>
+          )}
+        </Box>
         <ContinueListening />
-        {viewer.user && viewer.confirmed && <ActivityFeed key={viewer.user.id} />}
-        <Releases block={releases} />
+        <Stack direction="row" useFlexGap sx={{ flexWrap: 'wrap', gap: 0.5 }}>
+          <Button component={Link} href="/tracks" variant={current ? 'outlined' : 'contained'}>
+            {t('catalog')}
+          </Button>
+          <Button component={Link} href="/favorites">{t('favorites')}</Button>
+          <Button onClick={openQueue}>{t('queue')}</Button>
+          <Button component={Link} href="/upload" sx={{ color: 'text.secondary' }}>
+            {t('upload')}
+          </Button>
+        </Stack>
       </Stack>
-    </Box>
+      <Releases block={releases} />
+      {confirmed && user && <Discovery />}
+      {confirmed && user && <ActivityFeed key={user.id} />}
+      {!user && (
+        <Typography variant="body2" color="text.secondary">
+          {t('guestDescription')} <Link href="/login">{t('signIn')}</Link>
+        </Typography>
+      )}
+    </Stack>
   )
 }
