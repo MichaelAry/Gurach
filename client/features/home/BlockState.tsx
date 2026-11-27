@@ -3,12 +3,12 @@ import { useText } from '@/i18n/LocaleProvider'
 import { Alert, Button, Skeleton, Stack } from '@mui/material'
 export function BlockState({
   loading,
-  error,
+  error = false,
   retry,
 }: {
   loading: boolean
-  error: boolean
-  retry: () => void
+  error?: boolean
+  retry?: () => void
 }) {
   const lt = useText()
 
@@ -21,7 +21,7 @@ export function BlockState({
   ) : error ? (
     <Alert
       severity="warning"
-      action={<Button onClick={retry}>{lt('tryAgain')}</Button>}
+      action={retry && <Button onClick={retry}>{lt('tryAgain')}</Button>}
     >
       {lt('couldNotLoadThisSection')}</Alert>
   ) : null

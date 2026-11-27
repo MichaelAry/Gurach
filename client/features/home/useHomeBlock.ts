@@ -6,8 +6,7 @@ export function useHomeBlock<T>(path: string, revision: string | number = 0) {
   const viewer = useViewer()
   const { isConfirmed } = viewer
   const identity = viewer.user?.id ?? null
-  const privateBlock = path.startsWith('/api/account/') || path === '/api/home/discovery'
-  const enabled = !privateBlock || (identity !== null && viewer.confirmed)
+  const enabled = identity !== null && viewer.confirmed
   const [attempt, setAttempt] = useState(0)
   const key = `${path}:${identity}:${revision}:${attempt}:${enabled}`
   const [state, setState] = useState<{
@@ -17,7 +16,7 @@ export function useHomeBlock<T>(path: string, revision: string | number = 0) {
     loading: boolean
   }>({ key: '', data: null, error: false, loading: true })
   useEffect(() => {
-    if (!enabled) return
+    if (!enabled || !isConfirmed(identity)) return
     const controller = new AbortController()
     fetch(path, { signal: controller.signal, cache: 'no-store' })
       .then(async (r): Promise<T> => {
@@ -25,14 +24,14 @@ export function useHomeBlock<T>(path: string, revision: string | number = 0) {
         return r.json()
       })
       .then((data) => {
-        if (!controller.signal.aborted && (!privateBlock || isConfirmed(identity)))
+        if (!controller.signal.aborted && isConfirmed(identity))
           setState({ key, data, error: false, loading: false })
       })
       .catch(() => {
-        if (!controller.signal.aborted) setState({ key, data: null, error: true, loading: false })
+        if (!controller.signal.aborted && isConfirmed(identity)) setState({ key, data: null, error: true, loading: false })
       })
     return () => controller.abort()
-  }, [path, key, identity, enabled, privateBlock, isConfirmed])
+  }, [path, key, identity, enabled, isConfirmed])
   const current = state.key === key ? state : { data: null, error: false, loading: enabled }
   return {
     data: current.data,

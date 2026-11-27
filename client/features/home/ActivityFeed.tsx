@@ -7,9 +7,11 @@ import { Button, Stack, Typography } from '@mui/material'
 import type { components } from '@/lib/api/schema'
 import { Section, MusicRows } from './MusicSection'
 import { BlockState } from './BlockState'
+import { useViewer } from '@/features/auth/ViewerProvider'
 type ActivityPage = components['schemas']['HomeActivityPage']
 type Event = ActivityPage['items'][number]
-export function ActivityFeed() {
+export function ActivityFeed({ identity }: { identity: string }) {
+  const { isConfirmed } = useViewer()
   const t = useTranslations('home')
   const { locale } = useLocale()
   const [cursor, setCursor] = useState<string | null>(null)
@@ -19,6 +21,7 @@ export function ActivityFeed() {
     [error, setError] = useState(false),
     [attempt, setAttempt] = useState(0)
   useEffect(() => {
+    if (!isConfirmed(identity)) return
     const controller = new AbortController()
     fetch('/api/home/activity' + (cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''), {
       signal: controller.signal,
@@ -28,7 +31,7 @@ export function ActivityFeed() {
         if (!r.ok) throw new Error()
         const page: ActivityPage = await r.json()
         const rows = page.items
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && isConfirmed(identity)) {
           setItems((old) =>
             cursor
               ? [
@@ -46,13 +49,13 @@ export function ActivityFeed() {
         }
       })
       .catch(() => {
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && isConfirmed(identity)) {
           setError(true)
           setLoading(false)
         }
       })
     return () => controller.abort()
-  }, [cursor, attempt])
+  }, [cursor, attempt, identity, isConfirmed])
   const groups = useMemo(() => {
     const grouped = new Map<string, { item: Event; count: number }>()
     for (const item of items) {

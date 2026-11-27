@@ -4,13 +4,15 @@ import { BackendError, backendErrorFrom, proxyBackend } from './backend'
 import { apiErrorResponse } from './api-error-response'
 import type { components } from '@/lib/api/schema'
 
-type PublicHomeData =
-  components['schemas']['HomeReleasesPage'] | components['schemas']['HomePopularResponse']
+type PublicHomeData = {
+  releases: components['schemas']['HomeReleasesPage']
+  popular: components['schemas']['HomePopularResponse']
+}
 
-async function getPublicHome(
-  kind: 'releases' | 'popular',
+export async function getPublicHome<Kind extends keyof PublicHomeData>(
+  kind: Kind,
   cursor: string | null,
-): Promise<PublicHomeData> {
+): Promise<PublicHomeData[Kind]> {
   'use cache'
   cacheLife({ stale: 0, revalidate: 15, expire: 30 })
   // Publication, metadata changes and deletion already expire this shared tag.
