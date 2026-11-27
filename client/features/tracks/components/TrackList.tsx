@@ -2,7 +2,7 @@
 import { useText } from '@/i18n/LocaleProvider'
 
 import type { TrackListItem } from '../types'
-import { useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { Alert, Button, Stack, Typography } from '@mui/material'
 import { TrackRow } from './TrackRow'
 import { useQueue } from '@/features/queue/hooks'
@@ -22,6 +22,14 @@ export function TrackList({ tracks }: { tracks: TrackListItem[] }) {
   const [replacement, setReplacement] = useState<{ entries: QueueEntry[]; revision: number } | null>(null)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const selected = useMemo(() => tracks.filter((track) => selectedIds.has(track._id) && track.audio), [tracks, selectedIds])
+  const updateSelection = useCallback((trackId: string, checked: boolean) => {
+    setSelectedIds((previous) => {
+      const next = new Set(previous)
+      if (checked) next.add(trackId)
+      else next.delete(trackId)
+      return next
+    })
+  }, [])
   const remaining = 100 - queue.canonical.entries.length
   const disabled = queue.status !== 'ready'
   async function bulk(type: 'append' | 'replace', confirmed = false) {
@@ -60,7 +68,7 @@ export function TrackList({ tracks }: { tracks: TrackListItem[] }) {
       {selected.length > remaining && <Alert severity="warning">{lt('youSelectedMoreTracksThanThereIsSpaceFor')}</Alert>}
       {tracks.map((track) => (
         <TrackRow key={track._id} track={track} selectionEnabled={selectionEnabled} selected={selectedIds.has(track._id)}
-          onSelectionChange={(checked) => setSelectedIds((old) => { const next = new Set(old); if (checked) next.add(track._id); else next.delete(track._id); return next })} />
+          onSelectionChange={updateSelection} />
       ))}
     </Stack>
   )

@@ -1,6 +1,6 @@
 'use client'
 
-import { useId, useState } from 'react'
+import { memo, useId, useState } from 'react'
 import { Box, Card, Checkbox, IconButton, Menu, MenuItem, Stack, Typography } from '@mui/material'
 import MoreHoriz from '@mui/icons-material/MoreHoriz'
 import Link from 'next/link'
@@ -22,10 +22,10 @@ interface TrackRowProps {
   track: TrackListItem
   selectionEnabled?: boolean
   selected?: boolean
-  onSelectionChange?: (selected: boolean) => void
+  onSelectionChange?: (trackId: string, selected: boolean) => void
 }
 
-export function TrackRow({ track, selectionEnabled = false, selected = false, onSelectionChange }: TrackRowProps) {
+export const TrackRow = memo(function TrackRow({ track, selectionEnabled = false, selected = false, onSelectionChange }: TrackRowProps) {
   const lt = useText()
   const { locale } = useLocale()
   const { current, playing } = usePlayerTransport()
@@ -64,7 +64,7 @@ export function TrackRow({ track, selectionEnabled = false, selected = false, on
             size="small"
             checked={selected}
             disabled={!track.audio}
-            onChange={(event) => onSelectionChange?.(event.target.checked)}
+            onChange={(event) => onSelectionChange?.(track._id, event.target.checked)}
             slotProps={{ input: { 'aria-label': lt('select335', { p0: track.name }) } }}
             sx={{ position: 'relative', zIndex: 1, flexShrink: 0, width: 44, height: 44 }}
           />
@@ -138,4 +138,4 @@ export function TrackRow({ track, selectionEnabled = false, selected = false, on
       <ActionFeedback {...feedback} />
     </Card>
   )
-}
+})

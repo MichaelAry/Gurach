@@ -9,7 +9,7 @@ import { Alert, Box, Button, Paper, Stack, TextField, Typography } from '@mui/ma
 import { useViewer } from '@/features/auth/ViewerProvider'
 import { useQueue } from '@/features/queue/hooks'
 import { createOccurrence } from '@/features/queue/commands'
-import { usePlayer } from '@/features/player/PlayerProvider'
+import { usePlayerTransport } from '@/features/player/PlayerProvider'
 import type { components } from '@/lib/api/schema'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { ActionFeedback } from '@/components/ui/ActionFeedback'
@@ -29,7 +29,8 @@ function Editor({ initial, shared = false }: { initial: View; shared?: boolean }
   const [view, setView] = useState(initial), [name, setName] = useState(initial.name)
   const [ids, setIds] = useState(initial.entries.map(e => e.trackId))
   const [newId, setNewId] = useState(''), [error, setError] = useState(''), [busy, setBusy] = useState(false), [link, setLink] = useState('')
-  const queue = useQueue(), player = usePlayer()
+  const queue = useQueue()
+  const { selectEntry } = usePlayerTransport()
   const queueAction = useQueueAction()
   const [confirmation, setConfirmation] = useState<{ entries: QueueEntry[]; replace: boolean; unavailable: number; revision: number } | null>(null)
   const [success, setSuccess] = useState('')
@@ -68,7 +69,7 @@ function Editor({ initial, shared = false }: { initial: View; shared?: boolean }
       if (!await queueAction.run({ type: replace ? 'replace' : 'append', entries }, localMessage('queueUpdated'), revision)) return
       setConfirmation(null)
       const first = entries.find(e => e.track?.audio)
-      if (replace && first) player.selectEntry(first.entryId)
+      if (replace && first) selectEntry(first.entryId)
     } finally { setBusy(false) }
   }
   function move(index: number, delta: number) {

@@ -5,7 +5,7 @@ import type { components } from '@/lib/api/schema'
 import { useViewer } from '@/features/auth/ViewerProvider'
 import { useFavorites } from '@/features/favorites/FavoritesProvider'
 import { useListenRevision } from '@/features/tracks/components/ListenCountsProvider'
-import { usePlayer } from '@/features/player/PlayerProvider'
+import { usePlayerProgress, usePlayerTransport } from '@/features/player/PlayerProvider'
 import { QueuePanel } from '@/features/queue/components/QueuePanel'
 import { Box, Button, LinearProgress, Stack, Typography } from '@mui/material'
 import Link from 'next/link'
@@ -53,23 +53,29 @@ function Discovery() {
   )
 }
 
+function ContinueListeningProgress() {
+  const t = useTranslations('home')
+  const { currentTime, duration } = usePlayerProgress()
+  return (
+    <LinearProgress
+      aria-label={t('playbackProgress')}
+      variant="determinate"
+      value={duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0}
+      sx={{ mt: 1.5 }}
+    />
+  )
+}
+
 function ContinueListening() {
   const t = useTranslations('home')
-  const player = usePlayer()
+  const player = usePlayerTransport()
   const viewer = useViewer()
   return (
     <Section title={t('continue')}>
       {player.current ? (
         <>
           <MusicRows tracks={[player.current]} />
-          <LinearProgress
-            aria-label={t('playbackProgress')}
-            variant="determinate"
-            value={
-              player.duration > 0 ? Math.min(100, (player.currentTime / player.duration) * 100) : 0
-            }
-            sx={{ mt: 1.5 }}
-          />
+          <ContinueListeningProgress />
           <Button disabled={player.pending} onClick={player.toggle} sx={{ mt: 1 }}>
             {player.playing ? t('pause') : t('resume')}
           </Button>
@@ -177,7 +183,7 @@ export default function HomePage() {
 function HomeContent() {
   const t = useTranslations('home')
   const viewer = useViewer()
-  const player = usePlayer()
+  const player = usePlayerTransport()
   const releases = useHomeBlock<HomeReleasesPage>('/api/home/releases')
   const [queueOpen, setQueueOpen] = useState(false)
   return (

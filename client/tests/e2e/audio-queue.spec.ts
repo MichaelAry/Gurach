@@ -36,6 +36,29 @@ test('pauses and resumes playback with Space without scrolling the catalogue', a
   await expect.poll(isPaused).toBe(false)
 })
 
+test('keeps home progress and playback controls in sync with the current track', async ({ page }) => {
+  await page.goto('/tracks')
+  await page.getByRole('button', { name: 'Играть Track 1', exact: true }).click()
+  const audio = page.locator('audio')
+  const isPaused = () => audio.evaluate((node: HTMLAudioElement) => node.paused)
+  await expect.poll(isPaused).toBe(false)
+
+  await page.getByRole('link', { name: 'Gurach', exact: true }).click()
+  const main = page.getByRole('main')
+  const progress = main.getByRole('progressbar', { name: 'Прогресс воспроизведения' })
+  const progressValue = async () => Number(await progress.getAttribute('aria-valuenow'))
+  await expect(progress).toBeVisible()
+  await expect.poll(progressValue).toBeGreaterThan(0)
+
+  await main.getByRole('button', { name: 'Пауза', exact: true }).click()
+  await expect.poll(isPaused).toBe(true)
+  const pausedProgress = await progressValue()
+  await main.getByRole('button', { name: 'Продолжить', exact: true }).click()
+  await expect.poll(isPaused).toBe(false)
+  await expect.poll(progressValue).toBeGreaterThan(pausedProgress)
+  await expect(audio).toHaveAttribute('src', /track-1\.mp3$/)
+})
+
 test('restarts duplicate occurrences and commits current removal/clear through the account queue', async ({ page }) => {
   await page.goto('/login?returnTo=/tracks')
   await page.getByLabel('Имя пользователя').fill('fixture_user')
