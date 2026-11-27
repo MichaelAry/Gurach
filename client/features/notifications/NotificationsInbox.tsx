@@ -7,7 +7,7 @@ import { useViewer } from '@/features/auth/ViewerProvider'
 import { useLocale, useTranslations } from '@/i18n/LocaleProvider'
 import type { components } from '@/lib/api/schema'
 import { discussionLink } from '@/lib/discussion-link'
-import { notificationsChanged } from './NotificationIndicator'
+import { notificationsChanged } from './NotificationCountProvider'
 
 type Page = components['schemas']['NotificationsPage']
 type Item = Page['items'][number]

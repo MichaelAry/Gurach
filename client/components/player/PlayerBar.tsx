@@ -10,7 +10,7 @@ import VolumeUpRounded from '@mui/icons-material/VolumeUpRounded'
 import QueueMusicRounded from '@mui/icons-material/QueueMusicRounded'
 import { PlayerArtwork } from '@/features/player/PlayerArtwork'
 import { Box, ButtonBase, Popover, IconButton, Stack, Typography } from '@mui/material'
-import { QueuePanel } from '@/features/queue/components/QueuePanel'
+import { useOpenQueue } from '@/features/queue/components/QueuePanelProvider'
 import { usePlayerTransport } from './PlayerProvider'
 import { PlaybackControls, PlaybackProgress, PlayerFeedback, VolumeControl } from './PlayerControls'
 
@@ -38,7 +38,7 @@ export function PlayerBar() {
     }
   }, [])
 
-  const [queueOpen, setQueueOpen] = useState(false)
+  const openQueue = useOpenQueue()
   const { current, position, count, oneOff, muted, volume } = usePlayerTransport()
   const [volumeAnchor, setVolumeAnchor] = useState<HTMLElement | null>(null)
   const openFullscreen = () => router.push(`/player?returnTo=${encodeURIComponent(window.location.pathname + window.location.search + window.location.hash)}`)
@@ -85,7 +85,7 @@ export function PlayerBar() {
      </Box>
      <Box sx={{ gridArea: 'actions', justifySelf: 'end', width: { md: '100%' }, maxWidth: 240, minWidth: 0 }}>
       <Stack direction="row" sx={{ justifyContent: 'flex-end' }}>
-       <IconButton aria-label={lt('openQueueOf', { p0: count })} onClick={() => setQueueOpen(true)}><QueueMusicRounded /></IconButton>
+       <IconButton aria-label={lt('openQueueOf', { p0: count })} onClick={openQueue}><QueueMusicRounded /></IconButton>
        <IconButton aria-label={lt('openFullscreenPlayer')} onClick={openFullscreen}><OpenInFullRounded /></IconButton>
        <IconButton aria-label={lt('openVolumeControl')} aria-expanded={Boolean(volumeAnchor)} aria-controls={volumeAnchor ? 'player-volume' : undefined} onClick={event => setVolumeAnchor(event.currentTarget)} sx={{ display: { md: 'none' } }}>{muted || volume === 0 ? <VolumeOffRounded /> : <VolumeUpRounded />}</IconButton>
       </Stack>
@@ -97,6 +97,5 @@ export function PlayerBar() {
    <Popover open={Boolean(volumeAnchor)} anchorEl={volumeAnchor} onClose={() => setVolumeAnchor(null)} anchorOrigin={{ vertical: 'top', horizontal: 'right' }} transformOrigin={{ vertical: 'bottom', horizontal: 'right' }}>
     <Box id="player-volume" sx={{ width: 280, p: 2 }}><Typography variant="subtitle2">{lt('volume')}</Typography><VolumeControl /></Box>
    </Popover>
-   <QueuePanel open={queueOpen} onClose={() => setQueueOpen(false)} />
   </>
 }

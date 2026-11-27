@@ -1,12 +1,10 @@
 'use client'
 
-import { Suspense, useMemo, useState } from 'react'
+import { Suspense } from 'react'
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
 import { Box, Button, IconButton, Typography } from '@mui/material'
-import { ThemeProvider, useTheme } from '@mui/material/styles'
-import { useArtworkPalette } from './useArtworkPalette'
-import { fullscreenArtworkTheme } from './fullscreenArtworkTheme'
+import { useFullscreenArtworkTheme } from './FullscreenPlayerTheme'
 import KeyboardArrowDownRounded from '@mui/icons-material/KeyboardArrowDownRounded'
 import QueueMusicRounded from '@mui/icons-material/QueueMusicRounded'
 import { useText } from '@/i18n/LocaleProvider'
@@ -14,7 +12,7 @@ import { useViewer } from '@/features/auth/ViewerProvider'
 import { DownloadTrackButton } from '@/features/tracks/components/DownloadTrackButton'
 import { FavoriteButton } from '@/features/favorites/FavoriteButton'
 import { useQueue } from '@/features/queue/hooks'
-import { QueuePanel } from '@/features/queue/components/QueuePanel'
+import { useOpenQueue } from '@/features/queue/components/QueuePanelProvider'
 import { usePlayerTransport } from './PlayerProvider'
 import { playerReturnPath } from './returnPath'
 import { ArtworkWear } from './ArtworkWear'
@@ -36,10 +34,8 @@ export function FullscreenPlayer() {
   const viewer = useViewer()
   const queue = useQueue()
   const { current, selectedEntryId, playing, position, count, oneOff, shuffle, repeat } = usePlayerTransport()
-  const [queueOpen, setQueueOpen] = useState(false)
-  const palette = useArtworkPalette(current?.picture)
-  const theme = useTheme()
-  const artworkTheme = useMemo(() => palette && fullscreenArtworkTheme(theme, palette), [theme, palette])
+  const openQueue = useOpenQueue()
+  const artworkTheme = useFullscreenArtworkTheme()
   const loading = !viewer.resolved || queue.status === 'loading'
   const entries = queue.canonical.entries
   const index = entries.findIndex(entry => entry.entryId === selectedEntryId)
@@ -49,8 +45,7 @@ export function FullscreenPlayer() {
     : oneOff || shuffle || !current ? null
       : upcoming.find(entry => entry.availability === 'playable' && entry.track?.audio)?.track
 
-  return <ThemeProvider theme={artworkTheme?.theme ?? theme}>
-  <Box className="fullscreen-player" data-playing={playing} data-artwork-theme={artworkTheme ? 'cover' : 'default'}
+  return <Box className="fullscreen-player" data-playing={playing} data-artwork-theme={artworkTheme ? 'cover' : 'default'}
     data-artwork-tone={artworkTheme?.tone ?? 'light'} style={artworkTheme?.style} sx={{ color: 'text.primary' }}>
     <div className="fullscreen-player-ambient" aria-hidden="true"><div className="fullscreen-player-glow" /></div>
     <header className="fullscreen-player-header">
@@ -59,7 +54,7 @@ export function FullscreenPlayer() {
         <Typography component="h1" sx={{ fontSize: '1.25rem', fontWeight: 700, letterSpacing: '-.04em' }}>{'Gurach'}</Typography>
         <Typography variant="caption" color="text.secondary">{lt('musicPlayer')}</Typography>
       </div>
-      <IconButton onClick={() => setQueueOpen(true)} aria-label={lt('openQueueOf', { p0: count })} sx={{ minWidth: 44, minHeight: 44 }}>
+      <IconButton onClick={openQueue} aria-label={lt('openQueueOf', { p0: count })} sx={{ minWidth: 44, minHeight: 44 }}>
         <QueueMusicRounded />
       </IconButton>
     </header>
@@ -108,7 +103,7 @@ export function FullscreenPlayer() {
         </div>
         <div className="fullscreen-player-footerActions">
           <div className="fullscreen-player-volume"><VolumeControl /></div>
-          <Button startIcon={<QueueMusicRounded />} aria-label={lt('openQueueOf', { p0: count })} onClick={() => setQueueOpen(true)} sx={{ whiteSpace: 'nowrap' }}>
+          <Button startIcon={<QueueMusicRounded />} aria-label={lt('openQueueOf', { p0: count })} onClick={openQueue} sx={{ whiteSpace: 'nowrap' }}>
             {lt('queue')} {count}/100
           </Button>
         </div>
@@ -118,7 +113,5 @@ export function FullscreenPlayer() {
         <PlayerFeedback />
       </div>
     </div>
-    <QueuePanel open={queueOpen} onClose={() => setQueueOpen(false)} />
   </Box>
-  </ThemeProvider>
 }

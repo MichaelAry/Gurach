@@ -6,7 +6,7 @@ import { useViewer } from '@/features/auth/ViewerProvider'
 import { useFavorites } from '@/features/favorites/FavoritesProvider'
 import { useListenRevision } from '@/features/tracks/components/ListenCountsProvider'
 import { usePlayerProgress, usePlayerTransport } from '@/features/player/PlayerProvider'
-import { QueuePanel } from '@/features/queue/components/QueuePanel'
+import { useOpenQueue } from '@/features/queue/components/QueuePanelProvider'
 import { Box, Button, LinearProgress, Stack, Typography } from '@mui/material'
 import Link from 'next/link'
 import { PlayerArtwork } from '@/features/player/PlayerArtwork'
@@ -185,7 +185,7 @@ function HomeContent() {
   const viewer = useViewer()
   const player = usePlayerTransport()
   const releases = useHomeBlock<HomeReleasesPage>('/api/home/releases')
-  const [queueOpen, setQueueOpen] = useState(false)
+  const openQueue = useOpenQueue()
   return (
     <Box
       data-home-page
@@ -208,7 +208,7 @@ function HomeContent() {
         <Button component={Link} href="/favorites">
           {t('favorites')}
         </Button>
-        <Button onClick={() => setQueueOpen(true)}>{t('queue')}</Button>
+        <Button onClick={openQueue}>{t('queue')}</Button>
         <Button component={Link} href="/upload">
           {t('upload')}
         </Button>
@@ -219,7 +219,6 @@ function HomeContent() {
         {viewer.user && viewer.confirmed && <ActivityFeed key={viewer.user.id} />}
         <Releases block={releases} />
       </Stack>
-      <QueuePanel open={queueOpen} onClose={() => setQueueOpen(false)} />
     </Box>
   )
 }

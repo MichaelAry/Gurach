@@ -112,8 +112,10 @@ test('falls back to a visible per-tab in-memory queue when browser storage write
 
 test('keeps guest and account queues separate across account A and B', async ({ page }) => {
   await page.goto('/tracks')
+  const playTrack = page.getByRole('button', { name: 'Играть Track 20', exact: true })
+  await expect(playTrack).toBeEnabled()
   await addTrackToQueue(page, 'Track 20')
-  await page.getByRole('button', { name: 'Играть Track 20', exact: true }).click()
+  await playTrack.click()
   await expect(page.getByRole('contentinfo').getByText('1 / 51', { exact: true })).toBeVisible()
   await page.getByRole('link', { name: 'Войти' }).first().click()
   await expect(page).toHaveURL(/\/login/)

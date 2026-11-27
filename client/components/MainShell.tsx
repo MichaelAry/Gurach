@@ -10,15 +10,28 @@ import { BackButton } from '@/features/navigation/components/BackButton'
 import { LanguageSwitcher } from './LanguageSwitcher'
 import { SessionControls } from '@/features/auth/SessionControls'
 import { NotificationIndicator } from '@/features/notifications/NotificationIndicator'
+import { NotificationCountProvider } from '@/features/notifications/NotificationCountProvider'
+import { QueuePanelProvider } from '@/features/queue/components/QueuePanelProvider'
+import { FullscreenPlayerTheme } from '@/features/player/FullscreenPlayerTheme'
 import { useViewer } from '@/features/auth/ViewerProvider'
 import { useText } from '@/i18n/LocaleProvider'
 import { PlayerBar } from './player/PlayerBar'
 import { density } from '@/theme/tokens'
 const container = { width: '100%', maxWidth: 1224, mx: 'auto', px: { xs: 2, sm: 3, md: 4 } }
 export function MainShell({ children }: { children: ReactNode }) {
- const pathname = usePathname(), lt = useText(), viewer = useViewer()
+ const pathname = usePathname()
+ const fullscreen = pathname === '/player'
+ const shell = <QueuePanelProvider>
+   {fullscreen
+     ? <Box component="main" sx={{ minHeight: '100dvh', minWidth: 0 }}>{children}</Box>
+     : <NotificationCountProvider><SiteShell pathname={pathname}>{children}</SiteShell></NotificationCountProvider>}
+ </QueuePanelProvider>
+ return fullscreen ? <FullscreenPlayerTheme>{shell}</FullscreenPlayerTheme> : shell
+}
+
+function SiteShell({ pathname, children }: { pathname: string; children: ReactNode }) {
+ const lt = useText(), viewer = useViewer()
  const [menu, setMenu] = useState(false)
- if (pathname === '/player') return <Box component="main" sx={{ minHeight: '100dvh', minWidth: 0 }}>{children}</Box>
  return <>
  <a className="skip-link" href="#main-content">{lt('skipToContent')}</a>
  <Box component="header" sx={{ borderBottom: '1px solid', borderColor: 'divider' }}>
