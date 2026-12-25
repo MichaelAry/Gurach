@@ -23,7 +23,7 @@ test('server renders localized headings and metadata without JavaScript', async 
       const page = await context.newPage()
       await page.goto(`${origin}/tracks`)
       await expect(page.locator('html')).toHaveAttribute('lang', locale)
-      await expect(page.getByRole('heading', { name: heading, exact: true })).toBeVisible()
+      await expect(page.getByRole('heading', { name: heading, level: 1, exact: true })).toBeVisible()
       await expect(page).toHaveTitle(title)
       await expect(page.locator('head meta[name="description"]')).toHaveAttribute('content', description)
     } finally {
