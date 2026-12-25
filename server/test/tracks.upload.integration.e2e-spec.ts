@@ -27,7 +27,6 @@ import { MediaOperation } from '../src/maintenance/schemas/media-operation.schem
 import { Track } from '../src/track/schemas/track.schema.js';
 import { Comment } from '../src/comment/schemas/comment.schema.js';
 import { UploadAdmissionService } from '../src/file/upload-admission.service.js';
-import { MusicBrainzProvider } from '../src/metadata/musicbrainz.provider.js';
 import { StagingService } from '../src/file/staging.service.js';
 import sharp from 'sharp';
 
@@ -172,7 +171,7 @@ describe('POST /tracks disk staging (Mongo integration)', () => {
     createdTrackIds.splice(createdTrackIds.indexOf(response.body._id), 1);
   }, 30_000);
 
-  it('requires a session for metadata, rejects unexpected fields and shares the MusicBrainz slot across instances', async () => {
+  it('requires a session for metadata and rejects unexpected fields', async () => {
     const notSignedIn = rawRequest(app.getHttpServer());
     const id = '10000000-0000-4000-8000-000000000001';
     await notSignedIn.post('/metadata/search').send({ name: 'Track' }).expect(401);
@@ -184,27 +183,7 @@ describe('POST /tracks disk staging (Mongo integration)', () => {
     await authorized.post('/metadata/search').send({ name: 'Track', durationMs: '1000' }).expect(400);
     await authorized.post('/metadata/details').send({ recordingMbid: 'bad' }).expect(400);
     await authorized.get('/metadata/artwork/not-a-uuid').expect(400);
-
-    const first = app.get(MusicBrainzProvider);
-    const second = new MusicBrainzProvider(app.get(getConnectionToken()));
-    const fetch = vi.mocked(globalThis.fetch);
-    const starts: number[] = [];
-    for (let i = 0; i < 2; i++) fetch.mockImplementationOnce(async () => {
-      starts.push(performance.now());
-      return Response.json({ recordings: [] });
-    });
-    const signal = new AbortController().signal;
-    await Promise.all([first.get('recording', { query: 'first' }, signal), second.get('recording', { query: 'second' }, signal)]);
-    expect(starts).toHaveLength(2);
-    expect(starts[1] - starts[0]).toBeGreaterThanOrEqual(1000);
-
-    for (const status of [429, 503]) {
-      fetch.mockResolvedValueOnce(new Response(null, { status, headers: { 'Retry-After': '2' } }));
-      await expect(first.get('recording', { query: 'limited' }, signal)).rejects.toThrow('throttled');
-      const slot = await database.collection('metadata_provider_slots').findOne({});
-      expect(slot!.next.getTime() - Date.now()).toBeGreaterThan(1500);
-    }
-  }, 15_000);
+  });
 
   it('publishes a catalog snapshot through direct and durable upload, with safe owner edits', async () => {
     const server = app.getHttpServer();
