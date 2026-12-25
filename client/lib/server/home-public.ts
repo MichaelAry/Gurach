@@ -19,6 +19,8 @@ export async function getPublicHome<Kind extends keyof PublicHomeData>(
   cacheTag('tracks')
   const response = await proxyBackend(
     `/home/${kind}` + (cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''),
+    // Shared cache fills use the API's peer rate limit and have no browser identity.
+    { forwardClientIp: false },
   )
   if (!response.ok) throw await backendErrorFrom(response)
   return response.json()
