@@ -20,6 +20,3 @@ export class QueueResponseDto {
   @ApiProperty({ type: [QueueEntryResponseDto], maxItems: QUEUE_CAPACITY }) entries: QueueEntryResponseDto[];
   @ApiProperty({ type: String, format: 'date-time', nullable: true }) updatedAt: string | null;
 }
-export function emptyQueue(): QueueResponseDto {
-  return { revision: 0, capacity: QUEUE_CAPACITY, entries: [], updatedAt: null };
-}

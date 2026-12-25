@@ -201,9 +201,10 @@ test('applies the current cover to vinyl, controls and queue across viewport siz
     if (route.request().method() !== 'GET') return route.continue()
     const response = await route.fetch()
     const body = await response.json()
-    for (const [index, entry] of (body.entries ?? []).entries()) {
-      if (entry.track?.name === 'Track 1') entry.track.picture = index === 0 ? '/theme-cover-0.svg' : '/theme-cover-broken.svg'
+    for (const entry of body.entries ?? []) {
+      if (entry.track?.name === 'Track 1') entry.track.picture = '/theme-cover-0.svg'
       if (entry.track?.name === 'Track 2') entry.track.picture = '/theme-cover-1.svg'
+      if (entry.track?.name === 'Track 3') entry.track.picture = '/theme-cover-broken.svg'
     }
     await route.fulfill({ response, json: body })
   })
@@ -235,7 +236,7 @@ test('applies the current cover to vinyl, controls and queue across viewport siz
   await expect(page.locator('.MuiDrawer-paper').filter({ has: queue })).toHaveCSS('background-color', 'rgb(251, 244, 243)')
   await queue.getByRole('button', { name: /Играть: .*Track 2/ }).click()
   await expect(player.locator('h2')).toHaveText('Track 2')
-  await queue.getByRole('button', { name: /Играть: 2\. Track 1/ }).click()
+  await queue.getByRole('button', { name: /Играть: 2\. Track 3/ }).click()
   await expect(player).toHaveAttribute('data-artwork-theme', 'default')
   const lateCover = page.waitForResponse('**/theme-cover-1.svg')
   releaseCool()

@@ -403,7 +403,7 @@ Expose generated OpenAPI types and error codes QUEUE_FULL, QUEUE_CONFLICT, QUEUE
 
 | Method | Nest endpoint | Browser BFF endpoint | Result |
 |---|---|---|---|
-| GET | /queue | /api/queue | 200 QueueSnapshot; absent account queue is empty revision 0 |
+| GET | /queue | /api/queue | 200 QueueSnapshot; first read persists revision 1 with 0–50 automatic entries |
 | PUT | /queue | /api/queue | 200 complete QueueSnapshot after validated replacement |
 
 The bounded full-snapshot PUT implements append, play-next insertion, reorder, removal, clear and replace without a separate endpoint for each UI operation. Browser queue commands compute the desired entries and submit one write. There is no unbounded track lookup or arbitrary-user queue route. Define the capacity once in Nest policy/schema and emit maxItems: 100 plus the literal response capacity; client UI consumes that contract rather than inventing a different limit.
@@ -415,7 +415,7 @@ The bounded full-snapshot PUT implements append, play-next insertion, reorder, r
 5. If mutationId equals the last committed mutation and the normalized payload hash matches, return the current snapshot without incrementing revision. Reuse with different data is invalid. If intervening writes superseded it, return 409 and require reconciliation; do not claim unlimited idempotency from one stored mutation ID.
 6. On revision conflict, return 409 QUEUE_CONFLICT and let the client refetch. No blind overwrite and no automatic reapplication of an arbitrary reorder to a newer queue. Reject excessive writes with 429/Retry-After without altering the queue.
 7. GET/PUT use private no-store responses through Nest and Next. Queue state never enters public 'use cache', track cache tags or prerender output. Queue GET observes track lifecycle changes; later writes cannot reactivate a deleted track.
-8. GET for an account without a Queue is a virtual empty snapshot and does not write. Existing accounts therefore need no mass backfill. New queue creation is authenticated and atomic.
+8. The first GET for an account without a queue atomically stores revision 1 with a timestamp and samples up to 50 distinct active tracks with audio. Each occurrence is marked `automatic`. An empty catalogue creates an empty revision 1, and later reads preserve saved membership, including an explicitly cleared queue. Concurrent GETs load the winning insert. A first PUT with expected revision 0 can instead store revision 1 with the supplied entries, and it conflicts if a GET has already initialized the queue. Existing accounts need no backfill.
 
 ### Client state and player integration
 

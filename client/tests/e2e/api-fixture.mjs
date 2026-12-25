@@ -214,31 +214,69 @@ const server = createServer((request, response) => {
     });
     return;
   }
-  if (url.pathname === '/queue' && request.method === 'GET') {
+  if (url.pathname === '/queue' && ['GET', 'PUT'].includes(request.method)) {
+    response.setHeader('Cache-Control', 'private, no-store');
     if (!sessionUser) { response.writeHead(401); response.end(); return; }
-    const entries = [tracks[0], tracks[0], tracks[1]].map((track, index) => ({
-      entryId: `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`, trackId: track._id,
-      display: { name: track.name, artist: track.artist }, track, availability: 'playable', reason: null,
-    }));
-    response.writeHead(200, { 'content-type': 'application/json' });
-    if (!accountQueues.has(accountKey)) accountQueues.set(accountKey, { revision: 1, capacity: 100, entries, updatedAt: null });
-    response.end(JSON.stringify(accountQueues.get(accountKey))); return;
-  }
-  if (url.pathname === '/queue' && request.method === 'PUT') {
-    if (!sessionUser) { response.writeHead(401); response.end(); return; }
-    let body = '';
-    request.on('data', (chunk) => { body += chunk; });
-    request.on('end', () => {
-      const input = JSON.parse(body), old = accountQueues.get(accountKey);
-      if (!old || input.expectedRevision !== old.revision) { response.writeHead(409); response.end(); return; }
-      const entries = input.entries.map((entry) => {
-        const track = tracks.find((item) => item._id === entry.trackId);
-        return { ...entry, display: { name: track.name, artist: track.artist }, track, availability: 'playable', reason: null };
-      });
-      const saved = { revision: old.revision + 1, capacity: 100, entries, updatedAt: new Date().toISOString() };
-      accountQueues.set(accountKey, saved);
-      response.writeHead(200, { 'content-type': 'application/json' }); response.end(JSON.stringify(saved));
-    }); return;
+    response.setHeader('Content-Type', 'application/json');
+    const fail = (status, code, message) => {
+      response.writeHead(status);
+      response.end(JSON.stringify({ error: { code, message, requestId: 'fixture-queue' } }));
+    };
+    if (request.method === 'GET') {
+      if (!accountQueues.has(accountKey)) {
+        // A small, deterministic sample keeps browser playback scenarios reproducible.
+        const entries = [tracks[0], tracks[2], tracks[1]].filter((track) => track.audio).map((track) => ({
+          entryId: randomUUID(), trackId: track._id, source: 'automatic',
+          display: { name: track.name, artist: track.artist }, track, availability: 'playable', reason: null,
+        }));
+        accountQueues.set(accountKey, { snapshot: { revision: 1, capacity: 100, entries, updatedAt: new Date().toISOString() } });
+      }
+      response.end(JSON.stringify(accountQueues.get(accountKey).snapshot));
+      return;
+    }
+
+    void readJson(request).then((input) => {
+      if (Array.isArray(input?.entries) && input.entries.length > 100) return fail(400, 'QUEUE_FULL', 'Queue capacity exceeded');
+      const { expectedRevision, mutationId, entries: requested } = input ?? {};
+      if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0 || typeof mutationId !== 'string' || !Array.isArray(requested) ||
+        requested.some((entry) => typeof entry?.entryId !== 'string' || typeof entry.trackId !== 'string')) {
+        return fail(400, 'QUEUE_ENTRY_INVALID', 'Invalid queue write');
+      }
+      const normalized = requested.map(({ entryId, trackId, source }) => ({ entryId: entryId.toLowerCase(), trackId: trackId.toLowerCase(), source }));
+      if (new Set(normalized.map(({ entryId }) => entryId)).size !== normalized.length) {
+        return fail(400, 'QUEUE_ENTRY_INVALID', 'Duplicate queue entry identity');
+      }
+      const id = mutationId.toLowerCase();
+      const payload = JSON.stringify({ expectedRevision, entries: normalized });
+      const old = accountQueues.get(accountKey);
+      if (old?.mutationId === id) {
+        if (old.payload !== payload) return fail(400, 'QUEUE_ENTRY_INVALID', 'Mutation identity reused with different content');
+        response.end(JSON.stringify(old.snapshot));
+        return;
+      }
+      if ((old?.snapshot.revision ?? 0) !== expectedRevision || expectedRevision >= Number.MAX_SAFE_INTEGER) {
+        return fail(409, 'QUEUE_CONFLICT', 'Queue revision changed');
+      }
+      const previous = new Map((old?.snapshot.entries ?? []).map((entry) => [entry.entryId, entry]));
+      const entries = [];
+      for (const entry of normalized) {
+        const retained = previous.get(entry.entryId);
+        if (retained && retained.trackId !== entry.trackId) return fail(400, 'QUEUE_ENTRY_INVALID', 'Entry track identity is immutable');
+        const track = tracks.find((item) => item._id === entry.trackId) ?? null;
+        if (!retained && !track?.audio) return fail(400, 'TRACK_UNAVAILABLE', 'Track is unavailable');
+        entries.push({
+          ...entry, source: entry.source ?? retained?.source ?? 'manual',
+          display: retained?.display ?? { name: track.name, artist: track.artist }, track,
+          availability: track?.audio ? 'playable' : 'unavailable', reason: track?.audio ? null : track ? 'missing-audio' : 'deleted',
+        });
+      }
+      const snapshot = { revision: expectedRevision + 1, capacity: 100, entries, updatedAt: new Date().toISOString() };
+      accountQueues.set(accountKey, { snapshot, mutationId: id, payload });
+      response.end(JSON.stringify(snapshot));
+    }, () => {
+      fail(400, 'QUEUE_ENTRY_INVALID', 'Invalid JSON body');
+    });
+    return;
   }
   if (url.pathname === '/auth/login' && request.method === 'POST') {
     let body = '';

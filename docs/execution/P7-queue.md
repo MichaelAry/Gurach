@@ -1,14 +1,12 @@
 # P7 — complete queue, max 100 entries
 
-> **Historical specification.** The current [QueueService](../../server/src/queue/queue.service.ts) persists revision 1 on the first GET and seeds up to 50 playable automatic entries. An existing empty queue stays empty. A PUT before the first GET can still start from revision 0. The virtual-empty expectation below remains in a failing integration test. See [GUR-03](acceptance-report.md#диагностика).
-
 Prerequisites: P1 catalogue, P3 generated contracts, P4 lifecycle and P6 identity. Master plan P7 is the behavioral source; all parts below are required.
 
 ## P7.1 Policy, DTOs and model
 
 Create queue/queue-policy.ts (`QUEUE_CAPACITY=100`), dto/queue-write.dto.ts, dto/queue-response.dto.ts and schemas/queue.schema.ts. Queue document: unique userId, safe integer revision, entries, lastMutationId/hash, timestamps. Embedded entry: stable UUID entryId, ObjectId trackId, server-derived display snapshot. Track duplicates allowed; duplicate entry IDs forbidden. Public response adds resolved PlayableTrack|null and availability/reason.
 
-OpenAPI expresses maxItems:100, literal capacity 100, strict IDs and required fields. Metadata-only hydration never increments queue revision. No playback time/paused/playing state in Mongo queue. Initial absent queue is virtual revision 0/entries[]/updatedAt:null.
+OpenAPI expresses maxItems:100, literal capacity 100, strict IDs and required fields. Metadata-only hydration never increments queue revision. No playback time/paused/playing state in Mongo queue. Expected revision 0 allows a first PUT before the account queue exists.
 
 Add migration `006-queue-indexes`. Existing users need no empty Queue backfill. Bound request body to 64 KiB; reject count 101 before DB work. Schema validation and service checks both enforce capacity; no alternate mutation path may bypass them.
 
@@ -18,7 +16,11 @@ Gate: 0/1/99/100 accepted, 101 rejected, track duplicates distinct, entryId coll
 
 Create QueueService/Controller/Module and TrackReadService export for bounded resolution; keep module graph acyclic. GET/PUT /queue use current actor only. GET hydrates <=100 distinct track IDs in one projected query, restoring entry order/duplicates from stored entries. Non-active tracks resolve unavailable; previously stored display text may remain.
 
+The first GET for an account without a queue persists revision 1 with a timestamp and a random sample of up to 50 distinct active tracks with audio. Starter entries have source `automatic`. An empty catalogue creates an empty revision 1. Later reads preserve the saved membership, entry IDs and revision, including after clearing the queue. If another GET or PUT wins the first insert, GET returns the stored queue.
+
 PUT body: expectedRevision, mutationId UUID, entries[{entryId,trackId}]. Normalize/hash request; validate new entries' active/audio state, retain immutable entryId->trackId mapping and derive snapshots server-side. Existing unavailable entries may remain/remove. Compare-and-set userId+revision and increment once; never read-modify-save without predicate. Concurrent first insertion uses unique userId and turns duplicate-key loser into 409, not an unhandled 500.
+
+PUT with expected revision 0 can create revision 1 directly, using exactly the supplied entries. If GET has already initialized the queue, a PUT with expected revision 0 conflicts.
 
 Check matching lastMutationId+hash for transport retry, returning canonical current snapshot without extra revision. Same ID/different payload->400. Intervening writes mean 409+refetch; no automatic stale overwrite. Use QUEUE_FULL/QUEUE_CONFLICT/QUEUE_ENTRY_INVALID/TRACK_UNAVAILABLE codes. 409/429 preserves order/revision.
 
@@ -109,6 +111,8 @@ Execution result (2026-11-08): P7.9 checkpoint completed. Client typecheck, ESLi
 P7 checkpoint: implementation and available phase gates are verified; deferred full user-journey and operational acceptance is tracked in P8.1–P8.8.
 
 ## P7.1 execution record
+
+The original virtual-empty GET policy recorded here was superseded by the first-GET behavior in P7.2 above.
 
 Added shared server queue policy, write/response DTOs and the embedded Mongoose Queue schema. Capacity is 100 including repeated occurrences; track duplication is intentional, entry UUID collisions (including case variants) are invalid. Revisions must be nonnegative safe integers. Stored entries have trackId plus a bounded server display snapshot; no URLs or playback state are persisted. Response entries add resolved PlayableTrack/null and availability/reason; absent queues use a virtual revision 0, empty entries and null updatedAt. userId is absent from write DTOs and will be derived solely from the actor in P7.2.
 

@@ -6,7 +6,6 @@ import mongoose, { Types } from 'mongoose';
 import { QueueWriteDto } from './dto/queue-write.dto.js';
 import { QueueSchema } from './schemas/queue.schema.js';
 import { assertQueueWrite } from './queue-policy.js';
-import { emptyQueue } from './dto/queue-response.dto.js';
 const model = mongoose.model('QueuePolicyTest', QueueSchema);
 const trackId = new Types.ObjectId().toHexString();
 it.each([0, 1, 99, 100, 101])('enforces capacity %s in DTO and schema, allowing distinct occurrences of the same track', async (count) => {
@@ -19,13 +18,12 @@ it.each([0, 1, 99, 100, 101])('enforces capacity %s in DTO and schema, allowing 
   if (count <= 100) expect(() => assertQueueWrite(dto)).not.toThrow();
   else expect(() => assertQueueWrite(dto)).toThrow();
 });
-it('rejects colliding entry IDs and unsafe revisions and returns a virtual empty queue', async () => {
+it('rejects colliding entry IDs and unsafe revisions', async () => {
   const entry = { entryId: randomUUID(), trackId };
   const dto = plainToInstance(QueueWriteDto, { expectedRevision: Number.MAX_SAFE_INTEGER + 1, mutationId: randomUUID(), entries: [entry, { ...entry, entryId: entry.entryId.toUpperCase() }] });
   expect((await validate(dto)).length).toBeGreaterThan(0);
   expect(() => assertQueueWrite(dto)).toThrow();
   const duplicate = new model({ userId: new Types.ObjectId(), entries: [entry, entry].map((value) => ({ ...value, display: { name: 'Snapshot', artist: null } })) });
   await expect(duplicate.validate()).rejects.toThrow();
-  expect(emptyQueue()).toEqual({ capacity: 100, revision: 0, entries: [], updatedAt: null });
   expect(Object.hasOwn(dto, 'userId')).toBe(false);
 });
