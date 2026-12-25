@@ -39,7 +39,15 @@ describe('track transport mappers', () => {
       listens: 0,
       lyrics: '  first line\n second line  ',
       ownerId: null,
+      publishedAt: null,
     });
+  });
+
+  it('reports a recorded publication date only on track details', () => {
+    const publishedAt = new Date('2026-01-01T12:00:00.000Z');
+    const track = { _id: id, name: 'Published', publishedAt };
+    expect(toTrackDetail(track).publishedAt).toBe(publishedAt.toISOString());
+    expect(toTrackListItem(track)).not.toHaveProperty('publishedAt');
   });
 
   it('normalizes legacy comment relations and date values', () => {

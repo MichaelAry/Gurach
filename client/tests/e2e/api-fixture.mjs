@@ -4,6 +4,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 const port = Number(process.env.FIXTURE_API_PORT ?? 5300);
 const total = 121;
 const accountLocales = new Map();
+const musicFindings = new Map();
 const tracks = Array.from({ length: total }, (_, index) => {
   const number = index + 1;
   return {
@@ -149,6 +150,26 @@ const server = createServer((request, response) => {
       const rows = url.pathname.endsWith('favorites') ? favorites.map((id) => tracks.find((track) => track._id === id)).filter(Boolean) : url.pathname.endsWith('uploads') ? uploads : history;
       const offset = Number(url.searchParams.get('cursor') ?? 0), count = Number(url.searchParams.get('count') ?? 20);
       response.end(JSON.stringify({ items: rows.slice(offset, offset + count), nextCursor: offset + count < rows.length ? String(offset + count) : null })); return;
+    }
+    const findingPath = /^\/account\/music-findings\/([a-f\d]{24})\/([a-f\d]{24})$/.exec(url.pathname);
+    if (findingPath && ['GET', 'PUT'].includes(request.method)) {
+      const [, viewerId, trackId] = findingPath;
+      if (viewerId !== sessionUser.id) { response.writeHead(403); response.end('{}'); return; }
+      if (!tracks.some(track => track._id === trackId)) { response.writeHead(404); response.end('{}'); return; }
+      const key = `${viewerId}:${trackId}`;
+      if (request.method === 'GET') {
+        response.end(JSON.stringify(musicFindings.get(key) ?? { note: '', stamps: [] })); return;
+      }
+      let body = '';
+      request.on('data', chunk => { body += chunk; });
+      request.on('end', () => {
+        const { note, stamps } = JSON.parse(body);
+        const value = { note: note.trim(), stamps };
+        if (value.note || stamps.length) musicFindings.set(key, value);
+        else musicFindings.delete(key);
+        response.end(JSON.stringify(value));
+      });
+      return;
     }
     const wearTrack = /^\/account\/artwork-wear\/([a-f\d]{24})$/.exec(url.pathname)?.[1];
     if (wearTrack && ['GET', 'PUT'].includes(request.method)) {
@@ -375,7 +396,11 @@ const server = createServer((request, response) => {
       return;
     }
     response.writeHead(200, { 'content-type': 'application/json' });
-    response.end(JSON.stringify({ ...track, album: track.album ?? null, genres: track.genres ?? [], lyrics: track.lyrics ?? null, ownerId: track.ownerId ?? null }));
+    const archiveFixture = track.name === 'Track 19' ? {
+      ownerId: fixtureUser.id, publishedAt: '2026-01-02T12:00:00.000Z', album: 'Winter archive',
+      picture: `http://127.0.0.1:${port}/static/picture/missing-cover.png`,
+    } : {};
+    response.end(JSON.stringify({ ...track, album: track.album ?? null, genres: track.genres ?? [], lyrics: track.lyrics ?? null, ownerId: track.ownerId ?? null, ...archiveFixture }));
     return;
   }
   const commentsMatch = /^\/tracks\/([a-f\d]{24})\/comments$/i.exec(url.pathname);

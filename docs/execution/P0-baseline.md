@@ -1,5 +1,7 @@
 # P0 — baseline and recovery
 
+> **Archive.** The original P0 recovery exercise is recorded in [baseline.md](baseline.md). A current recovery plan also needs private originals and keys. See [PROD-13](../production-readiness.md#prod-13).
+
 Prerequisite: none. Read ../implementation-plan.md section P0 and START-HERE.md.
 
 ## P0.1 Preserve and inventory

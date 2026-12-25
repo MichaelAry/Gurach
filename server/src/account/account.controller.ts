@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Param, Put, Get, Header, HttpCode, Post, Query, SetMetadata } from '@nestjs/common';
+import { Body, Controller, Delete, ForbiddenException, Param, Put, Get, Header, HttpCode, Post, Query, SetMetadata } from '@nestjs/common';
 import { ApiNoContentResponse, ApiOkResponse, ApiParam, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { CurrentActor } from '../auth/session.guard.js';
@@ -8,7 +8,7 @@ import { ListenResult, TrackListPage } from '../contracts/track.contract.js';
 import { decodeScopedCursor } from '../common/cursor.js';
 import { env } from '../common/env.js';
 import { parseCursorPageQuery } from '../track/dto/list-tracks-query.dto.js';
-import { ArtworkWear, AccountHistoryPage, AccountStatistics, RecordAccountListenDto, AccountPreferences, UpdateAccountPreferences } from './account.contract.js';
+import { ArtworkWear, MusicFinding, AccountHistoryPage, AccountStatistics, RecordAccountListenDto, AccountPreferences, UpdateAccountPreferences } from './account.contract.js';
 import { AccountService } from './account.service.js';
 
 @SetMetadata('gurach.private', true)
@@ -68,6 +68,20 @@ export class AccountController {
   @ApiParam({ name: 'id', type: String })
   @ApiNoContentResponse() @ApiStandardErrors({ authenticated: true })
   removeFavorite(@CurrentActor() actor: Actor, @Param('id') id: string) { return this.accounts.setFavorite(actor.id, id, false); }
+
+  @Get('music-findings/:viewerId/:id') @Header('Cache-Control', 'private, no-store')
+  @ApiOkResponse({ type: MusicFinding }) @ApiStandardErrors({ authenticated: true, notFound: true })
+  musicFinding(@CurrentActor() actor: Actor, @Param('viewerId') viewerId: string, @Param('id') id: string) {
+    if (actor.id !== viewerId) throw new ForbiddenException();
+    return this.accounts.musicFinding(actor.id, id);
+  }
+
+  @Put('music-findings/:viewerId/:id') @Header('Cache-Control', 'private, no-store')
+  @ApiOkResponse({ type: MusicFinding }) @ApiStandardErrors({ authenticated: true, notFound: true })
+  saveMusicFinding(@CurrentActor() actor: Actor, @Param('viewerId') viewerId: string, @Param('id') id: string, @Body() draft: MusicFinding) {
+    if (actor.id !== viewerId) throw new ForbiddenException();
+    return this.accounts.musicFinding(actor.id, id, draft);
+  }
 
   @Get('artwork-wear/:id') @Header('Cache-Control', 'private, no-store')
   @ApiOkResponse({ type: ArtworkWear }) @ApiStandardErrors({ authenticated: true, notFound: true })

@@ -18,23 +18,23 @@ async function accountWear(trackId: string, method: 'GET' | 'PUT', signal: Abort
   return count
 }
 
-type Props = { trackId?: string; record: ReactNode; artwork: ReactNode }
+type Props = { trackId?: string; record: ReactNode; artwork: ReactNode; decoration?: ReactNode }
 
-export function ArtworkWear({ trackId, record, artwork }: Props) {
+export function ArtworkWear({ trackId, record, artwork, decoration }: Props) {
   const { confirmed, user } = useViewer()
   if (!trackId || !confirmed) {
-    return <Turntable record={record} artwork={artwork} />
+    return <Turntable record={record} artwork={artwork} decoration={decoration} />
   }
   return <PersonalArtwork key={`${user?.id ?? 'guest'}:${trackId}`} identity={user?.id ?? null}
-    trackId={trackId} record={record} artwork={artwork} />
+    trackId={trackId} record={record} artwork={artwork} decoration={decoration} />
 }
 
-function Turntable({ record, artwork, wear }: { record: ReactNode; artwork: ReactNode; wear?: ReactNode }) {
+function Turntable({ record, artwork, wear, decoration }: Omit<Props, 'trackId'> & { wear?: ReactNode }) {
   return <div className="fullscreen-player-turntable">
     <div className="fullscreen-player-record" aria-hidden="true"><div className="fullscreen-player-recordLabel">
       {record}
     </div></div>
-    <div className="fullscreen-player-sleeve">{artwork}{wear}</div>
+    <div className="fullscreen-player-sleeve">{artwork}{wear}{decoration}</div>
   </div>
 }
 
@@ -45,7 +45,7 @@ const WearMarks = memo(function WearMarks({ identity, trackId, level }: { identi
 
 const degree = ['artworkWearFresh', 'artworkWearLight', 'artworkWearMedium', 'artworkWearHeavy'] as const
 
-function PersonalArtwork({ trackId, identity, record, artwork }: Required<Props> & { identity: string | null }) {
+function PersonalArtwork({ trackId, identity, record, artwork, decoration }: Props & { trackId: string; identity: string | null }) {
   const lt = useText()
   const { isConfirmed } = useViewer()
   const listenRevision = useListenRevision()
@@ -111,7 +111,7 @@ function PersonalArtwork({ trackId, identity, record, artwork }: Required<Props>
 
   const level = artworkWearLevel(count ?? 0)
   return <div>
-    <Turntable record={record} artwork={artwork} wear={showCopy && wear && level > 0
+    <Turntable record={record} artwork={artwork} decoration={showCopy ? decoration : undefined} wear={showCopy && wear && level > 0
       ? <WearMarks identity={wear.seed} trackId={trackId} level={level} /> : undefined} />
     <Stack component="section" aria-label={lt('artworkWearCopy')} spacing={0.25} sx={{
       mt: 1, alignItems: 'flex-start',

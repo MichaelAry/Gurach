@@ -16,6 +16,7 @@ import { acquireGuestAudioLease, releaseGuestAudioLease } from './guestAudioLeas
 import { GuestQueueImport } from '@/features/queue/components/GuestQueueImport'
 import { ListenProgress } from './listenProgress'
 import { cacheAudioAhead, prepareAudioCache } from './audioCache'
+import { useParasiteEvent } from '@/features/interface-parasite/ParasiteProvider'
 type RepeatMode = 'off' | 'all' | 'one'
 type PlayerSettings = { volume: number; muted: boolean; repeat: RepeatMode; shuffle: boolean }
 const DEFAULT_SETTINGS: PlayerSettings = { volume: 1, muted: false, repeat: 'off', shuffle: false }
@@ -155,6 +156,7 @@ function AudioPlayer({ children, enabled, identity, storageWarning }: { children
   }, [identity, shuffle, store])
   useEffect(() => { traversal() }, [traversal, state.canonical.entries])
   const recordListen = useRecordListen()
+  const reportParasiteEvent = useParasiteEvent()
   const selected = state.canonical.entries.find((entry) => entry.entryId === state.selectedEntryId)
   const current = oneOffEntry?.track ?? (selected?.availability === 'playable' ? selected.track : null)
   const playbackEntryId = oneOffEntry?.entryId ?? state.selectedEntryId
@@ -440,7 +442,10 @@ function AudioPlayer({ children, enabled, identity, storageWarning }: { children
     if (!listenProgress.current.qualifies(audio.duration) || counted.current === session.current || !isConfirmed(identity === 'guest' ? null : identity)) return
     const active = session.current
     counted.current = active
-    playbackId.current ??= crypto.randomUUID()
+    if (!playbackId.current) {
+      playbackId.current = crypto.randomUUID()
+      reportParasiteEvent({ type: 'listen', id: current._id, artist: current.artist, playbackId: playbackId.current })
+    }
     void recordListen(current._id, playbackId.current).then((ok) => { if (!ok && counted.current === active) counted.current = null })
   }
   function suspendListen() {

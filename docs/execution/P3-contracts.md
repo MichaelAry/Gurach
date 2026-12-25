@@ -1,5 +1,7 @@
 # P3 — transport contracts, runtime errors and generated client types
 
+> **Archive.** For the current API see [OpenAPI](../../server/openapi.json). The migration framework later gained a separate [staging workflow](migrations.md#staging-release-and-recovery). Check the full registry before preparing a new environment.
+
 Prerequisites: P1 page API and P2 tools/build/DB. This phase also supplies migration tools used by P4–P7.
 
 ## P3.1 Response DTOs and write validation

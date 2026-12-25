@@ -1,6 +1,6 @@
 # Руководство разработчика Gurach
 
-[Обзор проекта](../README.md)
+[Обзор проекта](../README.md) · [Очередь](improvement-backlog.md) · [Результаты проверок](execution/acceptance-report.md) · [Подготовка к эксплуатации](production-readiness.md)
 
 Музыкальный плеер: **NestJS 12 + MongoDB** на бэкенде, **Next.js 16** на фронтенде.
 Поддерживаемая среда: Node `24.21.0` (см. [.node-version](../.node-version)), npm `>=11.19.0 <12`; оба пакета требуют Node `>=24.21.0 <25`. Зависимости клиента и сервера устанавливаются отдельно, корневого npm-пакета нет.
@@ -49,10 +49,11 @@ API_URL=http://localhost:5000 APP_ORIGIN=http://localhost:3000 \
 Этот путь запускает процессы; перед использованием входа, очереди, друзей
 и загрузки проверьте необходимые индексы в разделе «Миграции» ниже.
 
-Проверка, что цепочка «БД → Nest» живая:
+Проверяйте процесс и готовность отдельно. До установки схемы `live` может вернуть 200 при `ready` 503. Сервер проверяет доступность primary, состояние всего реестра миграций и индексы.
 
 ```bash
-curl http://localhost:5000/health/ready
+curl -i http://localhost:5000/health/live
+curl -i http://localhost:5000/health/ready
 curl http://localhost:5000/tracks
 ```
 
@@ -76,8 +77,7 @@ cp client/.env.example client/.env.local # опционально: адрес Ne
 Старый `docker-compose.yml` оставлен для доступа к исходному контейнеру/volume;
 новая dev-база запускается только через `scripts/dev-db.mjs`.
 
-Проверка состояния: `node scripts/dev-db.mjs status`, `curl
-http://localhost:5000/health/live` и `curl http://localhost:5000/health/ready`.
+Проверить состояние можно через `node scripts/dev-db.mjs status`, `curl http://localhost:5000/health/live` и `curl http://localhost:5000/health/ready`.
 Обычный restart — `node scripts/dev-db.mjs down` и затем `up`. Не используйте
 `docker compose down -v`: именованный volume содержит данные.
 
@@ -111,8 +111,12 @@ http://localhost:5000/health/live` и `curl http://localhost:5000/health/ready`.
 | `CACHE_EVENT_URL` | фиксированный callback Next для инвалидации кеша | не задан; локально `http://localhost:3000/api/internal/cache-events` |
 | `CACHE_EVENT_SECRET` | общий с Next секрет, 32–256 случайных URL-safe символов | не задан |
 | `THROTTLE_TTL_MS`       | окно rate limit, мс                                    | `60000`                   |
-| `THROTTLE_LIMIT`        | общий лимит запросов на IP за окно                     | `100`                     |
+| `THROTTLE_LIMIT`        | лимит запросов за окно по аккаунту или адресу                     | `100`                     |
 | `THROTTLE_LISTEN_LIMIT` | лимит на `POST /tracks/:id/listen` за окно             | `10`                      |
+
+Дополнительные переменные для [регистрации и лимитов](implementation/controlled-registration.md) включают `PUBLIC_REGISTRATION_ENABLED` (по умолчанию `false` в обоих приложениях), `RECOVERY_DELIVERY_URL` и `RECOVERY_DELIVERY_SECRET`, `ACCOUNT_QUOTA_MB` (1024) и `ACCOUNT_QUOTA_TRACKS` (1000). При доверенном входном прокси настройте `BFF_PROXY_SECRET` на Nest и Next, а отдельный `EDGE_PROXY_SECRET` на Next и прокси.
+
+Для [метаданных](design/track-metadata-autofill.md) Nest читает `MUSICBRAINZ_USER_AGENT` и опциональный `LASTFM_API_KEY`. Для дополнительных каталогов сервер поддерживает `THEAUDIODB_API_KEY` и `DISCOGS_TOKEN`. Ключи остаются на сервере.
 
 ### Клиент — `client/.env.local`
 
@@ -166,11 +170,11 @@ backup`; архив сохраняется с правами пользоват�
 Для медиазагрузок нужны FFmpeg, Chromaprint и prlimit, перечисленные выше;
 при нестандартном расположении задайте абсолютные пути к инструментам. `STATIC_DIR`
 содержит публикуемые `audio/` и `picture/`, а `MEDIA_STAGING_DIR` содержит
-временные загрузки вне публичного mount и с правами только владельца.
+временные загрузки и сохраняемые приватные оригиналы вне публичного mount с правами только владельца.
 `scripts/dev-db.mjs backup` архивирует MongoDB, но не медиафайлы. Для полноценной
 резервной копии остановите загрузки и обслуживание, убедитесь, что незавершенные
 операции обработаны или сохраните staging вместе с базой, и архивируйте MongoDB,
-`STATIC_DIR` и при необходимости приватный staging в одном согласованном окне.
+`STATIC_DIR` и приватный staging в одном согласованном окне.
 При восстановлении верните файлы в ту же структуру до запуска Nest и сверьте
 ссылки треков. Карантин `.local/media-quarantine/` храните отдельно до завершения
 ручной проверки: reconciliation не является backup-системой и не удаляет
@@ -202,7 +206,7 @@ backup`; архив сохраняется с правами пользоват�
 3. **Запросы из браузера.** Счётчик прослушиваний шлётся на
    `POST /api/tracks/:id/listen` — это Next route handler, который проксирует
    запрос к Nest, поэтому браузеру не нужен CORS.
-4. **Плеер.** `client/components/player/` — глобальный контекст с одним
+4. **Плеер.** `client/features/player/PlayerProvider.tsx` и `client/components/player/` — контекст с одним
    `<audio>` и нижний бар (`PlayerBar`), доступны на всех страницах `(main)`.
    Позиция сохраняется при уходе со страницы, воспроизведение восстанавливается
    на паузе. Service Worker в HTTPS (или localhost) сохраняет в Cache Storage
@@ -242,12 +246,12 @@ backup`; архив сохраняется с правами пользоват�
 - Очередь интегрирована с плеером и вмещает до 100 вхождений: добавление,
   перестановка, удаление выбранных/первых/недоступных и очистка. Гостевая очередь
   хранится в браузере, очередь аккаунта — на сервере; после входа предлагается
-  явный выбор переноса гостевой очереди. В строке трека одна кнопка добавления.
+  явный выбор переноса гостевой очереди. При первом GET для аккаунта без очереди сервер сохраняет ревизию 1 и до 50 случайных активных треков с аудио. Существующая пустая очередь повторно не заполняется. Правило отличается от исходного P7, см. GUR-03.
 - Главная показывает продолжение прослушивания, рекомендации, новые треки
   и активность друзей. API «Популярное за 7 дней» сохранён, но отдельного блока
   на главной нет. Гостевые прослушивания не входят в расчёт популярности.
 
-Подробности и ограничения главной: [docs/implementation/home.md](implementation/home.md).
+В [общей оболочке](implementation/home.md) работают панель очереди, [личные музыкальные находки и обитатель плеера](design/strange-music-lab.md).
 Плейлисты приватны по умолчанию. Ссылка даёт просмотр, но не публикует плейлист в каталоге.
 Отдельная история позиции воспроизведения не реализована.
 Наличие реализации не означает завершение production-приёмки.
@@ -278,18 +282,26 @@ backup`; архив сохраняется с правами пользоват�
 - `012-controlled-registration` — миграция для управляемой регистрации, см.
   [инструкцию для оператора](implementation/controlled-registration.md).
 
-Исключения из установки индексов только миграциями: SessionService создаёт
-индексы пользователей/сессий, а HomeService — индексы запросов главной при
-старте. Это не устанавливает индексы очереди, дружбы или дедупликации.
+В [реестре](../server/src/scripts/migrations/registry.ts) 11 миграций в порядке 001, 002, 003, 004, 006–012. Номера 005 в реестре нет. Первые три готовят жизненный цикл треков, родителей комментариев и удаление старых обратных массивов. Вызовы создания индексов при запуске есть у SessionService, AccountService, HomeService и NotificationsService. Они не заполняют журнал миграций и не заменяют его проверку в [HealthController](../server/src/health/health.controller.ts).
 
-Для старых данных также зарегистрированы `001-track-lifecycle`,
-`002-comment-parents`, `003-remove-track-comment-arrays`; порядок и условия
-rehearsal описаны в [docs/execution/migrations.md](execution/migrations.md).
-Существующий runner разрешает **apply только в изолированные `gurach_test_*`**.
-Он пока не является способом установки в dev-базу `gurach`, staging или
-production. Для рабочей базы нужна отдельно согласованная процедура с backup
-и проверкой восстановления; обходить ограничение переименованием базы нельзя.
-Не считайте новую dev-базу готовой ко всем функциям сразу после `up`.
+| Окружение | Как подготовить базу |
+|---|---|
+| Dev `gurach` | `node scripts/dev-db.mjs up` запускает replica set без миграций. Для пустой dev-базы пока нет штатного полного bootstrap через этот CLI. Решение запланировано в PROD-12. |
+| Тестовая копия `gurach_test_*` | Обычный runner разрешает применение с `--apply` на отдельной копии. Для интеграционных тестов используйте `test:isolated`. |
+| Стенд `gurach_staging_*` | Отдельный режим `--staging` с собственной ролью, приватным отчётом и подтверждением цели. Следуйте [регламенту](execution/migrations.md#staging-release-and-recovery). |
+| Локальная установка с Docker | [setup.mjs](../deploy/setup.mjs) применяет и проверяет миграции на пустой базе перед запуском. Если нужны новые миграции и уже есть данные, установка останавливается. |
+| Заполненная рабочая база | Требуется отдельная процедура с согласованным резервированием БД и медиа, проверкой восстановления и остановкой записи. Не обходите ограничения переименованием. |
+
+После подготовки схемы оператор может создать аккаунт из каталога `server/`. Перед запуском проверьте, что загруженный `MONGODB_URI` и выбранное имя базы соответствуют нужному окружению. Пример для локальной базы `gurach` с ролью `user` использует Bash и передаёт пароль по stdin без записи в историю команд.
+
+```bash
+read -r -s -p 'Пароль нового пользователя: ' gurach_password
+printf '\n'
+printf '%s' "$gurach_password" | npm run auth:provision -- listener "Listener" user gurach
+unset gurach_password
+```
+
+Ключ `--update` изменяет существующую запись и отзывает сессии.
 
 ### Проверка аудиодубликатов и backfill
 
@@ -374,11 +386,7 @@ Dry-run не пишет в MongoDB. Отчёт JSONL и sidecar `.fingerprints.j
 
 ## Архитектура и дальнейшие изменения
 
-Подробный разбор, выполненные исправления и приоритеты: [docs/architecture-review.md](architecture-review.md).
-
-Исторический план этапов с зависимостями, миграциями и критериями готовности (статус сверяйте с кодом и текущими ограничениями выше): [docs/implementation-plan.md](implementation-plan.md).
-
-Пошаговое выполнение P0–P8: [START-HERE](execution/START-HERE.md). Готовый промпт для запуска: [RUN-PROMPT](execution/RUN-PROMPT.md). Прогресс реализации: [progress.json](execution/progress.json).
+[Единая очередь](improvement-backlog.md) задаёт порядок работы. В [отчёте](execution/acceptance-report.md) приведены текущие ограничения. [Архитектурный разбор](architecture-review.md), [план P0–P8](implementation-plan.md), [инструкции](execution/START-HERE.md) и [журнал](execution/progress.json) сохраняют историю предыдущей программы.
 
 Серверный транспорт Next централизован в `client/lib/server/backend.ts`; кешированием владеют функции чтения в `features/tracks/api`. Каталог загружает курсорные страницы по 20 элементов, API принимает до 100 на страницу. Счётчик в интерфейсе использует подтверждённый ответ `{ listens }` от Nest. Основная оболочка содержит `ListenCountsProvider` и `PlayerProvider`; провайдер темы отвечает за MUI.
 
@@ -394,7 +402,8 @@ npm run contracts:check --prefix server
 API_URL=http://127.0.0.1:5000 npm run build --prefix client
 npm run test:isolated --prefix server
 (cd client && npx playwright install --with-deps chromium)
-CI=1 npm run test:e2e --prefix client
+env -u API_URL CI=1 npm run test:e2e --prefix client
+env -u API_URL CI=1 npm run test:e2e:https --prefix client
 ```
 
 Дополнительно типы клиента сверяются командой `npm run api:check --prefix client`.
@@ -402,7 +411,7 @@ CI=1 npm run test:e2e --prefix client
 сам запускает fixture API на `5300` и Next на `3200`; это не проверка живой Mongo
 или реального Nest. Не задавайте внешний `API_URL` при запуске этого smoke.
 GitHub Actions workflow `.github/workflows/ci.yml` выполняет install/static/build,
-authenticated Mongo replica-set integration и Playwright browser smoke. CI remote
+authenticated Mongo replica-set integration, Playwright browser smoke и отдельную HTTPS-проверку production cookie. Последняя поднимает тестовый API на 5301, Next на 3201 и локальный HTTPS-прокси на 3443. Нужен OpenSSL. CI remote
 результаты видны в GitHub Actions после push/PR; локальная проверка workflow не
 подменяет удалённый запуск.
 
@@ -417,8 +426,7 @@ authenticated Mongo replica-set integration и Playwright browser smoke. CI remo
 
 `/playlists` показывает только плейлисты текущего владельца. Новый плейлист
 приватный; название и упорядоченный список (до 100 ID, повторы допустимы)
-сохраняются отдельно от очереди. Можно взять список из очереди, добавить ID,
-удалить позиции и переместить их кнопками вверх/вниз. Редактирование не меняет
+сохраняются отдельно от очереди. Можно взять список из очереди, удалить позиции и переместить их кнопками вверх/вниз. Редактор поддерживает поиск по каталогу и предупреждает о потере несохранённого черновика. Редактирование не меняет
 очередь. Удалённые треки остаются недоступными позициями.
 
 «Воспроизвести» просит подтверждение замены очереди; «Добавить в очередь»

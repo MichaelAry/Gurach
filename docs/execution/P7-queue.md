@@ -1,5 +1,7 @@
 # P7 — complete queue, max 100 entries
 
+> **Historical specification.** The current [QueueService](../../server/src/queue/queue.service.ts) persists revision 1 on the first GET and seeds up to 50 playable automatic entries. An existing empty queue stays empty. A PUT before the first GET can still start from revision 0. The virtual-empty expectation below remains in a failing integration test. See [GUR-03](acceptance-report.md#диагностика).
+
 Prerequisites: P1 catalogue, P3 generated contracts, P4 lifecycle and P6 identity. Master plan P7 is the behavioral source; all parts below are required.
 
 ## P7.1 Policy, DTOs and model

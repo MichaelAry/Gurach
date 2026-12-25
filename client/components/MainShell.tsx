@@ -18,6 +18,7 @@ import { useViewer } from '@/features/auth/ViewerProvider'
 import { useText } from '@/i18n/LocaleProvider'
 import { PlayerBar } from './player/PlayerBar'
 import { density } from '@/theme/tokens'
+import { ParasiteJourney } from '@/features/interface-parasite/ParasiteJourney'
 const container = { width: '100%', maxWidth: 1224, mx: 'auto', px: { xs: 2, sm: 3, md: 4 } }
 export function MainShell({ children }: { children: ReactNode }) {
  const pathname = usePathname()
@@ -27,7 +28,7 @@ export function MainShell({ children }: { children: ReactNode }) {
      ? <Box component="main" sx={{ minHeight: '100dvh', minWidth: 0 }}>{children}</Box>
      : <NotificationCountProvider><SiteShell pathname={pathname}>{children}</SiteShell></NotificationCountProvider>}
  </QueuePanelProvider>
- return fullscreen ? <FullscreenPlayerTheme>{shell}</FullscreenPlayerTheme> : shell
+ return <ParasiteJourney>{fullscreen ? <FullscreenPlayerTheme>{shell}</FullscreenPlayerTheme> : shell}</ParasiteJourney>
 }
 
 function SiteShell({ pathname, children }: { pathname: string; children: ReactNode }) {

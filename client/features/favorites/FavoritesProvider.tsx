@@ -5,6 +5,7 @@ import { message as localMessage } from '@/i18n/messages'
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Alert, Button, Snackbar } from '@mui/material'
 import { useViewer } from '@/features/auth/ViewerProvider'
+import { useParasiteEvent } from '@/features/interface-parasite/ParasiteProvider'
 
 const FavoritesContext = createContext<{
   ids: Set<string>; pending: Set<string>; loading: boolean; revision: number
@@ -27,6 +28,7 @@ function FavoritesSession({ children, authenticated, sessionLoading }: { childre
   const lt = useText()
 
   const { user, isConfirmed } = useViewer()
+  const reportParasiteEvent = useParasiteEvent()
   const [ids, setIds] = useState<Set<string>>(new Set())
   const [pending, setPending] = useState<Set<string>>(new Set())
   const [ready, setReady] = useState(false)
@@ -77,6 +79,7 @@ function FavoritesSession({ children, authenticated, sessionLoading }: { childre
       if (active.current) {
         setIds((old) => { const next = new Set(old); if (favorite) next.add(id); else next.delete(id); return next })
         setRevision((old) => old + 1)
+        if (favorite) reportParasiteEvent({ type: 'save', id })
       }
     } catch {
       if (active.current) setError(localMessage('couldNotUpdateFavoritesTryAgain'))

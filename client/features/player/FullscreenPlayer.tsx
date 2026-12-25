@@ -20,6 +20,7 @@ import { playerReturnPath } from './returnPath'
 import { ArtworkWear } from './ArtworkWear'
 import { PlayerArtwork } from './PlayerArtwork'
 import { WaveformProgress } from './WaveformProgress'
+import { ParasiteNest, ParasiteShelf } from '@/features/interface-parasite/ParasiteHabitat'
 import './fullscreen-player.css'
 import { PlaybackControls, PlayerFeedback, VolumeControl } from '@/components/player/PlayerControls'
 
@@ -69,7 +70,8 @@ export function FullscreenPlayer() {
       <div className="fullscreen-player-hero">
         <ArtworkWear trackId={current?._id}
           record={<PlayerArtwork picture={current?.picture} name="" />}
-          artwork={<PlayerArtwork picture={current?.picture} name={current?.name ?? lt('musicPlayer')} />} />
+          artwork={<PlayerArtwork picture={current?.picture} name={current?.name ?? lt('musicPlayer')} />}
+          decoration={<ParasiteNest trackId={current?._id} />} />
 
         <div className="fullscreen-player-details">
           <div>
@@ -114,6 +116,7 @@ export function FullscreenPlayer() {
           </Button>
         </div>
       </div>
+      <ParasiteShelf />
       <div className="fullscreen-player-feedback">
         {loading && <Typography role="status" variant="body2" color="text.secondary">{lt('loadingQueue')}</Typography>}
         <PlayerFeedback />

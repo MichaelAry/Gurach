@@ -1,36 +1,37 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Gurach · клиент
 
-## Getting Started
+Next.js 16 App Router, React 19, MUI и TypeScript. Страницы в `app/(main)` используют общий плеер. Серверные компоненты и обработчики `app/api` обращаются к Nest через `lib/server`. Типы `lib/api/schema.d.ts` генерируются из [OpenAPI](../server/openapi.json).
 
-First, run the development server:
+[Единая очередь](../docs/improvement-backlog.md) · [Результаты проверки](../docs/execution/acceptance-report.md) · [Подготовка к эксплуатации](../docs/production-readiness.md)
+
+## Запуск
+
+Команды выполняются из корня репозитория. Сначала запустите [API и MongoDB](../docs/development.md#как-запустить). Версия Node указана в [.node-version](../.node-version).
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm ci --prefix client
+API_URL=http://localhost:5000 APP_ORIGIN=http://localhost:3000 npm run dev --prefix client
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Откройте [localhost:3000](http://localhost:3000). `API_URL` нужен серверу Next. `APP_ORIGIN` должен совпадать с адресом браузера. Адреса медиа приходят от Nest. Переменные описаны в [руководстве](../docs/development.md#настройки).
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Проверки
 
-The interface uses Onest Variable through `next/font/local`. A single local WOFF2 file in `app/fonts` covers Latin and Cyrillic at weights 100–900, with no runtime CDN requests. Typography is configured in `theme/index.ts`; the font is licensed under the accompanying SIL Open Font License.
+```bash
+npm test --prefix client
+npm run typecheck --prefix client
+npm run lint --prefix client
+npm run api:check --prefix client
+API_URL=http://127.0.0.1:5000 npm run build --prefix client
+(cd client && npx playwright install --with-deps chromium)
+env -u API_URL CI=1 npm run test:e2e --prefix client
+env -u API_URL CI=1 npm run test:e2e:https --prefix client
+```
 
-## Learn More
+Последние две команды используют Chromium и тестовый API. HTTPS-сценарий также требует OpenSSL. После согласованного изменения серверного контракта обновите типы через `npm run api:generate --prefix client`. Проверяйте дрейф до перегенерации.
 
-To learn more about Next.js, take a look at the following resources:
+## Интерфейс
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+- [Языки EN/RU](../docs/implementation/localization.md) и [локальный Onest Variable](app/fonts/README.md). Латиница и кириллица загружаются через `next/font/local` из одного WOFF2 с весами 100–900.
+- [Тема и приёмка](../docs/design/warm-analog-editorial-acceptance.md), [палитра обложки](../docs/design/fullscreen-artwork-theme.md) и [эксперименты](../docs/design/strange-music-lab.md).
+- [Главная](../docs/implementation/home.md), [загрузка](../docs/implementation/background-media.md) и [подбор метаданных](../docs/design/track-metadata-autofill.md).

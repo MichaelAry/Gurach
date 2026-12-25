@@ -1,5 +1,7 @@
 # P0 baseline — 2026-11-08
 
+> **Archive.** Package versions, audit results and infrastructure errors here belong to the November snapshot. Use the [December review](acceptance-report.md) for current results and [PROD-13](../production-readiness.md#prod-13) for the updated backup scope.
+
 Run on branch `main` at starting revision `5aabc265ff52ca049383624b110071f81b0aa4ac`. Source tree was already dirty before P0. The pre-execution tracked patch and file inventories are privately preserved under `.local/execution/p0/`; the refreshed restart inventory and Mongo/media recovery artifacts are under `.local/execution/p0/restart/`. `.local/` is ignored. These private archives are not source-controlled.
 
 ## Runtime and dependency map

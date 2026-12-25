@@ -61,8 +61,7 @@ shared and feature messages with descriptive keys.
 - Track names, artists, usernames, display names, comments, lyrics, playlist names,
   filenames and other user content stay in their original language.
 
-Language changes use React transitions and router.refresh rather than a full
-page reload. Player, queue and form providers are not keyed by locale. Localized
+Language changes update the local provider, document language and cookie inside the existing page. They require no router refresh. Player, queue and form providers are not keyed by locale. Localized
 layout shells wait for a request and declare instant=false; this avoids hydrating
 prerendered default-English suspense content against a Russian client context.
 Track/catalogue data caches remain language-independent.
@@ -80,10 +79,13 @@ Track/catalogue data caches remain language-independent.
 - client/tests/e2e/localization.spec.ts covers default English, cookie persistence,
   server text and metadata, form/error retention, tab synchronization, audio/queue
   retention, account restoration in another browser and failed-write retry.
-- Existing browser smoke scenarios explicitly use a Russian locale cookie;
-  localization scenarios clear it to verify the actual English default.
+- The default Playwright configuration starts with a Russian locale cookie.
+  Localization scenarios clear it to verify the English default. The separate
+  HTTPS configuration currently starts in English while its test expects
+  Russian labels. See GUR-05 and the separate dev/production SSR comparison
+  in [GUR-06](../execution/acceptance-report.md#диагностика).
 
 For local validation, run the usual typecheck, lint, tests, contract checks and
-production builds from the root README. Browser tests require Chromium runtime
+production builds in the [developer guide](../development.md#проверки-и-ci). Browser tests require Chromium runtime
 libraries; media tests require FFmpeg/ffprobe. Database tests use an isolated
 replica set, never the development or production database.

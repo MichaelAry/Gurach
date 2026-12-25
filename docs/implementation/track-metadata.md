@@ -1,7 +1,6 @@
 # Track metadata editing
 
-`PATCH /tracks/:id` accepts only the editable DTO fields `name`, `artist`, and
-`text`. Omitted fields stay unchanged; empty strings clear artist or lyrics.
+[UpdateTrackDto](../../server/src/track/dto/update-track.dto.ts) accepts `name`, `artist`, `text`, `album` and `genres` on `PATCH /tracks/:id`. Omitted values stay unchanged. Empty strings clear artist, lyrics or album. An empty genre list clears genres. The album is limited to 200 characters and genres to 16 entries of up to 80 characters. See the [catalogue workflow](../design/track-metadata-autofill.md) for field provenance and release selection.
 Names and artists use the same trim rules and comparison normalizer as upload.
 Only an owner or administrator can edit an active track. Display fields and
 identity keys commit together with a `track.updated` cache event. Unique-index
@@ -22,7 +21,11 @@ and deletion, including durable-event retries. Personal home/account data stay
 outside shared caches. The account editor
 updates the saved row locally and refreshes the Next router after success.
 
-## Validation
+## Review on 2026-12-23
+
+The local track archive renders the album as a definition list. The original upload test still searches for a single text node. The [assessment](../execution/acceptance-report.md#диагностика) describes the diagnostic rerun and GUR-10. Client lint and build now pass in the working snapshot. See GUR-02 for the separate build failure on the remote branch.
+
+## Original validation
 
 - Server unit tests: 117/117; client unit tests: 136/136.
 - Both typechecks, server lint/build, lint of changed client sources and generated

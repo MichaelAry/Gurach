@@ -1,0 +1,156 @@
+.parasite-shelf {
+  --parasite-border: var(--player-border, var(--mono-300, #b8aea1));
+  --parasite-surface: var(--artwork-edge, var(--wae-activeSurface, #ede3d5));
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin-top: 14px;
+  padding: 8px 0;
+  min-width: 0;
+  border-top: 1px dashed var(--parasite-border);
+}
+
+.parasite-perch {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 76px;
+  height: 56px;
+  padding: 0;
+  border: 1px solid var(--parasite-border);
+  border-radius: 28px 28px 13px 13px;
+  background: var(--parasite-surface);
+  color: inherit;
+  cursor: pointer;
+}
+
+.parasite-perch:hover { box-shadow: 0 2px 8px #38261d33; }
+.parasite-creature { display: block; width: 68px; pointer-events: none; }
+.parasite-gait { transform-origin: center 82%; }
+.parasite-perch[data-pose='exploring'] .parasite-gait,
+.parasite-perch[data-pose='nesting'] .parasite-gait,
+.parasite-perch[data-pose='found'] .parasite-gait { animation: parasite-stir 420ms ease-out; }
+
+.parasite-note {
+  display: grid;
+  gap: 4px;
+  flex: 1 1 136px;
+  min-width: 0;
+  font-size: .875rem;
+  overflow-wrap: anywhere;
+}
+
+.parasite-shelf .parasite-toggle { min-height: 44px; color: inherit; }
+.parasite-shelf :is(button, a):focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+
+.parasite-nest {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  fill: none;
+  stroke: #f0c478;
+  stroke-width: 1.05;
+  stroke-linecap: round;
+}
+
+.parasite-nest-shadow { stroke: #3b271a; stroke-width: 2.4; opacity: .8; }
+.parasite-nest-thread { stroke: #e0a489; stroke-width: 1.3; }
+
+@keyframes parasite-stir {
+  0% { transform: scale(.93, .83); }
+  48% { transform: translateY(-3px) rotate(-7deg); }
+}
+
+.parasite-encounter {
+  display: flex;
+  flex: 1 1 280px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  min-width: 0;
+}
+
+.parasite-controls, .parasite-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 6px;
+}
+.parasite-actions button, .parasite-labels button { min-height: 44px; color: inherit; }
+
+.parasite-pocket {
+  flex-basis: 100%;
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  max-width: 42rem;
+  padding: 8px 12px;
+  color: inherit;
+  border: 1px solid var(--parasite-border);
+  border-radius: 3px 14px 14px 14px;
+  overflow-wrap: anywhere;
+}
+
+.parasite-announcement {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.parasite-item, .parasite-thread {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 8px;
+  min-width: 0;
+}
+.parasite-item > div { flex: 1 1 140px; min-width: 0; }
+.parasite-item button { text-align: left; overflow-wrap: anywhere; }
+.parasite-date { font-size: .8rem; margin-inline: 6px; }
+.parasite-paper {
+  flex: none;
+  width: 20px;
+  aspect-ratio: 1;
+  background: #91bba3;
+  clip-path: polygon(5% 28%, 63% 3%, 96% 31%, 76% 89%, 10% 93%);
+}
+.parasite-item[data-kind='label'] .parasite-paper { background: #dbaa70; }
+
+.parasite-thread { border-block-start: 1px dashed var(--parasite-border); padding-block-start: 4px; }
+.parasite-fiber {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  touch-action: none;
+  cursor: grab;
+}
+.parasite-fiber::after {
+  content: '';
+  width: 25px;
+  height: 18px;
+  border: 3px solid #a16331;
+  border-block-end-color: transparent;
+  border-radius: 50%;
+  transform: rotate(-28deg);
+}
+.parasite-fiber[data-dragging='true'] { cursor: grabbing; }
+.parasite-labels { display: grid; gap: 2px; list-style: none; margin: 0; padding: 0; }
+
+.parasite-shelf:not([data-place='home']) .parasite-perch,
+.parasite-perch[data-pose='greeting'] .parasite-gait,
+.parasite-perch[data-pose='carrying'] .parasite-gait { animation: parasite-arrive 360ms ease-out; }
+
+@keyframes parasite-arrive {
+  from { transform: translateX(-8px) scale(.92); opacity: .7; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .parasite-shelf:not([data-place='home']) .parasite-perch,
+  .parasite-perch[data-pose] .parasite-gait { animation: none; }
+}

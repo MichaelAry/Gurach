@@ -8,6 +8,7 @@ import { PageHeader } from '@/components/ui/PageHeader'
 import { Box, Typography } from '@mui/material'
 import { connection } from 'next/server'
 import { Suspense } from 'react'
+import { ParasiteDock } from '@/features/interface-parasite/ParasiteHabitat'
 
 async function CatalogueData() {
   await connection()
@@ -20,6 +21,7 @@ export default function TracksPage() {
     <Box>
       <LocaleMetadata title={{ key: 'tracks' }} description={{ key: 'browseAndSearchTracksByTitleOrArtist' }} />
       <PageHeader title={<LocalizedText messageKey="trackList" />} actions={<UploadTracksButton />} />
+      <ParasiteDock place="catalogue" />
 
       <Box sx={{ width: '100%', mt: 2 }}>
         <Suspense fallback={<Typography color="text.secondary"><LocalizedText messageKey="loadingTracks" /></Typography>}>

@@ -6,6 +6,7 @@ import { Suspense } from 'react'
 import { MainShell } from '@/components/MainShell'
 import type { Viewport } from 'next'
 import { ViewerProvider } from '@/features/auth/ViewerProvider'
+import { ParasiteProvider } from '@/features/interface-parasite/ParasiteProvider'
 
 export const viewport: Viewport = { viewportFit: 'cover' }
 
@@ -20,12 +21,12 @@ export default async function MainLayout({
   await connection()
   return (
     // Плеер живёт на всех страницах (main): контекст + <audio> + нижний бар
-    <ViewerProvider><FavoritesProvider><ListenCountsProvider>
+    <ViewerProvider><ParasiteProvider><FavoritesProvider><ListenCountsProvider>
       <PlayerProvider>
         <Suspense fallback={null}>
           <MainShell>{children}</MainShell>
         </Suspense>
       </PlayerProvider>
-    </ListenCountsProvider></FavoritesProvider></ViewerProvider>
+    </ListenCountsProvider></FavoritesProvider></ParasiteProvider></ViewerProvider>
   )
 }

@@ -411,7 +411,7 @@ export class TrackService {
 
     const track = (await this.trackModel
       .findOne({ _id: new Types.ObjectId(id), lifecycle: 'active' })
-      .select('_id name artist audio picture duration listens text ownerId album genres externalIds provenance')
+      .select('_id name artist audio picture duration listens text ownerId album genres externalIds provenance publishedAt')
       .lean()
       .exec()) as TrackListRecord | null;
 
@@ -484,7 +484,7 @@ export class TrackService {
             ...((identityChanged || albumChanged) && Object.keys(externalIds).length ? { externalIds } : {}),
           }, ...((identityChanged || albumChanged) && !Object.keys(externalIds).length ? { $unset: { externalIds: '' } } : {}) },
           { session, returnDocument: 'after', runValidators: true },
-        ).select('_id name artist audio picture duration listens text ownerId album genres externalIds provenance').lean().exec();
+        ).select('_id name artist audio picture duration listens text ownerId album genres externalIds provenance publishedAt').lean().exec();
         if (!updated) throw new NotFoundException(`Track with id "${id}" was not found`);
         await this.cacheEventModel.create([{
           eventId,

@@ -28,6 +28,7 @@ export interface TrackListRecord {
   duration?: number | null;
   listens?: number | null;
   ownerId?: unknown;
+  publishedAt?: Date | null;
   text?: string | null;
 }
 
@@ -57,6 +58,7 @@ export function toTrackDetail(track: TrackListRecord): TrackDetail {
     ...(track.externalIds && { externalIds: track.externalIds }),
     ...(track.provenance && { provenance: track.provenance }),
     lyrics: track.text ?? null,
+    publishedAt: track.publishedAt?.toISOString() ?? null,
     ownerId: track.ownerId == null ? null : idString(track.ownerId),
   });
 }

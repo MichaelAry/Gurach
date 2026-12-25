@@ -1,10 +1,8 @@
 # Gurach implementation plan
 
-Date: 2026-11-08. Status: proposed implementation sequence; application is pre-production.
+Original plan dated 2026-11-08. The [P0–P8 ledger](execution/progress.json) records completion. The [historical runbooks](execution/START-HERE.md) and [original architecture review](architecture-review.md) preserve the design and acceptance criteria of that program.
 
-Execution entry point: [docs/execution/START-HERE.md](execution/START-HERE.md). It supplies ordered implementation steps for P0–P8, exact completion gates and a resumable progress ledger. Use this document for architecture and behavior; use the execution files to perform the work.
-
-This document covers the seven agreed tasks. It defines implementation work; it does not report that the work has already been completed. The existing fixes and their verification are recorded in [architecture-review.md](architecture-review.md). This document supersedes that review's earlier task ordering and uses the agreed pre-production priorities.
+Current work follows the [unified queue](improvement-backlog.md). See the [assessment](execution/acceptance-report.md) for the distinction between historical sign-off and current tests, including the revised initial queue behavior, and the [production requirements](production-readiness.md) for new releases.
 
 ## 1. Execution order and dependencies
 

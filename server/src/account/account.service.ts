@@ -1,3 +1,4 @@
+import { MusicFindingEntry } from './music-finding.schema.js';
 import { ArtworkWearReset } from './artwork-wear-reset.schema.js';
 import { User } from '../auth/schemas/user.schema.js';
 import { AccountFavorite } from './favorite.schema.js';
@@ -12,7 +13,7 @@ import { TrackReadService } from '../track/track-read.service.js';
 import { toTrackListItem } from '../track/mappers/track.mapper.js';
 import { decodeScopedCursor, encodeScopedCursor } from '../common/cursor.js';
 import type { ListTracksQuery } from '../track/dto/list-tracks-query.dto.js';
-import type { AccountHistoryPage, AccountStatistics, RecordAccountListenDto } from './account.contract.js';
+import type { AccountHistoryPage, AccountStatistics, MusicFinding, RecordAccountListenDto } from './account.contract.js';
 import type { ListenResult, TrackListPage } from '../contracts/track.contract.js';
 
 @Injectable()
@@ -26,6 +27,7 @@ export class AccountService implements OnModuleInit {
     @InjectConnection() private readonly connection: Connection,
     private readonly trackReader: TrackReadService,
     @InjectModel(ArtworkWearReset.name) private readonly artworkWearResets: Model<ArtworkWearReset>,
+    @InjectModel(MusicFindingEntry.name) private readonly musicFindings: Model<MusicFindingEntry>,
   ) {}
 
   async onModuleInit() {
@@ -128,6 +130,23 @@ export class AccountService implements OnModuleInit {
       // Concurrent additions are idempotent thanks to the unique user/track index.
       if (!(error && typeof error === 'object' && 'code' in error && error.code === 11000)) throw error;
     }
+  }
+
+  async musicFinding(userId: string, id: string, draft?: MusicFinding): Promise<MusicFinding> {
+    if (!/^[a-f\d]{24}$/i.test(id)) throw new BadRequestException('Invalid track id');
+    const trackId = new Types.ObjectId(id);
+    if (!await this.tracks.exists({ _id: trackId, lifecycle: 'active' })) {
+      throw new NotFoundException('Track is unavailable');
+    }
+    const key = { _id: `${userId}:${trackId.toHexString()}` };
+    if (!draft) {
+      const entry = await this.musicFindings.findOne(key).lean().exec();
+      return { note: entry?.note ?? '', stamps: entry?.stamps ?? [] };
+    }
+    const value = { note: draft.note.trim(), stamps: draft.stamps };
+    if (!value.note && !value.stamps.length) await this.musicFindings.deleteOne(key).exec();
+    else await this.musicFindings.updateOne(key, { $set: value }, { upsert: true }).exec();
+    return value;
   }
 
   async artworkWear(userId: string, id: string, reset = false) {

@@ -69,6 +69,8 @@ quota after media removal. The existing 012 quota verification/backfill also
 counts retained private inputs for published background jobs. No new database
 index or migration application is required for the job states.
 
+The 2026-12-23 run included the media tools and all 62 local Mongo integration tests. Only the initial queue expectation failed. Release checks for job recovery, complete backups, Range and unpublishing are tracked in PROD-13–16. See the [current assessment](../execution/acceptance-report.md) and [operational requirements](../production-readiness.md).
+
 ## Release and verification
 
 Follow [task 20's runbook](../execution/migrations.md): freeze writers and workers,

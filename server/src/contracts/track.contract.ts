@@ -36,6 +36,8 @@ export class TrackDetail extends TrackListItem {
   lyrics: string | null;
   @ApiProperty({ type: String, nullable: true, example: '507f1f77bcf86cd799439012' })
   ownerId: string | null;
+  @ApiPropertyOptional({ type: String, format: 'date-time', nullable: true })
+  publishedAt?: string | null;
 }
 
 export class CursorPage<T> {

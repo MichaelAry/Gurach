@@ -88,6 +88,8 @@ its old cache and checks online HEAD authorization before using cached bytes.
 Offline playback of already downloaded windows remains available; previously downloaded bytes cannot be recalled. Friends and playlist privacy and
 sharing tokens are unchanged.
 
+The 2026-12-23 review found registration disabled by default. Keep the delivery adapter, operator access, shared limits and account-isolation checks in PROD-08–10. REG-OPEN remains conditional on a separate decision and a delivery rehearsal. See the [current assessment](../execution/acceptance-report.md) and [operational requirements](../production-readiness.md).
+
 ## Validation in this task
 
 Existing server unit tests: 117/117; client unit tests: 136/136. Server lint,

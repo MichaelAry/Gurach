@@ -1,14 +1,16 @@
 # Migration CLI safety and operation
 
+**Targets as of 2026-12-23.** Run commands in `server/`. The normal write path is for `gurach_test_*`. The [staging workflow](#staging-release-and-recovery) enforces separate credentials and a target fingerprint. [Installer setup](../../deploy/setup.mjs) can initialize an empty database. Applying new migrations to an existing installation or production database remains [PROD-12](../production-readiness.md#prod-12). Preserve both media trees with the database, including private originals.
+
 The server migration commands use `MONGODB_URI` from `server/.env` or the process environment. Never put a URI, credential, password, or token in command arguments. `--database` selects the database on that authenticated Mongo deployment; the tool prints a SHA-256 target fingerprint so a reviewed plan can be compared with a later apply.
 
 `db:audit`, `db:migrate:preflight`, `db:migrate:plan`, and `db:migrate:verify` are read-only. `db:audit` uses estimated collection counts and emits aggregate counts plus a checksum; it does not scan document contents. Reports written with `--report` must be files directly inside `.local/migration-private/`, are created with owner-only permissions, and cannot reuse files from earlier invocations.
 An apply invocation reserves its report before writes and replaces that same
 private report with its final result. Full before-images are stored only in the target database's migration journal.
 
-Migration commands require explicit `--migration` and `--database` values. The batch size is bounded to 1–1000 and defaults to 100. Apply additionally requires `--apply` and currently accepts only targets named `gurach_test_*`. `--dry-run` previews the same plan without creating a journal or mutating source records. An explicit `--checkpoint` must match the stored checkpoint on apply/verify. Apply uses a lease, per-record before-image journal, expected-old-value compare-and-set, and resumable checkpoints. It does not wrap a full migration in a dataset-sized transaction.
+For the migration steps below, supply `--migration` and `--database` explicitly. Omit `--migration` for `db:audit`. The batch size is bounded to 1–1000 and defaults to 100. The default apply path requires `--apply` and only accepts targets named `gurach_test_*`. `--dry-run` previews the same plan without creating a journal or mutating source records. An explicit `--checkpoint` must match the stored checkpoint on apply/verify. Apply uses a lease, per-record before-image journal, expected-old-value compare-and-set, and resumable checkpoints. It does not wrap a full migration in a dataset-sized transaction.
 
-P3.6 installs the framework. P4.3 registers `001-track-lifecycle`: it journals each legacy track before-image, sets only missing `lifecycle` values to `active`, and installs named indexes for track lifecycle pagination and operation/event claiming. Run it explicitly against an isolated restored database before using lifecycle-aware workers. Application Mongoose auto-index creation is disabled; schema index declarations become active through this migration. P5–P7 may register later migrations. No real developer database or existing volume has been migrated.
+P3.6 installs the framework. P4.3 registers `001-track-lifecycle`: it journals each legacy track before-image, sets only missing `lifecycle` values to `active`, and installs named indexes for track lifecycle pagination and operation/event claiming. Run it explicitly against an isolated restored database before using lifecycle-aware workers. Application Mongoose auto-index creation is disabled; schema index declarations become active through this migration. For the complete manifest see the [registry](../../server/src/scripts/migrations/registry.ts). The state of existing developer volumes has not been verified by this review.
 
 `npm run maintenance:once` runs one bounded batch of due media cleanup operations and cache-event deliveries using the same lease and retry logic as the server poller. It uses the `MONGODB_URI` target and may remove files under `STATIC_DIR`; confirm the selected database and media root before invoking it. The periodic worker polls every `MAINTENANCE_POLL_INTERVAL_MS` (5 seconds by default). Cache delivery requires the fixed `CACHE_EVENT_URL` and shared `CACHE_EVENT_SECRET`; outage retries are persisted in `cacheevents`.
 
@@ -78,7 +80,7 @@ separate database-scoped migration user, `GURACH_MIGRATOR_USER` confirms its nam
 and `GURACH_STAGING_DATABASE` confirms the database. The normal `MONGODB_URI`
 continues to identify the distinct runtime account. Grant migrator readWrite
 and dbAdmin on this staging database only; do not grant cluster or production
-roles. Runtime needs reads of migration state and index metadata, not DDL rights.
+roles. The readiness check only reads migration state and index metadata. A full application startup currently includes index creation calls in SessionService, AccountService, HomeService and NotificationsService. Validate the runtime role against those calls before deployment, as required by [PROD-11](../production-readiness.md#prod-11).
 
 Preflight: run `db:audit` and each `db:migrate:plan` with `--staging`, a fresh
 `--report .local/migration-private/<release>-<id>-plan.json`, and the explicit
@@ -143,6 +145,8 @@ release-wide recovery strategy. This workflow authorizes no production migration
 or restoration.
 
 ### Verification performed for this release workflow
+
+The ten-migration exercises below predate `012-controlled-registration`. The current manifest has 11 entries. Include quota verification and retained media in the next rehearsal. See the [current assessment](acceptance-report.md).
 
 On 2026-11-16, an ephemeral authenticated Mongo replica set was provisioned
 using the existing isolated runner bootstrap. A new empty staging database and
