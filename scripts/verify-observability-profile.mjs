@@ -219,21 +219,19 @@ async function waitFor(label, timeoutMs, probe) {
 }
 
 function loadProd26Contract() {
-  for (const file of ['docs/operations/alert-envelope.schema.json', 'docs/operations/incident-response.md']) {
-    if (existsSync(path.join(root, file))) {
-      return {
-        schema: JSON.parse(readFileSync(path.join(root, 'docs/operations/alert-envelope.schema.json'), 'utf8')),
-        runbook: readFileSync(path.join(root, 'docs/operations/incident-response.md'), 'utf8'),
-        source: 'worktree',
-      };
-    }
+  const schemaPath = path.join(root, 'docs/operations/alert-envelope.schema.json');
+  const runbookPath = path.join(root, 'docs/operations/incident-response.md');
+  if (!existsSync(schemaPath)) {
+    throw new Error('Missing docs/operations/alert-envelope.schema.json (PROD-26 contract)');
   }
-  const schema = spawnSync('git', ['-C', root, 'show', '9933dec9:docs/operations/alert-envelope.schema.json'], { encoding: 'utf8' });
-  const runbook = spawnSync('git', ['-C', root, 'show', '9933dec9:docs/operations/incident-response.md'], { encoding: 'utf8' });
-  if (schema.status !== 0 || runbook.status !== 0) {
-    throw new Error('PROD-26 alert contract is unavailable (expected files or git object 9933dec9)');
+  if (!existsSync(runbookPath)) {
+    throw new Error('Missing docs/operations/incident-response.md (PROD-26 runbook)');
   }
-  return { schema: JSON.parse(schema.stdout), runbook: runbook.stdout, source: 'git-show-9933dec9' };
+  return {
+    schema: JSON.parse(readFileSync(schemaPath, 'utf8')),
+    runbook: readFileSync(runbookPath, 'utf8'),
+    source: 'worktree',
+  };
 }
 
 const FORBIDDEN_TEXT = [

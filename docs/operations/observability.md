@@ -145,14 +145,14 @@ npm run build --prefix server
 node scripts/verify-observability-profile.mjs
 ```
 
-Скрипт создаёт временный Compose-проект `gurach-obs-verify-*` с синтетическим токеном и fixture на основе скомпилированного `server/dist/observability/metrics.js`, поднимает закреплённые образы collector/Prometheus/fixture только во внутренней сети и проверяет: отсутствие опубликованных портов и `internal: true`, реальный scrape `prometheusreceiver` → remote write → Prometheus, runtime-метрики процесса (RSS/CPU/fds/event loop/диск), безопасные метки, флаги хранения, загрузку и соответствие 7 правил контракту PROD-26 из `git show 9933dec9`, переход `gurach_http_5xx_rate` из `inactive` в `firing` и обратно в `inactive`, затем удаляет контейнеры, volume и временный каталог. Внешние уведомления, реальные данные и секреты не используются; нужен Docker и доступ к закреплённым образам (при отсутствии в кэше — pull по digest).
+Скрипт создаёт временный Compose-проект `gurach-obs-verify-*` с синтетическим токеном и fixture на основе скомпилированного `server/dist/observability/metrics.js`, поднимает закреплённые образы collector/Prometheus/fixture только во внутренней сети и проверяет: отсутствие опубликованных портов и `internal: true`, реальный scrape `prometheusreceiver` → remote write → Prometheus, runtime-метрики процесса (RSS/CPU/fds/event loop/диск), безопасные метки, флаги хранения, загрузку и соответствие 7 правил контракту PROD-26 из `docs/operations/alert-envelope.schema.json` и `docs/operations/incident-response.md`, переход `gurach_http_5xx_rate` из `inactive` в `firing` и обратно в `inactive`, затем удаляет контейнеры, volume и временный каталог. Внешние уведомления, реальные данные и секреты не используются; нужен Docker и доступ к закреплённым образам (при отсутствии в кэше — pull по digest).
 
 Результат контрольного прогона 26.12.2026: 12 проверок пройдено; collector доставил RSS ≈ 60 MiB, CPU, 21 fd, event loop, histogram и диск; Prometheus подтвердил `1d`/`256MiB`, 7 правил; `gurach_http_5xx_rate` перешёл в `firing` примерно за 9–11 с и вернулся в `inactive` примерно за 30 с. Отчёт скрипта не содержит токена.
 
 ### Совместимость
 
 - **PROD-06:** файлы `redacting-logger.ts`, `env-validation.ts`, `secrets.ts` и инвентарь секретов не изменяются и не дублируются; токен локального профиля — синтетический, в конфигах collector/Prometheus отсутствует, в логи не пишется. При слиянии PROD-06 `METRICS_TOKEN` следует включить в управляемый инвентарь/ротацию.
-- **PROD-26:** правила используют существующие якоря `incident-response.md` и поля `alert-envelope.schema.json` из `9933dec9`; сами файлы не копируются в коммит. Реальная доставка дежурному, `acknowledged` и эскалация остаются внешним условием.
+- **PROD-26:** правила используют существующие якоря `incident-response.md` и поля `alert-envelope.schema.json` из текущего дерева; сами файлы принадлежат PROD-26 и проверяются на диске. Реальная доставка дежурному, `acknowledged` и эскалация остаются внешним условием.
 
 ## 6. Проверка
 
