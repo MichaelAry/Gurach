@@ -5,13 +5,13 @@ import {
   Catch,
   ExceptionFilter,
   HttpException,
-  Logger,
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import mongoose from 'mongoose';
 import { ApiErrorCode } from '../contracts/api-error.dto.js';
 import { redactSecrets } from './env-validation.js';
 import { resolveRequestId, REQUEST_ID_HEADER } from './request-id.middleware.js';
+import { emitLog } from '../observability/logging.js';
 
 interface MulterLikeError extends Error {
   code?: string;
@@ -72,8 +72,6 @@ function mapError(exception: unknown): { status: number; mapping: ErrorMapping; 
 
 @Catch()
 export class ApiErrorFilter implements ExceptionFilter {
-  private readonly logger = new Logger(ApiErrorFilter.name);
-
   catch(exception: unknown, host: ArgumentsHost): void {
     const http = host.switchToHttp();
     const request = http.getRequest<Request>();
@@ -83,13 +81,12 @@ export class ApiErrorFilter implements ExceptionFilter {
 
     if (status >= 500) {
       const error = exception instanceof Error ? exception : new Error(String(exception));
-      this.logger.error(JSON.stringify({
-        event: 'http.unhandled_error',
+      emitLog('error', 'http.unhandled_error', {
         requestId,
         status,
         errorType: error.name,
         message: redactSecrets(error.message),
-      }));
+      });
     }
 
     const queueValidation = !(exception instanceof QueueError) && status === 400 && request.method === 'PUT' && request.path === '/queue'

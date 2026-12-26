@@ -41,6 +41,10 @@ export class CacheEvent {
 
   @Prop({ type: String, maxlength: 64 })
   lastErrorCode?: string;
+
+  /** Originating HTTP request ID for end-to-end trace correlation; never exposed by the API. */
+  @Prop({ type: String, maxlength: 128 })
+  requestId?: string;
 }
 
 export type CacheEventDocument = HydratedDocument<CacheEvent>;

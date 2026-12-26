@@ -11,6 +11,7 @@ export async function deliverCacheEvent(
   secret: string,
   event: CacheEventMessage,
   fetcher: CacheEventFetch = fetch,
+  requestId?: string,
 ): Promise<void> {
   const response = await fetcher(url, {
     method: 'POST',
@@ -18,6 +19,7 @@ export async function deliverCacheEvent(
       accept: 'application/json',
       'content-type': 'application/json',
       'x-gurach-cache-secret': secret,
+      ...(requestId ? { 'x-request-id': requestId } : {}),
     },
     body: JSON.stringify(event),
     cache: 'no-store',

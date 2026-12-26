@@ -9,6 +9,8 @@ import { CacheEvent, type CacheEventDocument } from '../maintenance/schemas/cach
 import { MediaOperation, type MediaOperationDocument } from '../maintenance/schemas/media-operation.schema.js';
 import { Track, type TrackDocument } from './schemas/track.schema.js';
 import { assertValidTrackId } from './track-id.js';
+import { currentRequestId } from '../observability/correlation.js';
+import { emitLog } from '../observability/logging.js';
 
 @Injectable()
 export class TrackDeletionService {
@@ -64,10 +66,12 @@ export class TrackDeletionService {
         if (transitioned.matchedCount !== 1) throw new Error('Track lifecycle changed while accepting deletion');
 
         operationId = newOperationId;
+        const requestId = currentRequestId();
         await this.operationModel.create([{
           operationId,
           kind: 'delete',
           trackId,
+          ...(requestId ? { requestId } : {}),
           ...(current.audio ? { audioKey: current.audio } : {}),
           ...(current.picture ? { pictureKey: current.picture } : {}),
           ownerId: current.ownerId ?? null,
@@ -79,6 +83,7 @@ export class TrackDeletionService {
           eventId: `track.deleted:${id}`,
           type: 'track.deleted',
           trackId,
+          ...(requestId ? { requestId } : {}),
           state: 'pending',
           attempts: 0,
           nextAttemptAt: new Date(),
@@ -88,6 +93,12 @@ export class TrackDeletionService {
       await session.endSession();
     }
     if (!operationId) throw new Error('Delete transaction committed without returning its operation');
+    const requestId = currentRequestId();
+    emitLog('info', 'background.job.enqueued', {
+      ...(requestId ? { requestId } : {}),
+      operationId,
+      kind: 'delete',
+    });
     return Object.assign(new DeletionAccepted(), { _id: id, operationId, status: 'accepted' as const });
   }
 }

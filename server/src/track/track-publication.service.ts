@@ -19,6 +19,7 @@ import { DuplicateTrackError } from './duplicate-track.error.js';
 import { toTrackDetail } from './mappers/track.mapper.js';
 import { AUDIO_EXACT_INDEXES, isAudioExactIndex, isTrackIdentityIndex, Track, TRACK_IDENTITY_INDEX, type TrackDocument } from './schemas/track.schema.js';
 import { findDuplicateTrack, normalizeTrackIdentity } from './track-identity.js';
+import { currentRequestId } from '../observability/correlation.js';
 
 export interface TrackPublicationJob {
   operation: MediaOperation;
@@ -121,10 +122,12 @@ export class TrackPublicationService {
       };
 
       if (!job) {
+        const requestId = currentRequestId();
         await this.operationModel.create({
           operationId,
           kind: 'upload',
           trackId,
+          ...(requestId ? { requestId } : {}),
           audioKey: audioFile.name,
           pictureKey: pictureFile.name,
           stageDirectory: operationId,
@@ -206,10 +209,12 @@ export class TrackPublicationService {
             throw new Error('Upload publication lease was lost before transaction commit');
           }
 
+          const requestId = currentRequestId();
           await this.cacheEventModel.create([{
             eventId: `${operationId}:activated`,
             type: 'track.activated',
             trackId,
+            ...(requestId ? { requestId } : {}),
             state: 'pending',
             attempts: 0,
             nextAttemptAt: new Date(),

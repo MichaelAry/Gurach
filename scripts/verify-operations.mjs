@@ -180,6 +180,7 @@ try {
     const health = readFileSync(path.join(root, 'server/src/health/health.controller.ts'), 'utf8');
     const devDb = readFileSync(path.join(root, 'scripts/dev-db.mjs'), 'utf8');
     const registry = readFileSync(path.join(root, 'server/src/scripts/migrations/registry.ts'), 'utf8');
+    const operationConstants = readFileSync(path.join(root, 'server/src/maintenance/media-operation-constants.ts'), 'utf8');
     const number = (source, regex, label) => {
       const match = regex.exec(source);
       assert.ok(match, `cannot read ${label}`);
@@ -203,7 +204,11 @@ try {
     assert.match(maintenance, /LEASE_DURATION_MS = 30_000/);
     assert.match(maintenance, /LEASE_HEARTBEAT_MS = 10_000/);
     assert.match(maintenance, /MAX_RETRY_DELAY_MS = 5 \* 60_000/);
-    assert.match(maintenance, /attempts >= 3/);
+    const maxUploadAttempts = number(operationConstants, /MAX_UPLOAD_ATTEMPTS = (\d+)/, 'MAX_UPLOAD_ATTEMPTS');
+    assert.equal(maxUploadAttempts, 3);
+    const stuckAfterMinutes = number(operationConstants, /OPERATION_STUCK_AFTER_MS = (\d+) \* 60_000/, 'OPERATION_STUCK_AFTER_MS');
+    assert.equal(stuckAfterMinutes, 5);
+    assert.match(maintenance, /MAX_UPLOAD_ATTEMPTS/);
     assert.match(health, /isWritablePrimary/);
     assert.match(health, /Critical index unavailable/);
     assert.match(health, /Schema migration incomplete/);

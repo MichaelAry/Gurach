@@ -15,6 +15,9 @@ import { deliverCacheEvent } from './cache-event-delivery.js';
 import { LostMaintenanceLeaseError, type ClaimedOperation } from './claimed-media-operation.js';
 import { MediaCleanup } from './media-cleanup.js';
 import { MAX_UPLOAD_ATTEMPTS } from './media-operation-constants.js';
+import { runWithCorrelation } from '../observability/correlation.js';
+import { emitLog } from '../observability/logging.js';
+import { metrics, recordBackgroundJob } from '../observability/metrics.js';
 
 const LEASE_DURATION_MS = 30_000;
 const LEASE_HEARTBEAT_MS = 10_000;
@@ -28,6 +31,15 @@ export interface MaintenanceRunResult {
   eventsClaimed: number;
   eventsDelivered: number;
   eventsRetried: number;
+}
+
+interface ClaimedCacheEvent {
+  eventId: string;
+  type: 'track.activated' | 'track.deleted' | 'track.updated';
+  trackId: string;
+  leaseToken: string;
+  attempts: number;
+  requestId?: string;
 }
 
 @Injectable()
@@ -77,6 +89,7 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
       return { claimed: 0, completed: 0, retried: 0, eventsClaimed: 0, eventsDelivered: 0, eventsRetried: 0 };
     }
     this.running = true;
+    metrics.setGauge('gurach_background_worker_busy', { worker: 'maintenance' }, 1);
     const inFlight = this.drain(limit);
     this.inFlight = inFlight;
     try {
@@ -84,6 +97,7 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
     } finally {
       this.inFlight = undefined;
       this.running = false;
+      metrics.setGauge('gurach_background_worker_busy', { worker: 'maintenance' }, 0);
     }
   }
 
@@ -113,7 +127,34 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
         else result.eventsRetried += 1;
       }
     }
+    await this.updateQueueMetrics();
     return result;
+  }
+
+  private async updateQueueMetrics(): Promise<void> {
+    try {
+      const [mediaPending, cachePending, oldestMedia, oldestCache] = await Promise.all([
+        this.operationModel.countDocuments({ state: { $in: ['cleanup', 'queued', 'processing'] } }).exec(),
+        this.cacheEventModel.countDocuments({ state: 'pending' }).exec(),
+        this.operationModel.findOne({ state: { $in: ['cleanup', 'queued', 'processing'] } })
+          .sort({ nextAttemptAt: 1 }).select('nextAttemptAt').lean().exec(),
+        this.cacheEventModel.findOne({ state: 'pending' })
+          .sort({ nextAttemptAt: 1 }).select('nextAttemptAt').lean().exec(),
+      ]);
+      const now = Date.now();
+      const dueAge = (value: unknown): number => {
+        const raw = (value as { nextAttemptAt?: unknown } | null | undefined)?.nextAttemptAt;
+        if (!(raw instanceof Date) && typeof raw !== 'string') return 0;
+        const timestamp = raw instanceof Date ? raw.getTime() : Date.parse(raw);
+        return Number.isFinite(timestamp) ? Math.max(0, (now - timestamp) / 1000) : 0;
+      };
+      metrics.setGauge('gurach_maintenance_queue_jobs', { queue: 'mediaoperations', state: 'pending' }, mediaPending);
+      metrics.setGauge('gurach_maintenance_queue_jobs', { queue: 'cacheevents', state: 'pending' }, cachePending);
+      metrics.setGauge('gurach_maintenance_queue_oldest_due_age_seconds', { queue: 'mediaoperations' }, dueAge(oldestMedia));
+      metrics.setGauge('gurach_maintenance_queue_oldest_due_age_seconds', { queue: 'cacheevents' }, dueAge(oldestCache));
+    } catch (error) {
+      emitLog('warn', 'maintenance.metrics_failed', { errorCode: this.safeErrorCode(error) });
+    }
   }
 
   private async claimNext(): Promise<ClaimedOperation | null> {
@@ -152,16 +193,11 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
       ...(claimed.pictureKey ? { pictureKey: claimed.pictureKey } : {}),
       leaseToken,
       attempts: claimed.attempts,
+      ...(claimed.requestId ? { requestId: claimed.requestId } : {}),
     };
   }
 
-  private async claimNextCacheEvent(): Promise<{
-    eventId: string;
-    type: 'track.activated' | 'track.deleted' | 'track.updated';
-    trackId: string;
-    leaseToken: string;
-    attempts: number;
-  } | null> {
+  private async claimNextCacheEvent(): Promise<ClaimedCacheEvent | null> {
     const now = new Date();
     const leaseToken = randomUUID();
     const event = await this.cacheEventModel.findOneAndUpdate(
@@ -190,38 +226,49 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
       trackId: String(event.trackId),
       leaseToken,
       attempts: event.attempts,
+      ...(event.requestId ? { requestId: event.requestId } : {}),
     };
   }
 
-  private async deliverClaimedEvent(event: {
-    eventId: string;
-    type: 'track.activated' | 'track.deleted' | 'track.updated';
-    trackId: string;
-    leaseToken: string;
-    attempts: number;
-  }): Promise<boolean> {
+  private async deliverClaimedEvent(event: ClaimedCacheEvent): Promise<boolean> {
     const url = env.cacheEvents.callbackUrl;
     const secret = env.cacheEvents.secret;
     if (!url || !secret) return false;
-    try {
-      await deliverCacheEvent(url, secret, {
-        eventId: event.eventId,
-        type: event.type,
-        trackId: event.trackId,
+    return runWithCorrelation({ requestId: event.requestId, eventId: event.eventId }, async () => {
+      const started = Date.now();
+      emitLog('info', 'background.cache_event.started', {
+        eventType: event.type,
+        attempt: event.attempts,
       });
-      const delivered = await this.cacheEventModel.updateOne(
-        { eventId: event.eventId, state: 'pending', leaseToken: event.leaseToken },
-        {
-          $set: { state: 'delivered', deliveredAt: new Date() },
-          $unset: { leaseOwner: '', leaseToken: '', leaseUntil: '' },
-        },
-      ).exec();
-      return delivered.matchedCount === 1;
-    } catch (error) {
-      await this.scheduleCacheEventRetry(event, error);
-      this.logger.warn(`Cache event ${event.eventId} will retry (${this.safeErrorCode(error)})`);
-      return false;
-    }
+      try {
+        await deliverCacheEvent(url, secret, {
+          eventId: event.eventId,
+          type: event.type,
+          trackId: event.trackId,
+        }, fetch, event.requestId);
+        const delivered = await this.cacheEventModel.updateOne(
+          { eventId: event.eventId, state: 'pending', leaseToken: event.leaseToken },
+          {
+            $set: { state: 'delivered', deliveredAt: new Date() },
+            $unset: { leaseOwner: '', leaseToken: '', leaseUntil: '' },
+          },
+        ).exec();
+        const completed = delivered.matchedCount === 1;
+        const durationMs = Date.now() - started;
+        recordBackgroundJob(metrics, 'cache_event', completed ? 'completed' : 'failed', durationMs, completed ? undefined : 'LeaseLost');
+        emitLog(completed ? 'info' : 'warn', 'background.cache_event.completed', {
+          durationMs,
+          matched: delivered.matchedCount,
+        });
+        return completed;
+      } catch (error) {
+        await this.scheduleCacheEventRetry(event, error);
+        const code = this.safeErrorCode(error);
+        recordBackgroundJob(metrics, 'cache_event', 'failed', Date.now() - started, code);
+        emitLog('warn', 'background.cache_event.retry', { errorCode: code, attempt: event.attempts });
+        return false;
+      }
+    });
   }
 
   private async scheduleCacheEventRetry(
@@ -246,38 +293,66 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async process(operation: ClaimedOperation): Promise<boolean> {
-    let leaseLost = false;
-    const heartbeat = setInterval(() => {
-      void this.renewLease(operation).catch(() => { leaseLost = true; });
-    }, LEASE_HEARTBEAT_MS);
-    try {
-      await this.renewLease(operation);
-      if (operation.upload && operation.state !== 'cleanup') {
-        if (!this.uploadJobs || !this.staging) throw new Error('Upload worker dependencies unavailable');
-        const started = await this.operationModel.findOneAndUpdate(
-          { operationId: operation.operationId, leaseToken: operation.leaseToken, state: { $in: ['queued', 'processing'] } },
-          { $set: { state: 'processing' } }, { returnDocument: 'after' }).lean().exec();
-        if (!started) throw new LostMaintenanceLeaseError();
-        operation.state = 'processing';
-        if (operation.attempts > MAX_UPLOAD_ATTEMPTS) throw new BadRequestException('Upload retry limit reached');
-        await this.uploadJobs.processUpload(started, this.staging);
+    return runWithCorrelation({ requestId: operation.requestId, operationId: operation.operationId }, async () => {
+      const started = Date.now();
+      let leaseLost = false;
+      const heartbeat = setInterval(() => {
+        void this.renewLease(operation).catch(() => { leaseLost = true; });
+      }, LEASE_HEARTBEAT_MS);
+      emitLog('info', 'background.job.started', {
+        kind: operation.kind,
+        state: operation.state,
+        attempt: operation.attempts,
+      });
+      const complete = (outcome: 'completed' | 'failed' | 'lost_lease', errorCode?: string) => {
+        const durationMs = Date.now() - started;
+        recordBackgroundJob(metrics, operation.kind, outcome, durationMs, errorCode);
+        emitLog(
+          outcome === 'completed' ? 'info' : 'warn',
+          outcome === 'completed' ? 'background.job.completed'
+            : outcome === 'lost_lease' ? 'background.job.lease_lost' : 'background.job.retry',
+          {
+            kind: operation.kind,
+            state: operation.state,
+            attempt: operation.attempts,
+            durationMs,
+            ...(errorCode ? { errorCode } : {}),
+          },
+        );
+      };
+      try {
+        await this.renewLease(operation);
+        if (operation.upload && operation.state !== 'cleanup') {
+          if (!this.uploadJobs || !this.staging) throw new Error('Upload worker dependencies unavailable');
+          const startedOperation = await this.operationModel.findOneAndUpdate(
+            { operationId: operation.operationId, leaseToken: operation.leaseToken, state: { $in: ['queued', 'processing'] } },
+            { $set: { state: 'processing' } }, { returnDocument: 'after' }).lean().exec();
+          if (!startedOperation) throw new LostMaintenanceLeaseError();
+          operation.state = 'processing';
+          if (operation.attempts > MAX_UPLOAD_ATTEMPTS) throw new BadRequestException('Upload retry limit reached');
+          await this.uploadJobs.processUpload(startedOperation, this.staging);
+          complete('completed');
+          return true;
+        }
+        await this.cleanup.removeArtifacts(operation, () => this.renewLease(operation));
+        clearInterval(heartbeat);
+        if (leaseLost) throw new LostMaintenanceLeaseError();
+        await this.renewLease(operation);
+        await this.cleanup.finalize(operation);
+        complete('completed');
         return true;
+      } catch (error) {
+        if (!(error instanceof LostMaintenanceLeaseError)) {
+          await this.scheduleRetry(operation, error);
+          complete('failed', this.safeErrorCode(error));
+        } else {
+          complete('lost_lease', 'LostMaintenanceLeaseError');
+        }
+        return false;
+      } finally {
+        clearInterval(heartbeat);
       }
-      await this.cleanup.removeArtifacts(operation, () => this.renewLease(operation));
-      clearInterval(heartbeat);
-      if (leaseLost) throw new LostMaintenanceLeaseError();
-      await this.renewLease(operation);
-      await this.cleanup.finalize(operation);
-      return true;
-    } catch (error) {
-      if (!(error instanceof LostMaintenanceLeaseError)) {
-        await this.scheduleRetry(operation, error);
-        this.logger.warn(`Maintenance operation ${operation.operationId} will retry (${this.safeErrorCode(error)})`);
-      }
-      return false;
-    } finally {
-      clearInterval(heartbeat);
-    }
+    });
   }
 
   private async renewLease(operation: ClaimedOperation): Promise<void> {

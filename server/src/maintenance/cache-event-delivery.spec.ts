@@ -15,8 +15,27 @@ describe('cache event delivery transport', () => {
     expect(url).toBe('http://localhost:3000/api/internal/cache-events');
     expect(init?.method).toBe('POST');
     expect(new Headers(init?.headers).get('x-gurach-cache-secret')).toBe('a-private-secret-that-is-never-logged');
+    expect(new Headers(init?.headers).has('x-request-id')).toBe(false);
     expect(init?.cache).toBe('no-store');
     expect(typeof init?.body).toBe('string');
+    expect(JSON.parse(init?.body as string)).toEqual({
+      eventId: 'track.deleted:507f1f77bcf86cd799439011',
+      type: 'track.deleted',
+      trackId: '507f1f77bcf86cd799439011',
+    });
+  });
+
+  it('forwards a caller request ID for Next correlation without changing the payload', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 202 }));
+    await deliverCacheEvent(
+      'http://localhost:3000/api/internal/cache-events',
+      'a-private-secret-that-is-never-logged',
+      { eventId: 'track.deleted:507f1f77bcf86cd799439011', type: 'track.deleted', trackId: '507f1f77bcf86cd799439011' },
+      fetcher as CacheEventFetch,
+      'web-request-123',
+    );
+    const [, init] = fetcher.mock.calls[0]!;
+    expect(new Headers(init?.headers).get('x-request-id')).toBe('web-request-123');
     expect(JSON.parse(init?.body as string)).toEqual({
       eventId: 'track.deleted:507f1f77bcf86cd799439011',
       type: 'track.deleted',

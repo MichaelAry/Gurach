@@ -11,6 +11,8 @@ import type { StagingService } from '../file/staging.service.js';
 import { MediaOperation, type MediaOperationDocument } from '../maintenance/schemas/media-operation.schema.js';
 import type { CreateTrackDto } from './dto/create-track.dto.js';
 import { TrackPublicationService } from './track-publication.service.js';
+import { currentRequestId } from '../observability/correlation.js';
+import { emitLog } from '../observability/logging.js';
 
 @Injectable()
 export class TrackUploadJobsService {
@@ -31,13 +33,20 @@ export class TrackUploadJobsService {
     }
     const directory = await open(path.dirname(audio.path), 'r');
     try { await directory.sync(); } finally { await directory.close(); }
+    const requestId = currentRequestId();
     const operation = await this.operationModel.create({
       operationId, kind: 'upload', trackId: new Types.ObjectId(), ownerId: new Types.ObjectId(actor.id),
       stageDirectory: operationId, state: 'queued', attempts: 0, nextAttemptAt: new Date(),
+      ...(requestId ? { requestId } : {}),
       audioKey: this.fileService.allocateFile(FileType.AUDIO, 'compatible.mp3').name,
       pictureKey: this.fileService.allocateFile(FileType.PICTURE, picture.originalname).name,
       upload: { catalogMetadata: dto.catalogMetadata, name: dto.name, artist: dto.artist, text: dto.text, audioName: audio.originalname,
         pictureName: picture.originalname, audioSize: audio.size, pictureSize: picture.size },
+    });
+    emitLog('info', 'background.job.enqueued', {
+      ...(requestId ? { requestId } : {}),
+      operationId,
+      kind: 'upload',
     });
     return Object.assign(new UploadJobStatus(), { operationId, trackId: String(operation.trackId), status: 'queued' });
   }

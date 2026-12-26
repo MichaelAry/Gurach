@@ -18,6 +18,7 @@ import { env } from './common/env.js';
 import { SharedThrottlerStorage } from './common/shared-throttler.storage.js';
 import { TrackModule } from './track/track.module.js';
 import { HealthModule } from './health/health.module.js';
+import { ObservabilityModule } from './observability/observability.module.js';
 import { MaintenanceModule } from './maintenance/maintenance.module.js';
 import { CommentModule } from './comment/comment.module.js';
 import { AuthModule } from './auth/auth.module.js';
@@ -34,6 +35,7 @@ import { AuthModule } from './auth/auth.module.js';
     MetadataModule,
     CommentModule,
     MaintenanceModule,
+    ObservabilityModule,
     HealthModule,
     MongooseModule.forRoot(env.mongodbUri, { autoIndex: false }),
     ServeStaticModule.forRoot({

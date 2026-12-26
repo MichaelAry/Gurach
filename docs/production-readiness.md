@@ -252,6 +252,31 @@ Keyring читается из приватного файла `0600` (`FIELD_ENC
 
 Каждый сигнал должен содержать влияние, ответственного, ссылку на инструкцию и условие закрытия. Провести контрольное срабатывание с подтверждением получения и восстановления.
 
+**Локальная реализация и проверка (26.12.2026).** Добавлены `client/proxy.ts`,
+`client/instrumentation.ts`, `client/lib/server/observability.ts`, изменения
+`client/lib/server/backend.ts` и `client/app/api/internal/cache-events/route.ts`;
+в Nest — `server/src/observability/*`, `RequestIdMiddleware` с
+`AsyncLocalStorage`, структурированные события `http.*`/`web.*`/`background.*`,
+поля `MediaOperation.requestId` и `CacheEvent.requestId`, метрики Prometheus с
+безопасными метками и защищённый `GET /internal/metrics` (`METRICS_TOKEN`),
+правила оповещений, файловый/логовый приём сигналов и подавление дублей.
+Формат сигналов сверен с контрактом PROD-26 в
+[operations/alert-envelope.schema.json](operations/alert-envelope.schema.json) и якорями
+[operations/incident-response.md](operations/incident-response.md).
+Подробности, таблица метрик/правил и ограничения — в
+[наблюдаемости](operations/observability.md). Локально проверены корреляция
+запроса Next → Nest → фоновой операции, безопасные метки/логи, контрольное
+срабатывание `firing` → `resolved` с локальным приёмом и восстановлением без
+секретов/реальных данных, typecheck и lint обоих пакетов.
+
+**Внешние условия.** Реальный OpenTelemetry collector/backend, дашборды и
+долговременное хранение с ограничением объёма/сроков/читателей, внешний канал
+уведомлений с подтверждением (`acknowledged`) и эскалацией, назначенные
+владельцы (`DEC-02`), каналы/график (`DEC-12`), а также пробы Mongo
+pool/replication, резервных копий, сертификатов, доставки и лимитов
+провайдеров не настроены и требуют площадки/стенда. Поэтому реальное получение
+сигнала дежурным не подтверждено, строка в очереди остаётся `blocked`.
+
 <a id="prod-19"></a>
 ### PROD-19. Нагрузочный профиль
 

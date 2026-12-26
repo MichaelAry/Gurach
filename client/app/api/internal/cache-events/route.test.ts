@@ -39,6 +39,7 @@ describe('internal cache event route', () => {
 
     expect(response.status).toBe(202)
     expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(response.headers.get('x-request-id')).toMatch(/^[\da-f-]{36}$/)
     expect(revalidateTag.mock.calls).toEqual([
       ['tracks', { expire: 0 }],
       [`track:${trackId}`, { expire: 0 }],
@@ -59,6 +60,27 @@ describe('internal cache event route', () => {
       [`track:${trackId}`, { expire: 0 }],
       [`track-comments:${trackId}`, { expire: 0 }],
     ])
+  })
+
+  it('preserves the worker request ID and logs only safe correlation metadata', async () => {
+    const stdout: string[] = []
+    vi.spyOn(process.stdout, 'write').mockImplementation(((chunk: string) => { stdout.push(String(chunk)); return true }) as typeof process.stdout.write)
+    const response = await POST(eventRequest({
+      eventId: 'c663e4bb-4331-4d52-a191-130342a149d5:activated',
+      type: 'track.activated',
+      trackId,
+    }, secret, { 'x-request-id': 'worker-request-123' }))
+    expect(response.status).toBe(202)
+    expect(response.headers.get('x-request-id')).toBe('worker-request-123')
+    const logged = stdout.join('')
+    expect(logged).not.toContain(trackId)
+    expect(logged).not.toContain(secret)
+    expect(JSON.parse(logged.trim())).toMatchObject({
+      service: 'web',
+      event: 'web.cache_event',
+      requestId: 'worker-request-123',
+      status: 202,
+    })
   })
 
   it('rejects event IDs that do not correspond to the event kind', async () => {
