@@ -2770,5 +2770,6 @@
       "nextBytes": 177
     }
   },
-  "evidenceSanitized": true
+  "evidenceSanitized": true,
+  "storageCorrection": "Baseline static/staging included leftover files from an earlier smoke upload; clean rerun after uploads: staticBytes=7364177, stagingBytes=368647 (6 files)."
 }

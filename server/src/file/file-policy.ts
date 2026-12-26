@@ -25,6 +25,8 @@ export const FILE_POLICY = Object.freeze({
   coverDecodeTimeoutSeconds: 10,
   maxConcurrentImageDecodes: 2,
   maxImageDecodeWaiters: 128,
+  thumbnailCacheEntries: 64,
+  thumbnailCacheBytes: 8 * 1024 * 1024,
   sharpConcurrency: 1,
   sharpCacheMemoryMb: 32,
   sharpCacheItems: 16,

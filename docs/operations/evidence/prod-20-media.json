@@ -1,0 +1,215 @@
+{
+  "before": {
+    "generatedAt": "2026-12-26T10:43:49.721Z",
+    "thumbnail": {
+      "requests": {
+        "count": 72,
+        "errors": 0,
+        "statuses": {
+          "200": 72
+        },
+        "p50": 7.19,
+        "p95": 73.7,
+        "max": 787.46,
+        "bytes": 6944
+      },
+      "byRound": [
+        {
+          "round": 0,
+          "wallMs": 1278,
+          "count": 18,
+          "errors": 0,
+          "statuses": {
+            "200": 18
+          },
+          "p50": 8.47,
+          "p95": 787.46,
+          "max": 787.46,
+          "bytes": 1736
+        },
+        {
+          "round": 1,
+          "wallMs": 198,
+          "count": 18,
+          "errors": 0,
+          "statuses": {
+            "200": 18
+          },
+          "p50": 6.74,
+          "p95": 81.25,
+          "max": 81.25,
+          "bytes": 1736
+        },
+        {
+          "round": 2,
+          "wallMs": 134,
+          "count": 18,
+          "errors": 0,
+          "statuses": {
+            "200": 18
+          },
+          "p50": 6.37,
+          "p95": 12.73,
+          "max": 12.73,
+          "bytes": 1736
+        },
+        {
+          "round": 3,
+          "wallMs": 138,
+          "count": 18,
+          "errors": 0,
+          "statuses": {
+            "200": 18
+          },
+          "p50": 6.83,
+          "p95": 16.61,
+          "max": 16.61,
+          "bytes": 1736
+        }
+      ],
+      "concurrentBatch": {
+        "count": 12,
+        "wallMs": 94,
+        "errors": 0,
+        "statuses": {
+          "200": 12
+        },
+        "p50": 66.85,
+        "p95": 92.67,
+        "max": 92.67,
+        "bytes": 1176
+      }
+    },
+    "audioRange": {
+      "bytesPerRange": 65536,
+      "count": 48,
+      "errors": 0,
+      "statuses": {
+        "206": 48
+      },
+      "p50": 5.02,
+      "p95": 34.87,
+      "max": 69.75,
+      "bytes": 3145728
+    },
+    "audioFull": {
+      "fileBytes": 2161729,
+      "count": 3,
+      "errors": 0,
+      "statuses": {
+        "200": 3
+      },
+      "p50": 109.41,
+      "p95": 131.97,
+      "max": 131.97,
+      "bytes": 6485187
+    }
+  },
+  "after": {
+    "generatedAt": "2026-12-26T10:53:38.545Z",
+    "thumbnail": {
+      "requests": {
+        "count": 72,
+        "errors": 0,
+        "statuses": {
+          "200": 72
+        },
+        "p50": 2.85,
+        "p95": 7.62,
+        "max": 66.01,
+        "bytes": 6944
+      },
+      "byRound": [
+        {
+          "round": 0,
+          "wallMs": 187,
+          "count": 18,
+          "errors": 0,
+          "statuses": {
+            "200": 18
+          },
+          "p50": 6.42,
+          "p95": 66.01,
+          "max": 66.01,
+          "bytes": 1736
+        },
+        {
+          "round": 1,
+          "wallMs": 52,
+          "count": 18,
+          "errors": 0,
+          "statuses": {
+            "200": 18
+          },
+          "p50": 2.75,
+          "p95": 4.14,
+          "max": 4.14,
+          "bytes": 1736
+        },
+        {
+          "round": 2,
+          "wallMs": 53,
+          "count": 18,
+          "errors": 0,
+          "statuses": {
+            "200": 18
+          },
+          "p50": 2.84,
+          "p95": 3.44,
+          "max": 3.44,
+          "bytes": 1736
+        },
+        {
+          "round": 3,
+          "wallMs": 50,
+          "count": 18,
+          "errors": 0,
+          "statuses": {
+            "200": 18
+          },
+          "p50": 2.68,
+          "p95": 3.03,
+          "max": 3.03,
+          "bytes": 1736
+        }
+      ],
+      "concurrentBatch": {
+        "count": 12,
+        "wallMs": 26,
+        "errors": 0,
+        "statuses": {
+          "200": 12
+        },
+        "p50": 18.13,
+        "p95": 25.58,
+        "max": 25.58,
+        "bytes": 1176
+      }
+    },
+    "audioRange": {
+      "bytesPerRange": 65536,
+      "count": 48,
+      "errors": 0,
+      "statuses": {
+        "206": 48
+      },
+      "p50": 2.87,
+      "p95": 3.38,
+      "max": 5.83,
+      "bytes": 3145728
+    },
+    "audioFull": {
+      "fileBytes": 2161729,
+      "count": 3,
+      "errors": 0,
+      "statuses": {
+        "200": 3
+      },
+      "p50": 11.35,
+      "p95": 11.72,
+      "max": 11.72,
+      "bytes": 6485187
+    }
+  },
+  "evidenceSanitized": true
+}

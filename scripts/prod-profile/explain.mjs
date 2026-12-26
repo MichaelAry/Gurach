@@ -126,6 +126,7 @@ async function main() {
       { $group: { _id: '$trackId', count: { $sum: 1 } } },
       { $lookup: { from: 'tracks', localField: '_id', foreignField: '_id', as: 'track' } },
       { $match: { 'track.lifecycle': 'active', 'track.audio': { $type: 'string', $ne: '' } } },
+      { $project: { count: 1, track: { $arrayElemAt: ['$track', 0] } } },
       { $sort: { count: -1, _id: -1 } },
       { $limit: 6 },
     ]
@@ -151,60 +152,49 @@ async function main() {
     const activityUsers = await users.find({ _id: { $in: authorIds }, disabled: false }).project(projection('username displayName')).toArray()
     const activeAuthors = activityUsers.map((row) => row._id)
     const available = { lifecycle: 'active', audio: { $type: 'string', $ne: '' } }
-    const activityPipeline = [
-      { $match: { authorId: { $in: activeAuthors }, migrationQuarantineId: { $exists: false } } },
-      { $project: { authorId: 1, trackId: '$track_id', kind: { $literal: 'comment' },
-        action: { $cond: ['$rating', 'rating', 'comment'] }, at: { $ifNull: ['$createdAt', { $toDate: '$_id' }] } } },
-      { $unionWith: { coll: 'tracks', pipeline: [
-        { $match: { ...available, ownerId: { $in: activeAuthors } } },
-        { $project: { authorId: '$ownerId', trackId: '$_id', kind: { $literal: 'upload' },
-          action: { $literal: 'upload' }, at: { $ifNull: ['$publishedAt', { $toDate: '$_id' }] } } },
-      ] } },
-      { $lookup: { from: 'tracks', localField: 'trackId', foreignField: '_id',
-        pipeline: [{ $match: available }, { $project: { name: 1, artist: 1, audio: 1, picture: 1, duration: 1, listens: 1 } }], as: 'track' } },
-      { $unwind: '$track' },
-      { $sort: { at: -1, _id: -1, kind: -1 } },
-      { $limit: 21 },
-    ]
-    cases.push(await timedExplain('home-activity', 'aggregate', () => comments.aggregate(activityPipeline).explain('executionStats')))
+    const epoch = new Date(0)
+    const activityCommentFilter = { authorId: { $in: activeAuthors }, migrationQuarantineId: { $exists: false } }
+    cases.push(await timedExplain('home-activity-comments-dated', 'find', () =>
+      comments.find({ ...activityCommentFilter, createdAt: { $gte: epoch } })
+        .project(projection('_id authorId track_id rating createdAt')).sort({ createdAt: -1, _id: -1 }).limit(50).explain('executionStats')))
+    cases.push(await timedExplain('home-activity-comments-legacy', 'find', () =>
+      comments.find({ ...activityCommentFilter, createdAt: { $not: { $gte: epoch } } })
+        .project(projection('_id authorId track_id rating createdAt')).sort({ _id: -1 }).limit(50).explain('executionStats')))
+    const activityOwnedFilter = { ...available, ownerId: { $in: activeAuthors } }
+    cases.push(await timedExplain('home-activity-tracks-dated', 'find', () =>
+      tracks.find({ ...activityOwnedFilter, publishedAt: { $gte: epoch } })
+        .project(projection('_id ownerId publishedAt')).sort({ publishedAt: -1, _id: -1 }).limit(50).explain('executionStats')))
+    cases.push(await timedExplain('home-activity-tracks-legacy', 'find', () =>
+      tracks.find({ ...activityOwnedFilter, publishedAt: { $not: { $gte: epoch } } })
+        .project(projection('_id ownerId publishedAt')).sort({ _id: -1 }).limit(50).explain('executionStats')))
+    const sampleCommentTrackIds = [...new Set((await comments.find(activityCommentFilter).project(projection('track_id')).limit(50).toArray()).map((row) => String(row.track_id)))]
+    cases.push(await timedExplain('home-activity-comment-tracks-batch', 'find', () =>
+      tracks.find({ _id: { $in: sampleCommentTrackIds.map((id) => new ObjectId(id)) }, ...available })
+        .project(projection('_id name artist audio picture duration listens')).explain('executionStats')))
 
-    const visibleStages = (recipientId, extra = {}, ordered = false) => [
-      { $match: { recipientId: new ObjectId(recipientId), ...extra } },
-      ...(ordered ? [{ $sort: { _id: -1 } }] : []),
-      { $lookup: { from: 'users', localField: 'actorId', foreignField: '_id',
-        pipeline: [{ $match: { disabled: false } }, { $project: { username: 1, displayName: 1 } }], as: 'actor' } },
-      { $unwind: '$actor' },
-      { $lookup: { from: 'social_relations', let: {
-        low: { $cond: [{ $lt: ['$actorId', '$recipientId'] }, '$actorId', '$recipientId'] },
-        high: { $cond: [{ $lt: ['$actorId', '$recipientId'] }, '$recipientId', '$actorId'] },
-      }, pipeline: [{ $match: { $expr: { $and: [{ $eq: ['$userLowId', '$$low'] }, { $eq: ['$userHighId', '$$high'] }] } } }], as: 'relations' } },
-      { $match: { relations: { $not: { $elemMatch: { $or: [{ blockedByLow: true }, { blockedByHigh: true }] } } } } },
-      { $lookup: { from: 'tracks', localField: 'trackId', foreignField: '_id',
-        let: { recipient: '$recipientId' }, pipeline: [{ $match: { lifecycle: 'active', audio: { $type: 'string', $ne: '' },
-          $expr: { $eq: ['$ownerId', '$$recipient'] } } }, { $project: { name: 1 } }], as: 'tracks' } },
-      { $lookup: { from: 'comments', localField: 'commentId', foreignField: '_id',
-        let: { track: '$trackId', author: '$actorId' }, pipeline: [{ $match: { migrationQuarantineId: { $exists: false },
-          $expr: { $and: [{ $eq: ['$track_id', '$$track'] }, { $eq: ['$authorId', '$$author'] }] } } }, { $project: { _id: 1 } }], as: 'comments' } },
-      { $match: { $expr: { $and: [
-        { $ne: ['$actorId', '$recipientId'] },
-        { $or: [
-          { $and: [{ $eq: ['$kind', 'track.commented'] }, { $gt: [{ $size: '$tracks' }, 0] }, { $gt: [{ $size: '$comments' }, 0] }] },
-          { $eq: ['$kind', 'friend.accepted'] },
-          { $and: [{ $eq: ['$kind', 'friend.requested'] }, { $gt: [{ $size: { $filter: {
-            input: '$relations', as: 'relation', cond: { $and: [
-              { $eq: ['$$relation.status', 'pending'] }, { $eq: ['$$relation.requestId', '$requestId'] },
-              { $eq: ['$$relation.recipientId', '$recipientId'] }, { $eq: ['$$relation.requesterId', '$actorId'] },
-            ] },
-          } } }, 0] }] },
-        ] },
-      ] } } },
-      { $set: { track: { $arrayElemAt: ['$tracks', 0] } } },
-      { $project: { relations: 0, tracks: 0, comments: 0, eventKey: 0, requestId: 0 } },
-    ]
-    cases.push(await timedExplain('notifications-unread-count', 'aggregate', () =>
-      notifications.aggregate([...visibleStages(manifest.loadUser.id, { readAt: null }), { $count: 'count' }]).explain('executionStats')))
-    cases.push(await timedExplain('notifications-list', 'aggregate', () =>
-      notifications.aggregate([...visibleStages(manifest.loadUser.id, {}, true), { $limit: 21 }]).explain('executionStats')))
+    const recipient = loadUserId
+    cases.push(await timedExplain('notifications-unread-batch', 'find', () =>
+      notifications.find({ recipientId: recipient, readAt: null }).sort({ _id: -1 }).limit(500).explain('executionStats')))
+    cases.push(await timedExplain('notifications-list-batch', 'find', () =>
+      notifications.find({ recipientId: recipient }).sort({ _id: -1 }).limit(21).explain('executionStats')))
+    const unreadRows = await notifications.find({ recipientId: recipient, readAt: null })
+      .project(projection('kind actorId recipientId requestId trackId commentId')).limit(500).toArray()
+    const actorIds = [...new Map(unreadRows.map((row) => [String(row.actorId), row.actorId])).values()]
+    const trackIds = [...new Map(unreadRows.filter((row) => row.trackId).map((row) => [String(row.trackId), row.trackId])).values()]
+    const commentIds = [...new Map(unreadRows.filter((row) => row.commentId).map((row) => [String(row.commentId), row.commentId])).values()]
+    const relationPairs = [...new Map(actorIds.filter((actorId) => !actorId.equals(recipient)).map((actorId) => {
+      const low = String(actorId) < String(recipient) ? actorId : recipient
+      const high = String(actorId) < String(recipient) ? recipient : actorId
+      return [`${low}:${high}`, { userLowId: low, userHighId: high }]
+    })).values()]
+    cases.push(await timedExplain('notifications-relations-batch', 'find', () =>
+      relations.find({ $or: relationPairs }).project(projection('userLowId userHighId status requestId requesterId recipientId blockedByLow blockedByHigh')).explain('executionStats')))
+    cases.push(await timedExplain('notifications-actors-batch', 'find', () =>
+      users.find({ _id: { $in: actorIds }, disabled: false }).project(projection('username displayName')).explain('executionStats')))
+    cases.push(await timedExplain('notifications-tracks-batch', 'find', () =>
+      tracks.find({ _id: { $in: trackIds }, ...available, ownerId: recipient }).project(projection('name')).explain('executionStats')))
+    cases.push(await timedExplain('notifications-comments-batch', 'find', () =>
+      comments.find({ _id: { $in: commentIds }, migrationQuarantineId: { $exists: false } }).project(projection('track_id authorId')).explain('executionStats')))
 
     const filteredNotifs = cases.filter((item) => item.executionTimeMillis !== null)
     const summary = {

@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, rm, symlink, writeFile, readFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, symlink, writeFile, readFile, utimes } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
@@ -56,4 +56,23 @@ it('rejects unsupported sizes, traversal, symlinks, missing and malformed files'
   for (const [name, size] of [['cover.png', 10000], ['../cover.png', 48], ['..', 48], ['link.png', 48], ['missing.png', 48], ['bad.png', 48]] as const) {
     await expect(coverThumbnail(root, name, size)).rejects.toThrow();
   }
+});
+
+it('reuses a bounded preview for an unchanged file, invalidates on replacement and refuses a removed file', async () => {
+  const original = await fixture();
+  const first = await coverThumbnail(root, 'cover.png', 48);
+  const second = await coverThumbnail(root, 'cover.png', 48);
+  expect(second).toBe(first);
+  expect(await readFile(path.join(root, 'picture', 'cover.png'))).toEqual(original);
+
+  const replacement = await sharp({ create: { width: 1200, height: 800, channels: 3, background: '#205080' } }).png().toBuffer();
+  await writeFile(path.join(root, 'picture', 'cover.png'), replacement);
+  const later = new Date(Date.now() + 1000);
+  await utimes(path.join(root, 'picture', 'cover.png'), later, later);
+  const updated = await coverThumbnail(root, 'cover.png', 48);
+  expect(updated.equals(first)).toBe(false);
+  expect(updated).not.toBe(first);
+
+  await rm(path.join(root, 'picture', 'cover.png'));
+  await expect(coverThumbnail(root, 'cover.png', 48)).rejects.toThrow();
 });

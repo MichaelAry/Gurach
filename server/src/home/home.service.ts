@@ -2,6 +2,7 @@ import type { HomeReleasesPage, HomePopularResponse, HomeActivityPage, HomeDisco
 import {
   BadRequestException,
   Injectable,
+  ServiceUnavailableException,
   type OnModuleInit,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
@@ -22,6 +23,32 @@ import type { TrackListRecord } from '../track/mappers/track.mapper.js';
 const available = { lifecycle: 'active', audio: { $type: 'string', $ne: '' } } as const;
 const fingerprint = (list: string) => createHash('sha256').update(list).digest('hex');
 interface ActivityPosition { v: 3; scope: string; at: string; id: string; kind: 'upload' | 'comment' }
+type ActivityKind = 'upload' | 'comment';
+interface ActivityCommentRow {
+  _id: Types.ObjectId; authorId: Types.ObjectId; track_id: Types.ObjectId;
+  rating?: number | null; createdAt?: Date;
+}
+interface ActivityTrackRow extends TrackListRecord {
+  _id: Types.ObjectId; ownerId?: Types.ObjectId; publishedAt?: Date | null;
+}
+interface ActivityEvent {
+  sourceId: Types.ObjectId; id: string; authorId: string; kind: ActivityKind;
+  action: 'upload' | 'comment' | 'rating'; at: Date; track: TrackListRecord;
+}
+interface ActivityStream {
+  source: 'comments' | 'tracks';
+  legacy: boolean;
+  kind: ActivityKind;
+  rows: ActivityEvent[];
+  index: number;
+  exhausted: boolean;
+  firstLoad: boolean;
+  pageAfter: { at: Date; id: string } | null;
+}
+const ACTIVITY_PAGE_SIZE = 20;
+const ACTIVITY_QUERY_BATCH = 50;
+const ACTIVITY_MAX_CANDIDATE_ROWS = 2000;
+const ACTIVITY_EPOCH = new Date(0);
 @Injectable()
 export class HomeService implements OnModuleInit {
   constructor(
@@ -44,6 +71,14 @@ export class HomeService implements OnModuleInit {
       this.comments.collection.createIndex(
         { authorId: 1, _id: -1 },
         { name: 'comment_author_activity' },
+      ),
+      this.comments.collection.createIndex(
+        { authorId: 1, createdAt: -1, _id: -1 },
+        { name: 'comment_author_timeline' },
+      ),
+      this.tracks.collection.createIndex(
+        { ownerId: 1, lifecycle: 1, publishedAt: -1, _id: -1 },
+        { name: 'track_owner_timeline' },
       ),
       this.listens.collection.createIndex(
         { userId: 1, listenedAt: -1, _id: -1 },
@@ -88,7 +123,7 @@ export class HomeService implements OnModuleInit {
   }
   async popular(): Promise<HomePopularResponse> {
     const rows = await this.listens
-      .aggregate<{ _id: Types.ObjectId; count: number }>([
+      .aggregate<{ _id: Types.ObjectId; count: number; track: TrackListRecord }>([
         {
           $match: { listenedAt: { $gte: new Date(Date.now() - 7 * 86400000) } },
         },
@@ -107,19 +142,12 @@ export class HomeService implements OnModuleInit {
             'track.audio': { $type: 'string', $ne: '' },
           },
         },
+        { $project: { count: 1, track: { $arrayElemAt: ['$track', 0] } } },
         { $sort: { count: -1, _id: -1 } },
         { $limit: 6 },
       ])
       .exec();
-    const tracks = await this.reader.resolve(
-      rows.map((row) => String(row._id)),
-    );
-    return {
-      items: rows.flatMap((row) => {
-        const track = tracks.get(String(row._id));
-        return track?.audio ? [track] : [];
-      }),
-    };
+    return { items: rows.map((row) => toTrackListItem(row.track)) };
   }
   async discovery(userId: string): Promise<HomeDiscoveryResponse> {
     const me = new Types.ObjectId(userId);
@@ -139,6 +167,140 @@ export class HomeService implements OnModuleInit {
     if (matches.length) return { items: matches.map(toTrackListItem), basis: 'artists' };
     // This is a catalogue fallback, never presented as a personal prediction.
     return { items: [], basis: artists.length ? 'no-matches' : 'no-signal' };
+  }
+
+  private async readActivityStream(
+    stream: ActivityStream,
+    recipientId: Types.ObjectId,
+    authorIds: Types.ObjectId[],
+    after: ActivityPosition | null,
+    budget: { rows: number },
+  ): Promise<void> {
+    const select = stream.source === 'comments'
+      ? '_id authorId track_id rating createdAt'
+      : '_id ownerId name artist audio picture duration listens publishedAt';
+    const sort: Record<string, 1 | -1> = stream.legacy || stream.source === 'comments'
+      ? (stream.source === 'comments' && !stream.legacy ? { createdAt: -1, _id: -1 } : { _id: -1 })
+      : { publishedAt: -1, _id: -1 };
+    let raw: (ActivityCommentRow | ActivityTrackRow)[];
+    const filter: Record<string, unknown> = { authorId: { $in: authorIds }, migrationQuarantineId: { $exists: false } };
+    if (stream.source === 'tracks') {
+      delete filter.authorId;
+      delete filter.migrationQuarantineId;
+      Object.assign(filter, available, { ownerId: { $in: authorIds } });
+    }
+    if (stream.legacy) {
+      const timeField = stream.source === 'comments' ? 'createdAt' : 'publishedAt';
+      Object.assign(filter, { [timeField]: { $not: { $gte: ACTIVITY_EPOCH } } });
+      if (stream.pageAfter) {
+        const bound = stream.firstLoad
+          ? this.maxObjectIdForSecond(Math.floor(stream.pageAfter.at.getTime() / 1000))
+          : new Types.ObjectId(stream.pageAfter.id);
+        filter._id = stream.firstLoad ? { $lte: bound } : { $lt: bound };
+      }
+    } else {
+      const timeField = stream.source === 'comments' ? 'createdAt' : 'publishedAt';
+      const range: Record<string, unknown> = { $gte: ACTIVITY_EPOCH };
+      if (stream.pageAfter) {
+        const cursorId = new Types.ObjectId(stream.pageAfter.id);
+        filter.$or = [
+          { [timeField]: { $gte: ACTIVITY_EPOCH, $lt: stream.pageAfter.at } },
+          { [timeField]: stream.pageAfter.at, _id: stream.firstLoad ? { $lte: cursorId } : { $lt: cursorId } },
+        ];
+      } else {
+        filter[timeField] = range;
+      }
+    }
+    if (stream.source === 'comments') {
+      raw = await this.comments.find(filter).select(select).sort(sort).limit(ACTIVITY_QUERY_BATCH).lean().exec() as unknown as ActivityCommentRow[];
+    } else {
+      raw = await this.tracks.find(filter).select(select).sort(sort).limit(ACTIVITY_QUERY_BATCH).lean().exec() as unknown as ActivityTrackRow[];
+    }
+    budget.rows += raw.length;
+    if (budget.rows > ACTIVITY_MAX_CANDIDATE_ROWS) {
+      throw new ServiceUnavailableException('Activity scan limit exceeded');
+    }
+    stream.firstLoad = false;
+    const lastRaw = raw.at(-1);
+    if (raw.length < ACTIVITY_QUERY_BATCH) stream.exhausted = true;
+    if (lastRaw) {
+      const at = stream.source === 'comments'
+        ? ((lastRaw as ActivityCommentRow).createdAt ?? lastRaw._id.getTimestamp())
+        : ((lastRaw as ActivityTrackRow).publishedAt ?? lastRaw._id.getTimestamp());
+      stream.pageAfter = { at, id: String(lastRaw._id) };
+    }
+    const afterAt = after ? new Date(after.at).getTime() : null;
+    const afterTuple = (at: Date, id: string, kind: ActivityKind) => {
+      if (afterAt === null) return true;
+      const eventAt = at.getTime();
+      if (eventAt !== afterAt) return eventAt < afterAt;
+      if (id !== after!.id) return id < after!.id;
+      return kind < after!.kind;
+    };
+    if (stream.source === 'comments') {
+      const comments = (raw as ActivityCommentRow[])
+        .map((row) => ({ row, at: row.createdAt ?? row._id.getTimestamp() }))
+        .filter(({ row, at }) => afterTuple(at, String(row._id), 'comment'));
+      const commentAuthorIds = [...new Map(comments.map(({ row }) => [String(row.authorId), row.authorId])).values()];
+      const enabled = commentAuthorIds.length
+        ? await this.users.find({ _id: { $in: commentAuthorIds }, disabled: false }).select('_id').lean().exec()
+        : [];
+      const enabledIds = new Set(enabled.map((row) => String(row._id)));
+      const allowed = comments.filter(({ row }) => enabledIds.has(String(row.authorId)));
+      const trackIds = [...new Map(allowed.map(({ row }) => [String(row.track_id), row.track_id])).values()];
+      const tracks = trackIds.length
+        ? await this.tracks.find({ _id: { $in: trackIds }, ...available })
+          .select('_id name artist audio picture duration listens').lean().exec()
+        : [];
+      const trackById = new Map(tracks.map((row) => [String(row._id), row]));
+      stream.rows = allowed.flatMap(({ row, at }) => {
+        const track = trackById.get(String(row.track_id));
+        return track ? [{
+          sourceId: row._id, id: String(row._id), authorId: String(row.authorId), kind: 'comment',
+          action: row.rating ? 'rating' : 'comment', at, track,
+        } satisfies ActivityEvent] : [];
+      });
+    } else {
+      const tracks = (raw as ActivityTrackRow[])
+        .map((row) => ({ row, at: row.publishedAt ?? row._id.getTimestamp() }))
+        .filter(({ row, at }) => afterTuple(at, String(row._id), 'upload'));
+      const ownerIds = [...new Map(tracks.map(({ row }) => [String(row.ownerId), row.ownerId!])).values()];
+      const enabled = ownerIds.length
+        ? await this.users.find({ _id: { $in: ownerIds }, disabled: false }).select('_id').lean().exec()
+        : [];
+      const enabledIds = new Set(enabled.map((row) => String(row._id)));
+      stream.rows = tracks.flatMap(({ row, at }) => enabledIds.has(String(row.ownerId)) ? [{
+        sourceId: row._id, id: String(row._id), authorId: String(row.ownerId), kind: 'upload',
+        action: 'upload', at, track: row,
+      } satisfies ActivityEvent] : []);
+    }
+    stream.index = 0;
+  }
+
+  private maxObjectIdForSecond(seconds: number): Types.ObjectId {
+    return new Types.ObjectId(`${seconds.toString(16).padStart(8, '0')}${'f'.repeat(16)}`);
+  }
+
+  private async peekActivityStream(
+    stream: ActivityStream,
+    recipientId: Types.ObjectId,
+    authorIds: Types.ObjectId[],
+    after: ActivityPosition | null,
+    budget: { rows: number },
+  ): Promise<ActivityEvent | null> {
+    while (stream.index >= stream.rows.length) {
+      if (stream.exhausted) return null;
+      await this.readActivityStream(stream, recipientId, authorIds, after, budget);
+    }
+    return stream.rows[stream.index] ?? null;
+  }
+
+  private compareActivityEvents(left: ActivityEvent, right: ActivityEvent): number {
+    const at = right.at.getTime() - left.at.getTime();
+    if (at !== 0) return at;
+    if (left.id !== right.id) return left.id > right.id ? -1 : 1;
+    if (left.kind === right.kind) return 0;
+    return left.kind > right.kind ? -1 : 1;
   }
 
   async activity(userId: string, cursor?: string): Promise<HomeActivityPage> {
@@ -164,41 +326,50 @@ export class HomeService implements OnModuleInit {
       status: 'accepted', blockedByLow: false, blockedByHigh: false,
     }).select('userLowId userHighId').lean().exec();
     const ids = relations.map((row) => row.userLowId.equals(me) ? row.userHighId : row.userLowId);
-    const users = await this.users.find({ _id: { $in: ids }, disabled: false }).select('username displayName').lean().exec();
-    const authors = new Map(users.map((row) => [String(row._id), { username: row.username, displayName: row.displayName }]));
-    const authorIds = users.map((row) => row._id);
+    const authorIds = (await this.users.find({ _id: { $in: ids }, disabled: false }).select('_id').lean().exec())
+      .map((row) => row._id);
     if (!authorIds.length) return { items: [], nextCursor: null };
-    const rows = await this.comments.aggregate<{
-      _id: Types.ObjectId; authorId: Types.ObjectId; kind: 'upload' | 'comment';
-      action: 'upload' | 'comment' | 'rating'; at: Date; track: TrackListRecord;
-    }>([
-      { $match: { authorId: { $in: authorIds }, migrationQuarantineId: { $exists: false } } },
-      { $project: { authorId: 1, trackId: '$track_id', kind: { $literal: 'comment' },
-        action: { $cond: ['$rating', 'rating', 'comment'] }, at: { $ifNull: ['$createdAt', { $toDate: '$_id' }] } } },
-      { $unionWith: { coll: this.tracks.collection.name, pipeline: [
-        { $match: { ...available, ownerId: { $in: authorIds } } },
-        { $project: { authorId: '$ownerId', trackId: '$_id', kind: { $literal: 'upload' },
-          action: { $literal: 'upload' }, at: { $ifNull: ['$publishedAt', { $toDate: '$_id' }] } } },
-      ] } },
-      ...(after ? [{ $match: { $or: [
-        { at: { $lt: new Date(after.at) } },
-        { at: new Date(after.at), _id: { $lt: new Types.ObjectId(after.id) } },
-        { at: new Date(after.at), _id: new Types.ObjectId(after.id), kind: { $lt: after.kind } },
-      ] } }] : []),
-      // Resolve active tracks BEFORE limiting so deleted rows cannot consume a page.
-      { $lookup: { from: this.tracks.collection.name, localField: 'trackId', foreignField: '_id',
-        pipeline: [{ $match: available }, { $project: { name: 1, artist: 1, audio: 1, picture: 1, duration: 1, listens: 1 } }], as: 'track' } },
-      { $unwind: '$track' },
-      { $sort: { at: -1, _id: -1, kind: -1 } },
-      { $limit: 21 },
-    ]).exec();
-    const page = rows.slice(0, 20);
+    const initial = (source: ActivityStream['source'], legacy: boolean, kind: ActivityKind): ActivityStream => ({
+      source, legacy, kind, rows: [], index: 0, exhausted: false, firstLoad: true,
+      pageAfter: after ? { at: new Date(after.at), id: after.id } : null,
+    });
+    const streams: ActivityStream[] = [
+      initial('comments', false, 'comment'),
+      initial('comments', true, 'comment'),
+      initial('tracks', false, 'upload'),
+      initial('tracks', true, 'upload'),
+    ];
+    const budget = { rows: 0 };
+    const selected: ActivityEvent[] = [];
+    while (selected.length <= ACTIVITY_PAGE_SIZE) {
+      const heads = await Promise.all(streams.map((stream) =>
+        this.peekActivityStream(stream, me, authorIds, after, budget)));
+      let best = -1;
+      for (let index = 0; index < streams.length; index += 1) {
+        const candidate = heads[index];
+        if (!candidate) continue;
+        if (best < 0 || this.compareActivityEvents(candidate, heads[best]!) < 0) best = index;
+      }
+      if (best < 0) break;
+      const chosen = heads[best]!;
+      streams[best]!.index += 1;
+      selected.push(chosen);
+    }
+    const page = selected.slice(0, ACTIVITY_PAGE_SIZE);
     const last = page.at(-1);
+    const pageAuthorIds = [...new Map(page.map((row) => [row.authorId, new Types.ObjectId(row.authorId)])).values()];
+    const users = await this.users.find({ _id: { $in: pageAuthorIds }, disabled: false })
+      .select('username displayName').lean().exec();
+    const authors = new Map(users.map((row) => [String(row._id), { username: row.username, displayName: row.displayName }]));
     return {
-      items: page.map((row) => ({ id: String(row._id), user: authors.get(String(row.authorId))!,
-        action: row.action, track: toTrackListItem(row.track), at: row.at.toISOString() })),
-      nextCursor: rows.length > 20 && last ? Buffer.from(JSON.stringify({
-        v: 3, scope, at: last.at.toISOString(), id: String(last._id), kind: last.kind,
+      items: page.flatMap((row) => {
+        const user = authors.get(row.authorId);
+        return user ? [{
+          id: row.id, user, action: row.action, track: toTrackListItem(row.track), at: row.at.toISOString(),
+        }] : [];
+      }),
+      nextCursor: selected.length > ACTIVITY_PAGE_SIZE && last ? Buffer.from(JSON.stringify({
+        v: 3, scope, at: last.at.toISOString(), id: last.id, kind: last.kind,
       } satisfies ActivityPosition)).toString('base64url') : null,
     };
   }

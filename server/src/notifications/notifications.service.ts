@@ -1,19 +1,51 @@
-import { BadRequestException, Injectable, NotFoundException, type OnModuleInit } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Types, type ClientSession, type Model, type PipelineStage } from 'mongoose';
+import { BadRequestException, Injectable, NotFoundException, ServiceUnavailableException, type OnModuleInit } from '@nestjs/common';
+import { InjectConnection, InjectModel } from '@nestjs/mongoose';
+import { Types, type ClientSession, type Connection, type Model } from 'mongoose';
 import { createHash } from 'node:crypto';
-import { Notification } from './notification.schema.js';
+import { Notification, type NotificationKind } from './notification.schema.js';
 import { decodeScopedCursor, encodeScopedCursor } from '../common/cursor.js';
 import type { ListNotificationsDto, NotificationsPage, UnreadNotifications } from './notifications.contract.js';
 
-type VisibleNotification = Notification & {
+interface NotificationRecord {
   _id: Types.ObjectId;
-  actor: { username: string; displayName: string };
-  track?: { name: string };
-};
+  kind: NotificationKind;
+  recipientId: Types.ObjectId;
+  actorId: Types.ObjectId;
+  requestId?: string;
+  trackId?: Types.ObjectId;
+  commentId?: Types.ObjectId;
+  createdAt: Date;
+  readAt: Date | null;
+}
+interface RelationRecord {
+  userLowId: Types.ObjectId;
+  userHighId: Types.ObjectId;
+  status: 'none' | 'pending' | 'accepted';
+  requestId?: string;
+  requesterId?: Types.ObjectId;
+  recipientId?: Types.ObjectId;
+  blockedByLow: boolean;
+  blockedByHigh: boolean;
+}
+interface ActorRecord { username: string; displayName: string; _id: Types.ObjectId }
+interface TrackNameRecord { name: string; _id: Types.ObjectId }
+interface CommentIdentity { track_id: Types.ObjectId; authorId?: Types.ObjectId; _id: Types.ObjectId }
+interface VisibleRecord { record: NotificationRecord; actor: ActorRecord; trackName: string | null }
+
+const UNREAD_BATCH_SIZE = 500;
+const LIST_BATCH_MIN = 25;
+const LIST_BATCH_MAX = 100;
+const LIST_SCAN_LIMIT = 2000;
+const UNREAD_SCAN_LIMIT = 100_000;
+const sameId = (value: Types.ObjectId | undefined, expected: Types.ObjectId | undefined): boolean =>
+  Boolean(value && expected && String(value) === String(expected));
+
 @Injectable()
 export class NotificationsService implements OnModuleInit {
-  constructor(@InjectModel(Notification.name) private readonly notifications: Model<Notification>) {}
+  constructor(
+    @InjectModel(Notification.name) private readonly notifications: Model<Notification>,
+    @InjectConnection() private readonly connection: Connection,
+  ) {}
 
   async onModuleInit() {
     // autoIndex is disabled; the unique event key must exist before writes begin.
@@ -29,42 +61,94 @@ export class NotificationsService implements OnModuleInit {
     }, { upsert: true, session }).exec();
   }
 
-  // One visibility policy for pages, unread counts and read mutations. Joins
-  // precede pagination so removed/blocked events never consume a visible slot.
-  private visible(recipientId: string, extra: Record<string, unknown> = {}, ordered = false): PipelineStage[] {
-    return [
-      { $match: { recipientId: new Types.ObjectId(recipientId), ...extra } },
-      ...(ordered ? [{ $sort: { _id: -1 as const } }] : []),
-      { $lookup: { from: 'users', localField: 'actorId', foreignField: '_id',
-        pipeline: [{ $match: { disabled: false } }, { $project: { username: 1, displayName: 1 } }], as: 'actor' } },
-      { $unwind: '$actor' },
-      { $lookup: { from: 'social_relations', let: {
-        low: { $cond: [{ $lt: ['$actorId', '$recipientId'] }, '$actorId', '$recipientId'] },
-        high: { $cond: [{ $lt: ['$actorId', '$recipientId'] }, '$recipientId', '$actorId'] },
-      }, pipeline: [{ $match: { $expr: { $and: [{ $eq: ['$userLowId', '$$low'] }, { $eq: ['$userHighId', '$$high'] }] } } }], as: 'relations' } },
-      { $match: { relations: { $not: { $elemMatch: { $or: [{ blockedByLow: true }, { blockedByHigh: true }] } } } } },
-      { $lookup: { from: 'tracks', localField: 'trackId', foreignField: '_id',
-        let: { recipient: '$recipientId' }, pipeline: [{ $match: { lifecycle: 'active', audio: { $type: 'string', $ne: '' },
-          $expr: { $eq: ['$ownerId', '$$recipient'] } } }, { $project: { name: 1 } }], as: 'tracks' } },
-      { $lookup: { from: 'comments', localField: 'commentId', foreignField: '_id',
-        let: { track: '$trackId', author: '$actorId' }, pipeline: [{ $match: { migrationQuarantineId: { $exists: false },
-          $expr: { $and: [{ $eq: ['$track_id', '$$track'] }, { $eq: ['$authorId', '$$author'] }] } } }, { $project: { _id: 1 } }], as: 'comments' } },
-      { $match: { $expr: { $and: [
-        { $ne: ['$actorId', '$recipientId'] },
-        { $or: [
-          { $and: [{ $eq: ['$kind', 'track.commented'] }, { $gt: [{ $size: '$tracks' }, 0] }, { $gt: [{ $size: '$comments' }, 0] }] },
-          { $eq: ['$kind', 'friend.accepted'] },
-          { $and: [{ $eq: ['$kind', 'friend.requested'] }, { $gt: [{ $size: { $filter: {
-            input: '$relations', as: 'relation', cond: { $and: [
-              { $eq: ['$$relation.status', 'pending'] }, { $eq: ['$$relation.requestId', '$requestId'] },
-              { $eq: ['$$relation.recipientId', '$recipientId'] }, { $eq: ['$$relation.requesterId', '$actorId'] },
-            ] },
-          } } }, 0] }] },
-        ] },
-      ] } } },
-      { $set: { track: { $arrayElemAt: ['$tracks', 0] } } },
-      { $project: { relations: 0, tracks: 0, comments: 0, eventKey: 0, requestId: 0 } },
-    ];
+  private records() {
+    return this.connection.collection<NotificationRecord>('notifications');
+  }
+
+  private async evaluateBatch(
+    recipientId: string,
+    recipient: Types.ObjectId,
+    records: NotificationRecord[],
+  ): Promise<VisibleRecord[]> {
+    if (!records.length) return [];
+    const actorIds = new Map<string, Types.ObjectId>();
+    const trackIds = new Map<string, Types.ObjectId>();
+    const commentIds = new Map<string, Types.ObjectId>();
+    const relationPairs: { userLowId: Types.ObjectId; userHighId: Types.ObjectId }[] = [];
+    const seenPairs = new Set<string>();
+    for (const record of records) {
+      actorIds.set(String(record.actorId), record.actorId);
+      if (record.trackId) trackIds.set(String(record.trackId), record.trackId);
+      if (record.commentId) commentIds.set(String(record.commentId), record.commentId);
+      if (String(record.actorId) === recipientId) continue;
+      const [userLowId, userHighId] = String(record.actorId) < recipientId
+        ? [record.actorId, recipient] : [recipient, record.actorId];
+      const pairKey = `${userLowId.toHexString()}:${userHighId.toHexString()}`;
+      if (!seenPairs.has(pairKey)) {
+        seenPairs.add(pairKey);
+        relationPairs.push({ userLowId, userHighId });
+      }
+    }
+    const [users, tracks, comments, relations] = await Promise.all([
+      actorIds.size
+        ? this.connection.collection<ActorRecord>('users').find(
+          { _id: { $in: [...actorIds.values()] }, disabled: false },
+          { projection: { username: 1, displayName: 1 } },
+        ).toArray()
+        : Promise.resolve([]),
+      trackIds.size
+        ? this.connection.collection<TrackNameRecord>('tracks').find(
+          { _id: { $in: [...trackIds.values()] }, lifecycle: 'active', audio: { $type: 'string', $ne: '' }, ownerId: recipient },
+          { projection: { name: 1 } },
+        ).toArray()
+        : Promise.resolve([]),
+      commentIds.size
+        ? this.connection.collection<CommentIdentity>('comments').find(
+          { _id: { $in: [...commentIds.values()] }, migrationQuarantineId: { $exists: false } },
+          { projection: { track_id: 1, authorId: 1 } },
+        ).toArray()
+        : Promise.resolve([]),
+      relationPairs.length
+        ? this.connection.collection<RelationRecord>('social_relations').find(
+          { $or: relationPairs },
+          { projection: { userLowId: 1, userHighId: 1, status: 1, requestId: 1, requesterId: 1, recipientId: 1, blockedByLow: 1, blockedByHigh: 1 } },
+        ).toArray()
+        : Promise.resolve([]),
+    ]);
+    const userById = new Map(users.map((row) => [String(row._id), row]));
+    const trackById = new Map(tracks.map((row) => [String(row._id), row]));
+    const commentById = new Map(comments.map((row) => [String(row._id), row]));
+    const relationByActor = new Map<string, RelationRecord>();
+    for (const relation of relations) {
+      const other = relation.userLowId.equals(recipient) ? relation.userHighId : relation.userLowId;
+      relationByActor.set(String(other), relation);
+    }
+    const visible: VisibleRecord[] = [];
+    for (const record of records) {
+      const actorId = String(record.actorId);
+      if (actorId === recipientId) continue;
+      const actor = userById.get(actorId);
+      if (!actor) continue;
+      const relation = relationByActor.get(actorId);
+      if (relation?.blockedByLow || relation?.blockedByHigh) continue;
+      let allowed = false;
+      if (record.kind === 'friend.accepted') allowed = true;
+      else if (record.kind === 'friend.requested') {
+        allowed = Boolean(relation?.status === 'pending' && relation.requestId === record.requestId
+          && sameId(relation.recipientId, record.recipientId) && sameId(relation.requesterId, record.actorId));
+      } else if (record.kind === 'track.commented') {
+        const track = trackById.get(String(record.trackId));
+        const comment = commentById.get(String(record.commentId));
+        allowed = Boolean(track && comment && sameId(comment.track_id, record.trackId)
+          && sameId(comment.authorId, record.actorId));
+      }
+      if (!allowed) continue;
+      visible.push({
+        record, actor,
+        trackName: record.trackId ? trackById.get(String(record.trackId))?.name ?? null : null,
+      });
+    }
+    return visible;
   }
 
   async list(recipientId: string, query: ListNotificationsDto): Promise<NotificationsPage> {
@@ -77,34 +161,65 @@ export class NotificationsService implements OnModuleInit {
         after = new Types.ObjectId(position.after);
       }
     } catch { throw new BadRequestException('Invalid cursor for this inbox'); }
-    const rows = await this.notifications.aggregate<VisibleNotification>([
-      ...this.visible(recipientId, after ? { _id: { $lt: after } } : {}, true),
-      { $limit: query.count + 1 },
-    ]).exec();
-    const page = rows.slice(0, query.count), last = page.at(-1);
+    const recipient = new Types.ObjectId(recipientId);
+    const batchSize = Math.min(LIST_BATCH_MAX, Math.max(LIST_BATCH_MIN, query.count + 1));
+    const selected: VisibleRecord[] = [];
+    let scanned = 0;
+    let scannedBefore = after;
+    while (selected.length <= query.count) {
+      const batch = await this.records().find({
+        recipientId: recipient, ...(scannedBefore ? { _id: { $lt: scannedBefore } } : {}),
+      }).sort({ _id: -1 }).limit(batchSize).toArray();
+      if (!batch.length) break;
+      scanned += batch.length;
+      if (scanned > LIST_SCAN_LIMIT) throw new ServiceUnavailableException('Notification visibility scan limit exceeded');
+      scannedBefore = batch.at(-1)!._id;
+      selected.push(...await this.evaluateBatch(recipientId, recipient, batch));
+      if (selected.length > query.count) break;
+      if (batch.length < batchSize) break;
+    }
+    const page = selected.slice(0, query.count), last = page.at(-1);
     return {
-      items: page.map((row) => ({ id: String(row._id), kind: row.kind,
-        actor: { username: row.actor.username, displayName: row.actor.displayName },
-        createdAt: row.createdAt.toISOString(), readAt: row.readAt?.toISOString() ?? null,
-        trackId: row.trackId ? String(row.trackId) : null, commentId: row.commentId ? String(row.commentId) : null,
-        trackName: row.track?.name ?? null,
+      items: page.map(({ record, actor, trackName }) => ({
+        id: String(record._id), kind: record.kind,
+        actor: { username: actor.username, displayName: actor.displayName },
+        createdAt: record.createdAt.toISOString(), readAt: record.readAt?.toISOString() ?? null,
+        trackId: record.trackId ? String(record.trackId) : null,
+        commentId: record.commentId ? String(record.commentId) : null,
+        trackName,
       })),
-      nextCursor: rows.length > query.count && last ? encodeScopedCursor({ after: String(last._id), scope }) : null,
+      nextCursor: selected.length > query.count && last
+        ? encodeScopedCursor({ after: String(last.record._id), scope }) : null,
     };
   }
 
   async unread(recipientId: string): Promise<UnreadNotifications> {
-    const rows = await this.notifications.aggregate<{ count: number }>([
-      ...this.visible(recipientId, { readAt: null }), { $count: 'count' },
-    ]).exec();
-    return { count: rows[0]?.count ?? 0 };
+    const recipient = new Types.ObjectId(recipientId);
+    let count = 0;
+    let scanned = 0;
+    let scannedBefore: Types.ObjectId | undefined;
+    for (;;) {
+      const batch = await this.records().find({
+        recipientId: recipient, readAt: null, ...(scannedBefore ? { _id: { $lt: scannedBefore } } : {}),
+      }).sort({ _id: -1 }).limit(UNREAD_BATCH_SIZE).toArray();
+      if (!batch.length) break;
+      scanned += batch.length;
+      if (scanned > UNREAD_SCAN_LIMIT) throw new ServiceUnavailableException('Notification count scan limit exceeded');
+      scannedBefore = batch.at(-1)!._id;
+      count += (await this.evaluateBatch(recipientId, recipient, batch)).length;
+      if (batch.length < UNREAD_BATCH_SIZE) break;
+    }
+    return { count };
   }
 
   async markRead(recipientId: string, id: string): Promise<void> {
     if (!/^[a-f\d]{24}$/i.test(id)) throw new BadRequestException('Invalid notification ID');
     const _id = new Types.ObjectId(id);
-    const rows = await this.notifications.aggregate([...this.visible(recipientId, { _id }), { $limit: 1 }]).exec();
-    if (!rows.length) throw new NotFoundException('Notification unavailable');
-    await this.notifications.updateOne({ _id, recipientId: new Types.ObjectId(recipientId), readAt: null }, { $set: { readAt: new Date() } }).exec();
+    const recipient = new Types.ObjectId(recipientId);
+    const row = await this.records().findOne({ _id, recipientId: recipient });
+    if (!row || !(await this.evaluateBatch(recipientId, recipient, [row])).length) {
+      throw new NotFoundException('Notification unavailable');
+    }
+    await this.notifications.updateOne({ _id, recipientId: recipient, readAt: null }, { $set: { readAt: new Date() } }).exec();
   }
 }

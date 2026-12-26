@@ -164,6 +164,27 @@ async function main() {
       play.rangeRequestCount = audioRequests.length
       play.rangeBytes = audioRequests.reduce((sum, item) => sum + item.bytes, 0)
       play.audioRequests = audioRequests.slice(0, 20)
+      const waveform = {}
+      try {
+        const waveformRequests = []
+        const listener = (response) => {
+          if (!response.url().includes('/static/audio/')) return
+          waveformRequests.push({ status: response.status(), bytes: Number(response.headers()['content-length'] ?? 0), range: response.request().headers().range ?? null })
+        }
+        tracks.page.on('response', listener)
+        const startedWaveform = Date.now()
+        await tracks.page.getByRole('button', { name: 'Открыть полноэкранный плеер' }).click()
+        await tracks.page.waitForURL(/\/player\?returnTo=/)
+        await tracks.page.locator('[data-waveform="ready"]').waitFor({ state: 'visible', timeout: 5000 })
+        waveform.readyMs = Date.now() - startedWaveform
+        waveform.requests = waveformRequests
+        waveform.requestCount = waveformRequests.length
+        waveform.bytes = waveformRequests.reduce((sum, item) => sum + (item.bytes || 0), 0)
+        tracks.page.off('response', listener)
+      } catch (error) {
+        waveform.error = error.message
+      }
+      play.waveform = waveform
     } catch (error) {
       play.error = error.message
       play.rangeRequestCount = audioRequests.length

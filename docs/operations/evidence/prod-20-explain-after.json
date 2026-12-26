@@ -1,0 +1,407 @@
+{
+  "generatedAt": "2026-12-26T10:53:37.825Z",
+  "database": "synthetic-test-database",
+  "cases": [
+    {
+      "name": "track-search-common",
+      "returned": 21,
+      "executionTimeMillis": 0,
+      "docsExamined": 21,
+      "keysExamined": 21,
+      "indexes": [
+        "track_lifecycle_id"
+      ],
+      "stages": [
+        "LIMIT",
+        "PROJECTION_SIMPLE",
+        "FETCH",
+        "IXSCAN"
+      ],
+      "blockingSort": false,
+      "sort": null,
+      "rejectedPlans": 1
+    },
+    {
+      "name": "track-search-medium",
+      "returned": 21,
+      "executionTimeMillis": 2,
+      "docsExamined": 521,
+      "keysExamined": 521,
+      "indexes": [
+        "track_lifecycle_id"
+      ],
+      "stages": [
+        "LIMIT",
+        "PROJECTION_SIMPLE",
+        "FETCH",
+        "IXSCAN"
+      ],
+      "blockingSort": false,
+      "sort": null,
+      "rejectedPlans": 1
+    },
+    {
+      "name": "track-search-rare",
+      "returned": 21,
+      "executionTimeMillis": 3,
+      "docsExamined": 1111,
+      "keysExamined": 1111,
+      "indexes": [
+        "track_lifecycle_id"
+      ],
+      "stages": [
+        "LIMIT",
+        "PROJECTION_SIMPLE",
+        "FETCH",
+        "IXSCAN"
+      ],
+      "blockingSort": false,
+      "sort": null,
+      "rejectedPlans": 1
+    },
+    {
+      "name": "track-search-absent",
+      "returned": 0,
+      "executionTimeMillis": 9,
+      "docsExamined": 2000,
+      "keysExamined": 2000,
+      "indexes": [
+        "track_lifecycle_id"
+      ],
+      "stages": [
+        "LIMIT",
+        "PROJECTION_SIMPLE",
+        "FETCH",
+        "IXSCAN"
+      ],
+      "blockingSort": false,
+      "sort": null,
+      "rejectedPlans": 1
+    },
+    {
+      "name": "track-search-name-filter",
+      "returned": 21,
+      "executionTimeMillis": 1,
+      "docsExamined": 521,
+      "keysExamined": 521,
+      "indexes": [
+        "track_lifecycle_id"
+      ],
+      "stages": [
+        "LIMIT",
+        "PROJECTION_SIMPLE",
+        "FETCH",
+        "IXSCAN"
+      ],
+      "blockingSort": false,
+      "sort": null,
+      "rejectedPlans": 1
+    },
+    {
+      "name": "user-search-medium",
+      "returned": 10,
+      "executionTimeMillis": 0,
+      "docsExamined": 10,
+      "keysExamined": 11,
+      "indexes": [
+        "user_username_page"
+      ],
+      "stages": [
+        "LIMIT",
+        "PROJECTION_SIMPLE",
+        "FETCH",
+        "IXSCAN"
+      ],
+      "blockingSort": false,
+      "sort": null,
+      "rejectedPlans": 2
+    },
+    {
+      "name": "user-search-common",
+      "returned": 21,
+      "executionTimeMillis": 0,
+      "docsExamined": 21,
+      "keysExamined": 21,
+      "indexes": [
+        "user_username_page"
+      ],
+      "stages": [
+        "LIMIT",
+        "PROJECTION_SIMPLE",
+        "FETCH",
+        "IXSCAN"
+      ],
+      "blockingSort": false,
+      "sort": null,
+      "rejectedPlans": 2
+    },
+    {
+      "name": "user-search-absent",
+      "returned": 0,
+      "executionTimeMillis": 0,
+      "docsExamined": 0,
+      "keysExamined": 1,
+      "indexes": [
+        "user_username_page"
+      ],
+      "stages": [
+        "LIMIT",
+        "PROJECTION_SIMPLE",
+        "FETCH",
+        "IXSCAN"
+      ],
+      "blockingSort": false,
+      "sort": null,
+      "rejectedPlans": 2
+    },
+    {
+      "name": "random-tracks",
+      "returned": 50,
+      "executionTimeMillis": 33,
+      "docsExamined": 2000,
+      "keysExamined": 2000,
+      "indexes": [
+        "track_lifecycle_id"
+      ],
+      "stages": [
+        "PROJECTION_SIMPLE",
+        "FETCH",
+        "IXSCAN",
+        "$cursor",
+        "$sample",
+        "$project"
+      ],
+      "blockingSort": false,
+      "sort": null,
+      "rejectedPlans": 2
+    },
+    {
+      "name": "home-releases",
+      "returned": 21,
+      "executionTimeMillis": 49,
+      "docsExamined": 21,
+      "keysExamined": 21,
+      "indexes": [
+        "track_lifecycle_id"
+      ],
+      "stages": [
+        "LIMIT",
+        "PROJECTION_SIMPLE",
+        "FETCH",
+        "IXSCAN"
+      ],
+      "blockingSort": false,
+      "sort": null,
+      "rejectedPlans": 2
+    },
+    {
+      "name": "home-popular",
+      "returned": 6,
+      "executionTimeMillis": 146,
+      "docsExamined": 1939,
+      "keysExamined": 13939,
+      "indexes": [
+        "_id_",
+        "listen_week_tracks"
+      ],
+      "stages": [
+        "EQ_LOOKUP",
+        "GROUP",
+        "PROJECTION_COVERED",
+        "IXSCAN",
+        "$cursor",
+        "$match",
+        "$project",
+        "$sort"
+      ],
+      "blockingSort": true,
+      "sort": null,
+      "rejectedPlans": 0
+    },
+    {
+      "name": "home-discovery",
+      "returned": 6,
+      "executionTimeMillis": 1,
+      "docsExamined": 6,
+      "keysExamined": 6,
+      "indexes": [
+        "track_lifecycle_id"
+      ],
+      "stages": [
+        "LIMIT",
+        "PROJECTION_SIMPLE",
+        "FETCH",
+        "IXSCAN"
+      ],
+      "blockingSort": false,
+      "sort": null,
+      "rejectedPlans": 3
+    },
+    {
+      "name": "home-activity-comments",
+      "returned": 3320,
+      "executionTimeMillis": 4,
+      "docsExamined": 3320,
+      "keysExamined": 3321,
+      "indexes": [
+        "comment_author_activity"
+      ],
+      "stages": [
+        "PROJECTION_SIMPLE",
+        "FETCH",
+        "IXSCAN"
+      ],
+      "blockingSort": false,
+      "sort": null,
+      "rejectedPlans": 0
+    },
+    {
+      "name": "home-activity-owned-tracks",
+      "returned": 1980,
+      "executionTimeMillis": 10,
+      "docsExamined": 1980,
+      "keysExamined": 1980,
+      "indexes": [
+        "track_owner_activity"
+      ],
+      "stages": [
+        "PROJECTION_SIMPLE",
+        "FETCH",
+        "IXSCAN"
+      ],
+      "blockingSort": false,
+      "sort": null,
+      "rejectedPlans": 3
+    },
+    {
+      "name": "home-activity-comment-tracks",
+      "returned": 20,
+      "executionTimeMillis": 0,
+      "docsExamined": 20,
+      "keysExamined": 21,
+      "indexes": [
+        "track_lifecycle_id"
+      ],
+      "stages": [
+        "PROJECTION_SIMPLE",
+        "FETCH",
+        "IXSCAN"
+      ],
+      "blockingSort": false,
+      "sort": null,
+      "rejectedPlans": 3
+    },
+    {
+      "name": "notifications-unread-fetch",
+      "returned": 500,
+      "executionTimeMillis": 0,
+      "docsExamined": 500,
+      "keysExamined": 500,
+      "indexes": [
+        "notification_unread"
+      ],
+      "stages": [
+        "LIMIT",
+        "FETCH",
+        "IXSCAN"
+      ],
+      "blockingSort": false,
+      "sort": null,
+      "rejectedPlans": 1
+    },
+    {
+      "name": "notifications-list-fetch",
+      "returned": 21,
+      "executionTimeMillis": 0,
+      "docsExamined": 21,
+      "keysExamined": 21,
+      "indexes": [
+        "notification_inbox"
+      ],
+      "stages": [
+        "LIMIT",
+        "FETCH",
+        "IXSCAN"
+      ],
+      "blockingSort": false,
+      "sort": null,
+      "rejectedPlans": 1
+    },
+    {
+      "name": "notifications-relations-fetch",
+      "returned": 280,
+      "executionTimeMillis": 1,
+      "docsExamined": 280,
+      "keysExamined": 280,
+      "indexes": [
+        "relation_pair_unique",
+        "relation_blocks_high"
+      ],
+      "stages": [
+        "SUBPLAN",
+        "PROJECTION_SIMPLE",
+        "FETCH",
+        "OR",
+        "IXSCAN"
+      ],
+      "blockingSort": false,
+      "sort": null,
+      "rejectedPlans": 0
+    },
+    {
+      "name": "notifications-actors-batch",
+      "returned": 275,
+      "executionTimeMillis": 0,
+      "docsExamined": 275,
+      "keysExamined": 276,
+      "indexes": [
+        "_id_"
+      ],
+      "stages": [
+        "PROJECTION_SIMPLE",
+        "FETCH",
+        "IXSCAN"
+      ],
+      "blockingSort": false,
+      "sort": null,
+      "rejectedPlans": 0
+    },
+    {
+      "name": "notifications-tracks-batch",
+      "returned": 20,
+      "executionTimeMillis": 0,
+      "docsExamined": 20,
+      "keysExamined": 21,
+      "indexes": [
+        "track_owner_activity"
+      ],
+      "stages": [
+        "PROJECTION_SIMPLE",
+        "FETCH",
+        "IXSCAN"
+      ],
+      "blockingSort": false,
+      "sort": null,
+      "rejectedPlans": 4
+    },
+    {
+      "name": "notifications-comments-batch",
+      "returned": 225,
+      "executionTimeMillis": 0,
+      "docsExamined": 225,
+      "keysExamined": 226,
+      "indexes": [
+        "_id_"
+      ],
+      "stages": [
+        "PROJECTION_SIMPLE",
+        "FETCH",
+        "IXSCAN"
+      ],
+      "blockingSort": false,
+      "sort": null,
+      "rejectedPlans": 0
+    }
+  ],
+  "evidenceSanitized": true
+}

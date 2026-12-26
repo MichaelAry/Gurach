@@ -97,6 +97,11 @@ TrackSchema.index(
   { name: 'track_owner_activity' },
 );
 
+TrackSchema.index(
+  { ownerId: 1, lifecycle: 1, publishedAt: -1, _id: -1 },
+  { name: 'track_owner_timeline' },
+);
+
 export const TRACK_IDENTITY_INDEX = 'track_active_name_artist_unique';
 export const TRACK_IDENTITY_KEYS = { nameKey: 1, artistKey: 1 } as const;
 export const TRACK_IDENTITY_PARTIAL = {

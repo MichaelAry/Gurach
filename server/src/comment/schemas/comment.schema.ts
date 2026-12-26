@@ -45,3 +45,8 @@ CommentSchema.index(
   { authorId: 1, _id: -1 },
   { name: 'comment_author_activity' },
 );
+
+CommentSchema.index(
+  { authorId: 1, createdAt: -1, _id: -1 },
+  { name: 'comment_author_timeline' },
+);
