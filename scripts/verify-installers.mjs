@@ -26,6 +26,18 @@ const keep = process.argv.includes('--keep');
 const json = process.argv.includes('--json');
 const results = [];
 const secretNames = ['MONGO_KEY', 'MONGO_ROOT_PASSWORD', 'MONGO_APP_PASSWORD', 'CACHE_SECRET', 'INITIAL_PASSWORD'];
+const keyringName = 'FIELD_KEYRING_B64';
+const privateEnvNames = [...secretNames, keyringName];
+const privateEnvKeys = privateEnvNames.map((key) => `GURACH_${key}`).sort();
+const testKeyring = Buffer.from(JSON.stringify({ active: 'v1', keys: { v1: 'a'.repeat(64) } })).toString('base64');
+
+function assertFieldKeyring(value) {
+  assert.match(value, /^[A-Za-z0-9+/]+=*$/, 'field keyring is not base64');
+  const decoded = JSON.parse(Buffer.from(value, 'base64').toString('utf8'));
+  assert.equal(decoded.active, 'v1');
+  assert.deepEqual(Object.keys(decoded.keys), ['v1']);
+  assert.match(decoded.keys.v1, /^[0-9a-f]{64}$/, 'field keyring key is not 256-bit hex');
+}
 
 const fakeDockerScript = `#!/bin/sh
 set -eu
@@ -186,7 +198,7 @@ async function readEnv(file) {
 }
 
 function assertSecretSafety(text, env, label) {
-  for (const key of secretNames) {
+  for (const key of privateEnvNames) {
     const value = env[`GURACH_${key}`];
     assert.ok(value, `missing GURACH_${key}`);
     assert.ok(!text.includes(value), `secret GURACH_${key} leaked into ${label}`);
@@ -242,10 +254,13 @@ await test('static-installer-contracts', async () => {
   const cmd = await readFile(path.join(root, 'install.cmd'), 'utf8');
   const compose = await readFile(path.join(root, 'deploy', 'compose.yml'), 'utf8');
 
-  for (const key of secretNames) {
+  for (const key of privateEnvNames) {
     assert.ok(sh.includes(key), `install.sh does not mention ${key}`);
     assert.ok(ps.includes(key), `install.ps1 does not mention ${key}`);
   }
+  assert.ok(sh.includes('field_keyring_b64'), 'Linux field keyring generator missing');
+  assert.ok(ps.includes('function New-FieldKeyring'), 'Windows field keyring generator missing');
+  assert.ok(compose.includes('FIELD_ENCRYPTION_KEYRING_BASE64: ${GURACH_FIELD_KEYRING_B64:?}'), 'compose does not require field keyring');
   assert.ok(sh.includes('flock -n 9'), 'Linux single-run lock missing');
   assert.ok(ps.includes("'OpenOrCreate', 'ReadWrite', 'None'"), 'Windows single-run lock missing');
   assert.ok(sh.includes('chmod 600 "$install_env"'), 'Linux install.env hardening missing');
@@ -289,6 +304,7 @@ await test('compose-config-isolation', async () => {
     'GURACH_MONGO_APP_PASSWORD=test-app-password',
     'GURACH_CACHE_SECRET=test-cache-secret',
     'GURACH_INITIAL_PASSWORD=test-initial-password',
+    `GURACH_FIELD_KEYRING_B64=${testKeyring}`,
     'GURACH_WEB_PORT=33123',
     'GURACH_API_PORT=55123',
   ].join('\n') + '\n', { mode: 0o600 });
@@ -336,10 +352,11 @@ await test('linux-release-clean-install', async () => {
   assert.equal((await stat(envFile)).mode & 0o777, 0o600);
   assert.equal((await stat(imagesFile)).mode & 0o777, 0o600);
   assert.equal((await stat(path.join(sandbox.state, 'install.lock'))).mode & 0o777, 0o600);
-  assert.deepEqual(Object.keys(env).sort(), secretNames.map((key) => `GURACH_${key}`).sort());
+  assert.deepEqual(Object.keys(env).sort(), privateEnvKeys);
   for (const key of secretNames) {
     assert.match(env[`GURACH_${key}`], /^[0-9a-f]{64}$/, `GURACH_${key} is not 256-bit hex`);
   }
+  assertFieldKeyring(env.GURACH_FIELD_KEYRING_B64);
   assert.equal(await readFile(imagesFile, 'utf8'), await readFile(path.join(pkg, 'deploy', 'images.env'), 'utf8'));
   assertSecretSafety(`${result.stdout}\n${result.stderr}`, env, 'installer output');
 
@@ -430,7 +447,8 @@ await test('linux-invalid-env-fails-without-write', async () => {
   const regenerated = runInstall(pkg, sandbox);
   assert.equal(regenerated.status, 0, regenerated.stderr);
   const newEnv = await readEnv(envFile);
-  assert.deepEqual(Object.keys(newEnv).sort(), secretNames.map((key) => `GURACH_${key}`).sort());
+  assert.deepEqual(Object.keys(newEnv).sort(), privateEnvKeys);
+  assertFieldKeyring(newEnv.GURACH_FIELD_KEYRING_B64);
   assert.equal((await stat(envFile)).mode & 0o777, 0o600);
   return 'missing secret and invalid ports rejected before Docker; empty file regenerated safely';
 });

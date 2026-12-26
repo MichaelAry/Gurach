@@ -8,9 +8,11 @@ import { RedactingLogger } from './common/redacting-logger.js';
 import { ApiErrorFilter } from './common/api-error.filter.js';
 import { RequestIdMiddleware } from './common/request-id.middleware.js';
 import { configureBodyParsers } from './common/body-parsers.js';
+import { fieldEncryption } from './common/field-encryption-config.js';
 
 const start = async () => {
   try {
+    fieldEncryption();
     const app = await NestFactory.create(AppModule, { logger: false });
     app.useLogger(new RedactingLogger());
     app.enableShutdownHooks();

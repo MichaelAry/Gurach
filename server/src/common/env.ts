@@ -137,11 +137,23 @@ if (publicRegistration === 'true' && (!recoveryUrl || !recoverySecret)) throw ne
 const proxySecrets = validateSharedSecretRing('BFF_PROXY_SECRET', loadSecretRing('BFF_PROXY_SECRET'));
 const proxySecret = proxySecrets[0];
 
+const fieldKeyringFile = optionalStr('FIELD_ENCRYPTION_KEYRING_FILE');
+const fieldKeyringBase64 = optionalStr('FIELD_ENCRYPTION_KEYRING_BASE64');
+if (fieldKeyringFile && fieldKeyringBase64) {
+  throw new Error('FIELD_ENCRYPTION_KEYRING_FILE and FIELD_ENCRYPTION_KEYRING_BASE64 cannot both be set');
+}
+if (IS_PRODUCTION && !fieldKeyringFile && !fieldKeyringBase64) {
+  throw new Error('FIELD_ENCRYPTION_KEYRING_FILE (preferred) or FIELD_ENCRYPTION_KEYRING_BASE64 is required in production to encrypt personal fields at rest');
+}
+
 export const env = {
   publicRegistration: publicRegistration === 'true',
   recovery: { deliveryUrl: recoveryUrl, secret: recoverySecret, previousSecret: recoveryPreviousSecret, ttlMs: 15 * 60_000 },
   proxySecret,
   proxySecrets,
+
+  /** Personal-field encryption keyring (server only); see field-encryption.ts. */
+  fieldEncryption: { keyringFile: fieldKeyringFile, keyringBase64: fieldKeyringBase64 },
   accountQuotaBytes: int('ACCOUNT_QUOTA_MB', 1024) * 1024 * 1024,
   accountQuotaTracks: int('ACCOUNT_QUOTA_TRACKS', 1000),
   isProduction: IS_PRODUCTION,

@@ -23,6 +23,11 @@ env_value() {
     sed -n "s/^$2=//p" "$1" | sed -n '1p'
 }
 
+field_keyring_b64() {
+    key=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+    printf '{"active":"v1","keys":{"v1":"%s"}}' "$key" | base64 | tr -d '\n'
+}
+
 validate_port() {
     _name=$1
     _value=$2
@@ -57,6 +62,9 @@ if [ ! -s "$install_env" ]; then
         printf 'GURACH_%s=%s\n' "$key" "$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
     done > "$state/install.env.tmp"
     mv "$state/install.env.tmp" "$install_env"
+fi
+if ! grep -q '^GURACH_FIELD_KEYRING_B64=' "$install_env"; then
+    printf 'GURACH_FIELD_KEYRING_B64=%s\n' "$(field_keyring_b64)" >> "$install_env"
 fi
 chmod 600 "$install_env"
 validate_install_env

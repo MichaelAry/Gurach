@@ -104,6 +104,11 @@ function New-Secret {
     return [BitConverter]::ToString($bytes).Replace('-', '').ToLowerInvariant()
 }
 
+function New-FieldKeyring {
+    $json = '{"active":"v1","keys":{"v1":"' + (New-Secret) + '"}}'
+    return [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json))
+}
+
 try {
     if ([Environment]::OSVersion.Version.Build -lt 22631 -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
         throw 'The Windows installer requires Windows 11 23H2 (build 22631) or later, x64.'
@@ -129,6 +134,9 @@ try {
         }
         [IO.File]::WriteAllLines("$state\install.env.tmp", [string[]]$secrets)
         Move-Item -LiteralPath "$state\install.env.tmp" -Destination "$state\install.env" -Force
+    }
+    if (!(Get-Content -LiteralPath "$state\install.env" | Where-Object { $_ -match '^GURACH_FIELD_KEYRING_B64=' })) {
+        Add-Content -LiteralPath "$state\install.env" -Value "GURACH_FIELD_KEYRING_B64=$(New-FieldKeyring)"
     }
     Protect-PrivatePath -Path "$state\install.env"
     Assert-InstallEnv -Path "$state\install.env"

@@ -1,4 +1,5 @@
 import { env } from '../common/env.js';
+import { fieldEncryption } from '../common/field-encryption-config.js';
 import { isEmail } from 'class-validator';
 import { Types } from 'mongoose';
 import { Injectable, ForbiddenException, UnauthorizedException, HttpException, ConflictException, BadRequestException } from '@nestjs/common';
@@ -57,13 +58,40 @@ export class SessionService implements OnModuleInit {
 
   private recoveryTokens() { return this.users.db.collection('recoverytokens'); }
 
+  private protectUserEmail(userId: string, email: string): string {
+    const encryption = fieldEncryption();
+    return encryption ? encryption.encrypt(email, 'users.recoveryEmail', `user:${userId}`) : email;
+  }
+
+  private readUserEmail(userId: string, stored: string): string {
+    const encryption = fieldEncryption();
+    return encryption ? encryption.decrypt(stored, 'users.recoveryEmail', `user:${userId}`) : stored;
+  }
+
+  private protectTokenEmail(userId: string, purpose: 'verify' | 'reset', email: string): string {
+    const encryption = fieldEncryption();
+    return encryption ? encryption.encrypt(email, 'recoverytokens.email', `user:${userId}:${purpose}`) : email;
+  }
+
+  private readTokenEmail(userId: string, purpose: 'verify' | 'reset', stored: string): string {
+    const encryption = fieldEncryption();
+    return encryption ? encryption.decrypt(stored, 'recoverytokens.email', `user:${userId}:${purpose}`) : stored;
+  }
+
   async requestRecovery(username: string) {
     let normalized: string | undefined;
     try { normalized = normalizeUsername(username); } catch { /* Generic response. */ }
     const user = normalized ? await this.users.findOne({ username: normalized, disabled: false })
       .select('+recoveryEmail +recoveryVerifiedAt').exec() : null;
     if (user?.recoveryEmail && user.recoveryVerifiedAt) {
-      await this.deliverRecovery(String(user._id), user.recoveryEmail, 'reset');
+      let email: string;
+      try {
+        email = this.readUserEmail(String(user._id), user.recoveryEmail);
+      } catch {
+        // An unreadable protected address must not produce a delivery attempt or a distinguishable response.
+        return;
+      }
+      await this.deliverRecovery(String(user._id), email, 'reset', undefined, user.recoveryEmail);
     }
   }
 
@@ -75,10 +103,22 @@ export class SessionService implements OnModuleInit {
     await this.deliverRecovery(actor.id, email.trim().toLowerCase(), 'verify', user.passwordHash);
   }
 
-  private async deliverRecovery(userId: string, email: string, purpose: 'verify' | 'reset', expectedPassword?: PasswordHash) {
+  private async deliverRecovery(
+    userId: string,
+    email: string,
+    purpose: 'verify' | 'reset',
+    expectedPassword?: PasswordHash,
+    expectedStoredEmail?: string,
+  ) {
     const url = env.recovery.deliveryUrl;
     const secret = env.recovery.secret;
     if (!url || !secret) return;
+    let storedEmail: string;
+    try {
+      storedEmail = this.protectTokenEmail(userId, purpose, email);
+    } catch {
+      return;
+    }
     const token = randomBytes(32).toString('base64url');
     const hash = tokenHash(token);
     // One bounded request per identity, including across API processes.
@@ -90,11 +130,12 @@ export class SessionService implements OnModuleInit {
     try {
       await this.users.db.transaction(async (session) => {
         const fenced = await this.users.collection.updateOne({ _id: new Types.ObjectId(userId), disabled: false,
-          ...(expectedPassword ? { passwordHash: expectedPassword } : { recoveryEmail: email, recoveryVerifiedAt: { $type: 'date' } }),
+          ...(expectedPassword ? { passwordHash: expectedPassword }
+            : { recoveryEmail: expectedStoredEmail ?? { $exists: true }, recoveryVerifiedAt: { $type: 'date' } }),
         }, { $inc: { sessionWriteRevision: 1 } }, { session });
         if (fenced.matchedCount !== 1) throw new Error('Recovery identity changed');
         await this.recoveryTokens().deleteMany({ userId: new Types.ObjectId(userId), purpose }, { session });
-        await this.recoveryTokens().insertOne({ userId: new Types.ObjectId(userId), purpose, email, tokenHash: hash,
+        await this.recoveryTokens().insertOne({ userId: new Types.ObjectId(userId), purpose, email: storedEmail, tokenHash: hash,
           expiresAt: new Date(Date.now() + env.recovery.ttlMs) }, { session });
       });
       const response = await fetch(url, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
@@ -116,13 +157,44 @@ export class SessionService implements OnModuleInit {
       const record = await this.recoveryTokens().findOneAndDelete({ tokenHash: tokenHash(token),
         purpose: passwordHash ? 'reset' : 'verify', expiresAt: { $gt: new Date() } }, { session });
       if (!record) throw new BadRequestException('Invalid or expired recovery token');
-      const filter = { _id: record.userId, disabled: false,
-        ...(passwordHash ? { recoveryEmail: record.email, recoveryVerifiedAt: { $type: 'date' } } : {}),
-      };
-      const updated = await this.users.collection.updateOne(filter, { $set: passwordHash
-        ? { passwordHash } : { recoveryEmail: record.email, recoveryVerifiedAt: new Date() },
-        $inc: { sessionWriteRevision: 1 } }, { session });
-      if (updated.matchedCount !== 1) throw new BadRequestException('Invalid or expired recovery token');
+      const userId = String(record.userId);
+      const user = await this.users.findOne({ _id: record.userId, disabled: false }).select('+recoveryEmail +recoveryVerifiedAt')
+        .session(session).exec();
+      if (!user) throw new BadRequestException('Invalid or expired recovery token');
+      let tokenEmail: string;
+      try {
+        tokenEmail = this.readTokenEmail(userId, record.purpose as 'verify' | 'reset', String(record.email ?? ''));
+      } catch {
+        throw new BadRequestException('Invalid or expired recovery token');
+      }
+      if (passwordHash) {
+        if (!user.recoveryEmail || !user.recoveryVerifiedAt) throw new BadRequestException('Invalid or expired recovery token');
+        let currentEmail: string;
+        try {
+          currentEmail = this.readUserEmail(userId, user.recoveryEmail);
+        } catch {
+          throw new BadRequestException('Invalid or expired recovery token');
+        }
+        if (currentEmail !== tokenEmail) throw new BadRequestException('Invalid or expired recovery token');
+        const updated = await this.users.collection.updateOne({
+          _id: user._id,
+          disabled: false,
+          recoveryEmail: user.recoveryEmail,
+          recoveryVerifiedAt: { $type: 'date' },
+        }, { $set: { passwordHash }, $inc: { sessionWriteRevision: 1 } }, { session });
+        if (updated.matchedCount !== 1) throw new BadRequestException('Invalid or expired recovery token');
+      } else {
+        let protectedEmail: string;
+        try {
+          protectedEmail = this.protectUserEmail(userId, tokenEmail);
+        } catch {
+          throw new BadRequestException('Invalid or expired recovery token');
+        }
+        const updated = await this.users.collection.updateOne({ _id: user._id, disabled: false },
+          { $set: { recoveryEmail: protectedEmail, recoveryVerifiedAt: new Date() },
+            $inc: { sessionWriteRevision: 1 } }, { session });
+        if (updated.matchedCount !== 1) throw new BadRequestException('Invalid or expired recovery token');
+      }
       await this.sessions.updateMany({ userId: record.userId, revokedAt: null }, { $set: { revokedAt: new Date() } }, { session });
       await this.recoveryTokens().deleteMany({ userId: record.userId }, { session });
     });

@@ -36,7 +36,8 @@
     "audio:backfill": "npm run tools:build && node .tools/src/scripts/audio-backfill.js",
     "maintenance:once": "npm run tools:build && node .tools/src/scripts/maintenance-once.js",
     "test:integration": "vitest run --config ./vitest.config.e2e.ts",
-    "auth:provision": "npm run tools:build && node .tools/src/scripts/auth-provision.js"
+    "auth:provision": "npm run tools:build && node .tools/src/scripts/auth-provision.js",
+    "security:migrate-fields": "npm run tools:build && node .tools/src/scripts/field-encryption-migrate.js"
   },
   "dependencies": {
     "@nestjs/common": "^12.0.1",

@@ -116,6 +116,8 @@ cp client/.env.example client/.env.local # опционально: адрес Ne
 
 Дополнительные переменные для [регистрации и лимитов](implementation/controlled-registration.md) включают `PUBLIC_REGISTRATION_ENABLED` (по умолчанию `false` в обоих приложениях), `RECOVERY_DELIVERY_URL` и `RECOVERY_DELIVERY_SECRET`, `ACCOUNT_QUOTA_MB` (1024) и `ACCOUNT_QUOTA_TRACKS` (1000). При доверенном входном прокси настройте `BFF_PROXY_SECRET` на Nest и Next, а отдельный `EDGE_PROXY_SECRET` на Next и прокси.
 
+Для шифрования личных полей (`users.recoveryEmail`, `recoverytokens.email`, `musicfindingentries.note`) задайте приватный keyring `FIELD_ENCRYPTION_KEYRING_FILE` (абсолютный обычный файл `0600`, без symlink; формат и ротация — в [матрице шифрования](implementation/data-encryption-matrix.md)); локальный установщик передаёт `FIELD_ENCRYPTION_KEYRING_BASE64`. В production один из этих параметров обязателен. Ключи и команда миграции описаны в [data-encryption-matrix.md](implementation/data-encryption-matrix.md).
+
 Для [метаданных](design/track-metadata-autofill.md) Nest читает `MUSICBRAINZ_USER_AGENT` и опциональный `LASTFM_API_KEY`. Для дополнительных каталогов сервер поддерживает `THEAUDIODB_API_KEY` и `DISCOGS_TOKEN`. Ключи остаются на сервере.
 
 ### Клиент — `client/.env.local`

@@ -43,6 +43,7 @@ services:
       CORS_ORIGINS: http://localhost:${GURACH_WEB_PORT:-3000}
       CACHE_EVENT_URL: http://client:3000/api/internal/cache-events
       CACHE_EVENT_SECRET: ${GURACH_CACHE_SECRET:?}
+      FIELD_ENCRYPTION_KEYRING_BASE64: ${GURACH_FIELD_KEYRING_B64:?}
       STATIC_DIR: /data/static
       MEDIA_STAGING_DIR: /data/staging
     volumes:

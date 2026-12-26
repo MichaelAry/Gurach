@@ -6,6 +6,7 @@ import { BadRequestException, Injectable, NotFoundException, type OnModuleInit }
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Types, type Connection, type Model } from 'mongoose';
 import { createHash } from 'node:crypto';
+import { fieldEncryption } from '../common/field-encryption-config.js';
 import { AccountListen } from './listen.schema.js';
 import { Track } from '../track/schemas/track.schema.js';
 import { Comment } from '../comment/schemas/comment.schema.js';
@@ -139,13 +140,22 @@ export class AccountService implements OnModuleInit {
       throw new NotFoundException('Track is unavailable');
     }
     const key = { _id: `${userId}:${trackId.toHexString()}` };
+    const context = `musicfinding:${key._id}`;
+    const encryption = fieldEncryption();
     if (!draft) {
       const entry = await this.musicFindings.findOne(key).lean().exec();
-      return { note: entry?.note ?? '', stamps: entry?.stamps ?? [] };
+      const storedNote = entry?.note ?? '';
+      return {
+        note: encryption && storedNote ? encryption.decrypt(storedNote, 'musicfindings.note', context) : storedNote,
+        stamps: entry?.stamps ?? [],
+      };
     }
     const value = { note: draft.note.trim(), stamps: draft.stamps };
     if (!value.note && !value.stamps.length) await this.musicFindings.deleteOne(key).exec();
-    else await this.musicFindings.updateOne(key, { $set: value }, { upsert: true }).exec();
+    else {
+      const stored = { note: encryption && value.note ? encryption.encrypt(value.note, 'musicfindings.note', context) : value.note, stamps: value.stamps };
+      await this.musicFindings.updateOne(key, { $set: stored }, { upsert: true }).exec();
+    }
     return value;
   }
 
