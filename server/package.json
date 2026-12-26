@@ -35,6 +35,9 @@
     "media:reconcile": "npm run tools:build && node .tools/src/scripts/media-reconcile.js",
     "audio:backfill": "npm run tools:build && node .tools/src/scripts/audio-backfill.js",
     "maintenance:once": "npm run tools:build && node .tools/src/scripts/maintenance-once.js",
+    "privacy:export": "npm run tools:build && node .tools/src/scripts/privacy.js privacy:export",
+    "privacy:delete": "npm run tools:build && node .tools/src/scripts/privacy.js privacy:delete",
+    "privacy:reapply": "npm run tools:build && node .tools/src/scripts/privacy.js privacy:reapply",
     "test:integration": "vitest run --config ./vitest.config.e2e.ts",
     "auth:provision": "npm run tools:build && node .tools/src/scripts/auth-provision.js",
     "security:migrate-fields": "npm run tools:build && node .tools/src/scripts/field-encryption-migrate.js"

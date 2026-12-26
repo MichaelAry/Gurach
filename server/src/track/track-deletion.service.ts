@@ -39,6 +39,9 @@ export class TrackDeletionService {
         if (!current) throw new NotFoundException(`Track with id "${id}" was not found`);
 
         new PermissionService().assertOwner(identity, current.ownerId);
+        const trackSuffix = new RegExp(`:${trackId.toHexString()}$`);
+        await this.connection.collection<{ _id: string }>('musicfindingentries').deleteMany({ _id: { $regex: trackSuffix } }, { session });
+        await this.connection.collection<{ _id: string }>('artworkwearresets').deleteMany({ _id: { $regex: trackSuffix } }, { session });
         if (moderationReason) {
           await this.trackModel.updateOne({ _id: trackId }, { $set: {
             moderationRemovedAt: new Date(), moderationActorId: new Types.ObjectId(identity.id), moderationReason,
