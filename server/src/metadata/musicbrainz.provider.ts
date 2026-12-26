@@ -8,6 +8,11 @@ import { musicBrainzUserAgent } from '../common/env-validation.js';
 
 const queueTimeout = 4000;
 const requestTimeout = 4000;
+// MongoDB dates have millisecond precision, and the shared slot is released
+// after the response arrives. A small reserve keeps a Retry-After lower bound
+// strict relative to the response the client observes, despite clock rounding
+// and polling jitter between processes.
+const retryAfterMarginMs = 100;
 
 @Injectable()
 export class MusicBrainzProvider {
@@ -83,7 +88,7 @@ export class MusicBrainzProvider {
     const headerInterval = source === 'discogs' && limit > 0 ? Math.ceil(60_000 / limit) : 0;
     // Only time since dispatch counts. Retry-After starts at the response.
     const delay = Math.max(interval - Math.floor(performance.now() - started),
-      limited ? retryAfter(response.headers.get('retry-after')) : 0,
+      limited ? retryAfter(response.headers.get('retry-after')) + retryAfterMarginMs : 0,
       headerInterval > interval ? headerInterval : 0);
     try {
       await this.release(source, token, delay);
