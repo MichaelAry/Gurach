@@ -5,6 +5,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import sharp from 'sharp';
 import { afterEach, describe, expect, it } from 'vitest';
+import { env } from '../common/env.js';
 import { MediaValidatorService } from './media-validator.service.js';
 
 const execFile = promisify(execFileCallback);
@@ -90,6 +91,8 @@ describe('MediaValidatorService', () => {
       const args = (await readFile(argumentPath, 'utf8')).trimEnd().split('\n');
       expect(args).toContain('-protocol_whitelist');
       expect(args).toContain('file');
+      expect(args).toContain('-format_whitelist');
+      expect(args).toContain('mp3,wav,ogg,mov,aac,flac');
       expect(args.at(-1)).toBe(audioPath);
       expect(args).not.toContain('https');
     } finally {
@@ -114,6 +117,91 @@ describe('MediaValidatorService', () => {
     else await image.gif().toFile(filePath);
     const result = await validator.validateCover(filePath, `cover.${extension}`);
     expect(result).toMatchObject({ width: 8, height: 6, pages: 1 });
+  });
+
+  it('runs the encoder through prlimit with fixed protocol/thread/output limits and fails closed without prlimit', async () => {
+    const directory = await makeTempDirectory();
+    const audioPath = path.join(directory, 'input.mp3');
+    const targetPath = path.join(directory, 'output.mp3');
+    const argsPath = path.join(directory, 'ffmpeg-args.txt');
+    await writeFile(audioPath, Buffer.from([0xff, 0xfb, 0x90, 0x64]));
+    const encoder = path.join(directory, 'fake-ffmpeg');
+    await writeFile(encoder, [
+      '#!/bin/sh',
+      'printf "%s\\n" "$@" > "$FFMPEG_TEST_ARGS"',
+      'for last; do :; done',
+      'printf "compatible-test" > "$last"',
+    ].join('\n'));
+    await chmod(encoder, 0o700);
+    const mutableEnv = env as unknown as { ffmpegPath: string; mediaPrlimitPath: string };
+    const previous = { ffmpegPath: mutableEnv.ffmpegPath, mediaPrlimitPath: mutableEnv.mediaPrlimitPath };
+    process.env.FFMPEG_TEST_ARGS = argsPath;
+    try {
+      mutableEnv.ffmpegPath = encoder;
+      await new MediaValidatorService('ffprobe').createCompatibleAudio(audioPath, targetPath);
+      const args = (await readFile(argsPath, 'utf8')).trimEnd().split('\n');
+      expect(args).toEqual(expect.arrayContaining([
+        '-nostdin', '-protocol_whitelist', 'file', '-format_whitelist', 'mp3,wav,ogg,mov,aac,flac',
+        '-max_alloc', '67108864', '-threads', '1', '-filter_threads', '1', '-t', '3600',
+      ]));
+      expect(args).not.toContain('http');
+      expect(args).not.toContain('https');
+
+      mutableEnv.mediaPrlimitPath = path.join(directory, 'missing-prlimit');
+      await expect(new MediaValidatorService('ffprobe').createCompatibleAudio(audioPath, targetPath))
+        .rejects.toMatchObject({ status: 503, message: expect.stringContaining('MEDIA_PRLIMIT_PATH') });
+      const probeAudio = path.join(directory, 'probe.mp3');
+      await writeFile(probeAudio, Buffer.from([0xff, 0xfb, 0x90, 0x64]));
+      await expect(new MediaValidatorService('ffprobe').validateAudio(probeAudio, 'probe.mp3'))
+        .rejects.toMatchObject({ status: 503, message: expect.stringContaining('MEDIA_PRLIMIT_PATH') });
+    } finally {
+      mutableEnv.ffmpegPath = previous.ffmpegPath;
+      mutableEnv.mediaPrlimitPath = previous.mediaPrlimitPath;
+      delete process.env.FFMPEG_TEST_ARGS;
+    }
+  });
+
+  it('bounds concurrent audio encoding slots and rejects excess queued encoders', async () => {
+    const directory = await makeTempDirectory();
+    const audioPath = path.join(directory, 'input.mp3');
+    await writeFile(audioPath, Buffer.from([0xff, 0xfb, 0x90, 0x64]));
+    const encoder = path.join(directory, 'slow-ffmpeg');
+    await writeFile(encoder, [
+      '#!/bin/sh',
+      'sleep 0.15',
+      'for last; do :; done',
+      'printf "compatible-test" > "$last"',
+    ].join('\n'));
+    await chmod(encoder, 0o700);
+    const mutableEnv = env as unknown as { ffmpegPath: string };
+    const previous = mutableEnv.ffmpegPath;
+    try {
+      mutableEnv.ffmpegPath = encoder;
+      const service = new MediaValidatorService('ffprobe');
+      const results = await Promise.allSettled(Array.from({ length: 11 }, (_, index) =>
+        service.createCompatibleAudio(audioPath, path.join(directory, `target-${index}.mp3`))));
+      expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(10);
+      const rejected = results.filter((result) => result.status === 'rejected');
+      expect(rejected).toHaveLength(1);
+      expect((rejected[0] as PromiseRejectedResult).reason).toMatchObject({
+        status: 503, message: expect.stringMatching(/encoding capacity is full/),
+      });
+    } finally {
+      mutableEnv.ffmpegPath = previous;
+    }
+  }, 15_000);
+
+  it('rejects SVG and HTML payloads before Sharp decodes them', async () => {
+    const directory = await makeTempDirectory();
+    const svg = path.join(directory, 'cover.png');
+    await writeFile(svg, '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://example.invalid/x.png"/></svg>');
+    const html = path.join(directory, 'page.png');
+    await writeFile(html, '<html><script>alert(1)</script></html>');
+    const declaredSvg = path.join(directory, 'cover.svg');
+    await writeFile(declaredSvg, '<svg xmlns="http://www.w3.org/2000/svg"/>');
+    await expect(validator.validateCover(svg, 'cover.png')).rejects.toThrow(/signature|extension|malformed/);
+    await expect(validator.validateCover(html, 'page.png')).rejects.toThrow(/signature|extension|malformed/);
+    await expect(validator.validateCover(declaredSvg, 'cover.svg')).rejects.toThrow(/signature|extension|malformed/);
   });
 
   it('rejects malformed covers and enforces the decoded pixel ceiling', async () => {

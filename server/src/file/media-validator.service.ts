@@ -12,6 +12,7 @@ import {
   normalizeMediaExtension,
   type MediaKind,
 } from './file-policy.js';
+import { withSharpSlot } from './sharp-limits.js';
 
 export interface AudioMetadata {
   durationSeconds: number;
@@ -37,31 +38,53 @@ interface ProbeResult {
 export class MediaValidatorService {
   private activeProbes = 0;
   private readonly probeWaiters: (() => void)[] = [];
+  private activeEncodes = 0;
+  private readonly encodeWaiters: (() => void)[] = [];
 
   constructor(@Inject(FFPROBE_EXECUTABLE) private readonly ffprobePath: string) {}
 
-  /** One encoder thread, finite wall time, finite duration and finite output. */
+  /** One encoder thread, finite wall time, finite duration, finite output and bounded parallelism. */
   async createCompatibleAudio(source: string, target: string): Promise<void> {
-    await new Promise<void>((resolve, reject) => {
-      const child = spawn(env.mediaPrlimitPath, [
-        '--as=1073741824', '--cpu=60', `--fsize=${FILE_POLICY.maxAudioBytes}`, '--core=0', '--', env.ffmpegPath,
-        '-nostdin', '-v', 'error', '-xerror', '-max_alloc', '67108864', '-y', '-protocol_whitelist', 'file',
-        '-format_whitelist', 'mp3,wav,ogg,mov,aac,flac', '-probesize', '1048576', '-analyzeduration', '10000000',
-        '-threads', '1', '-filter_threads', '1', '-i', source,
-        '-map', '0:a:0', '-vn', '-sn', '-dn', '-map_metadata', '-1',
-        '-threads', '1', '-c:a', 'libmp3lame', '-b:a', '192k', '-ar', '44100', '-ac', '2',
-        '-t', String(FILE_POLICY.maxAudioDurationSeconds), '-fs', String(FILE_POLICY.maxAudioBytes), '-f', 'mp3', target,
-      ], { shell: false, stdio: 'ignore' });
-      let timedOut = false;
-      const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, 120_000);
-      child.once('error', () => { clearTimeout(timer); reject(new ServiceUnavailableException('Audio encoder unavailable')); });
-      child.once('close', (code) => {
-        clearTimeout(timer);
-        if (timedOut || code !== 0) reject(new ServiceUnavailableException('Audio encoding failed or timed out'));
-        else resolve();
+    if (this.activeEncodes >= FILE_POLICY.maxConcurrentEncodes) {
+      if (this.encodeWaiters.length >= FILE_POLICY.maxEncodeWaiters) {
+        throw new ServiceUnavailableException('Audio encoding capacity is full');
+      }
+      await new Promise<void>((resolve) => this.encodeWaiters.push(resolve));
+    } else {
+      this.activeEncodes += 1;
+    }
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const child = spawn(env.mediaPrlimitPath, [
+          '--as=1073741824', '--cpu=60', `--fsize=${FILE_POLICY.maxAudioBytes}`, '--core=0', '--', env.ffmpegPath,
+          '-nostdin', '-v', 'error', '-xerror', '-max_alloc', '67108864', '-y', '-protocol_whitelist', 'file',
+          '-format_whitelist', 'mp3,wav,ogg,mov,aac,flac', '-probesize', '1048576', '-analyzeduration', '10000000',
+          '-threads', '1', '-filter_threads', '1', '-i', source,
+          '-map', '0:a:0', '-vn', '-sn', '-dn', '-map_metadata', '-1',
+          '-threads', '1', '-c:a', 'libmp3lame', '-b:a', '192k', '-ar', '44100', '-ac', '2',
+          '-t', String(FILE_POLICY.maxAudioDurationSeconds), '-fs', String(FILE_POLICY.maxAudioBytes), '-f', 'mp3', target,
+        ], { shell: false, stdio: 'ignore' });
+        let timedOut = false;
+        const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, 120_000);
+        child.once('error', () => {
+          clearTimeout(timer);
+          reject(new ServiceUnavailableException('Audio encoder unavailable; configure FFMPEG_PATH and MEDIA_PRLIMIT_PATH'));
+        });
+        child.once('close', (code) => {
+          clearTimeout(timer);
+          if (!timedOut && (code === 126 || code === 127)) {
+            reject(new ServiceUnavailableException('Audio encoder unavailable; configure FFMPEG_PATH and MEDIA_PRLIMIT_PATH'));
+          } else if (timedOut || code !== 0) {
+            reject(new ServiceUnavailableException('Audio encoding failed or timed out'));
+          } else resolve();
+        });
       });
-    });
-    await this.validateRegularFile(target, 'audio');
+      await this.validateRegularFile(target, 'audio');
+    } finally {
+      const next = this.encodeWaiters.shift();
+      if (next) next();
+      else this.activeEncodes -= 1;
+    }
   }
 
   async validateAudio(filePath: string, originalName: string): Promise<AudioMetadata> {
@@ -96,30 +119,37 @@ export class MediaValidatorService {
     const detected = await fileTypeFromFile(filePath);
     this.assertExtensionMatches('picture', originalName, detected);
     try {
-      const image = sharp(filePath, {
-        animated: true,
-        pages: -1,
-        limitInputPixels: FILE_POLICY.maxCoverPixels,
-        sequentialRead: true,
+      return await withSharpSlot(async () => {
+        const image = sharp(filePath, {
+          animated: true,
+          pages: -1,
+          limitInputPixels: FILE_POLICY.maxCoverPixels,
+          limitInputChannels: 4,
+          sequentialRead: true,
+        }).timeout({ seconds: FILE_POLICY.coverDecodeTimeoutSeconds });
+        const metadata = await image.metadata();
+        const width = metadata.width ?? 0;
+        const height = metadata.pageHeight ?? metadata.height ?? 0;
+        const pages = metadata.pages ?? 1;
+        if (!metadata.format || width < 1 || height < 1 || pages < 1 || pages > FILE_POLICY.maxAnimatedCoverPages) {
+          throw new BadRequestException('Cover image dimensions or frame count are invalid');
+        }
+        if (width * height * pages > FILE_POLICY.maxCoverPixels) {
+          throw new BadRequestException('Cover image exceeds the decoded pixel limit');
+        }
+        // Decode all frames in bounded grayscale memory to reject truncated and malformed payloads.
+        const decoded = await image.clone().timeout({ seconds: FILE_POLICY.coverDecodeTimeoutSeconds })
+          .greyscale().raw().toBuffer();
+        if (!decoded.length || decoded.length > width * height * pages * 4) {
+          throw new BadRequestException('Cover image decoded data exceeds the pixel limit');
+        }
+        return { width, height, format: metadata.format, pages };
       });
-      const metadata = await image.metadata();
-      const width = metadata.width ?? 0;
-      const height = metadata.pageHeight ?? metadata.height ?? 0;
-      const pages = metadata.pages ?? 1;
-      if (!metadata.format || width < 1 || height < 1 || pages < 1 || pages > FILE_POLICY.maxAnimatedCoverPages) {
-        throw new BadRequestException('Cover image dimensions or frame count are invalid');
-      }
-      if (width * height * pages > FILE_POLICY.maxCoverPixels) {
-        throw new BadRequestException('Cover image exceeds the decoded pixel limit');
-      }
-      // Decode all frames in bounded grayscale memory to reject truncated and malformed payloads.
-      const decoded = await image.clone().greyscale().raw().toBuffer();
-      if (!decoded.length || decoded.length > width * height * pages * 4) {
-        throw new BadRequestException('Cover image decoded data exceeds the pixel limit');
-      }
-      return { width, height, format: metadata.format, pages };
     } catch (error) {
-      if (error instanceof BadRequestException) throw error;
+      if (error instanceof BadRequestException || error instanceof ServiceUnavailableException) throw error;
+      if (error instanceof Error && /timeout|timed out/i.test(error.message)) {
+        throw new BadRequestException('Cover image processing timed out');
+      }
       if (error instanceof Error && /pixel|dimension/i.test(error.message)) {
         throw new BadRequestException('Cover image exceeds the decoded pixel limit');
       }
@@ -183,6 +213,7 @@ export class MediaValidatorService {
         this.ffprobePath,
         '-v', 'error',
         '-protocol_whitelist', 'file',
+        '-format_whitelist', 'mp3,wav,ogg,mov,aac,flac',
         '-analyzeduration', '10000000',
         '-probesize', '1048576',
         '-show_error',

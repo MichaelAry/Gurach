@@ -4,6 +4,7 @@ import path from 'node:path';
 import sharp from 'sharp';
 import { afterEach, expect, it } from 'vitest';
 import { coverThumbnail } from './cover-thumbnail.js';
+import { FILE_POLICY } from './file-policy.js';
 
 let root: string;
 afterEach(async () => { if (root) await rm(root, { recursive: true, force: true }); });
@@ -23,6 +24,15 @@ it('creates bounded square WebP previews without modifying the original', async 
     expect(result.length).toBeLessThan(original.length);
   }
   expect(await readFile(path.join(root, 'picture', 'cover.png'))).toEqual(original);
+});
+
+it('configures bounded Sharp concurrency and cache', async () => {
+  const sharp = (await import('sharp')).default;
+  expect(sharp.concurrency()).toBe(FILE_POLICY.sharpConcurrency);
+  const cache = sharp.cache();
+  expect(cache.memory.max).toBe(FILE_POLICY.sharpCacheMemoryMb);
+  expect(cache.files.max).toBe(0);
+  expect(cache.items.max).toBe(FILE_POLICY.sharpCacheItems);
 });
 
 it('does not enlarge small images', async () => {

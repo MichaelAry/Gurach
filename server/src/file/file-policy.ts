@@ -16,10 +16,18 @@ export const FILE_POLICY = Object.freeze({
   maxDurationChars: 32,
   maxConcurrentProbes: 2,
   maxProbeWaiters: 8,
+  maxConcurrentEncodes: 2,
+  maxEncodeWaiters: 8,
   maxConcurrentUploads: 2,
   probeTimeoutMs: 10_000,
   maxProbeOutputBytes: 1024 * 1024,
   maxAnimatedCoverPages: 100,
+  coverDecodeTimeoutSeconds: 10,
+  maxConcurrentImageDecodes: 2,
+  maxImageDecodeWaiters: 128,
+  sharpConcurrency: 1,
+  sharpCacheMemoryMb: 32,
+  sharpCacheItems: 16,
 });
 
 export type MediaKind = 'audio' | 'picture';
