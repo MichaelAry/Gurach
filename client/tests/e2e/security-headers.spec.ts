@@ -36,7 +36,7 @@ test('serves enforced security headers and a nonce-compatible CSP without browse
   expect(csp).toContain("worker-src 'self' blob:")
   expect(csp).toContain('blob:')
   expect(csp).toContain(`'nonce-`)
-  expect(csp).toMatch(/script-src 'self' 'nonce-[^']+' 'strict-dynamic'/) 
+  expect(csp).toMatch(/script-src 'self' 'nonce-[^']+' 'strict-dynamic'/)
   expect(csp).not.toMatch(/script-src[^;]*'unsafe-inline'/)
   expect(headers['referrer-policy']).toBe('strict-origin-when-cross-origin')
   expect(headers['x-content-type-options']).toBe('nosniff')

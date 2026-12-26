@@ -122,7 +122,7 @@ export function redactSecrets(value: string): string {
     .replace(/mongodb(?:\+srv)?:\/\/[^\s"'<>]+/gi, '[REDACTED_MONGODB_URI]')
     // Never echo URI credentials, shared-link tokens, or recovery challenge tokens.
     .replace(/\b([a-z][a-z0-9+.-]*:\/\/)([^\s/@:]+):([^\s/@]+)@/gi, '$1[REDACTED]@')
-    .replace(/(\/playlists\/shared\/)[A-Za-z0-9_-]{20,}/gi, '$1[REDACTED]')
+    .replace(/(\/playlists\/shared\/)[A-Za-z0-9_-]{20,}/gi, '$1[REDACTED_LINK_TOKEN]')
     .replace(/(\/recovery\/)[A-Za-z0-9._~-]{20,}/gi, '$1[REDACTED]')
     // Authorization, cookie, shared-secret and boundary headers in text or JSON.
     .replace(
