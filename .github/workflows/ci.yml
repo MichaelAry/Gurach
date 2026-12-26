@@ -33,6 +33,8 @@ jobs:
           npm ci --prefix server
       - name: Install ffprobe for media validation tests
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y ffmpeg
+      - name: Check PROD-03 service baseline
+        run: node scripts/check-prod03.mjs
       - name: Client checks
         env:
           API_URL: http://127.0.0.1:5000

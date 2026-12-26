@@ -49,8 +49,9 @@ Future enabling requires an explicit `PUBLIC_REGISTRATION_ENABLED=true` on both
 Nest and Next. Nest refuses startup if recovery delivery is unconfigured.
 Keep both values false on the real server during this task.
 
-Uploads reserve the maximum audio plus cover size (60 MiB) and one track slot
-before multipart staging. Defaults are 1 GiB and 1000 tracks per account, adjusted
+Uploads reserve the maximum background footprint (original + temporary encoded + public
+audio: 3 × 50 MiB, plus private + public cover: 2 × 10 MiB, 170 MiB total) and one track
+slot before multipart staging. Defaults are 1 GiB and 1000 tracks per account, adjusted
 with `ACCOUNT_QUOTA_MB` / `ACCOUNT_QUOTA_TRACKS`. Atomic account updates serialize
 admission across processes. Publication converts the hold to actual bytes in the
 same Mongo transaction as track activation. Parser, validation and publication
