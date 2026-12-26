@@ -104,13 +104,12 @@ export class MetadataService {
         evidence = genreRecommendations(recordingTags, { musicbrainz: releaseTags ?? [], lastfm: lastFmTags });
       }
       const candidate = candidateOf(recording, release, 1);
-      return {
-        ...candidate,
+      return Object.assign({}, candidate, {
         sources: [...candidate.sources, ...(evidence.some(({ source }) => source === 'lastfm') ? ['lastfm'] : [])],
         genreEvidence: evidence,
         artworkUrl: release ? `/api/metadata/artwork/${release.id}` : null,
         sourceStatuses: { musicbrainz, lastfm },
-      };
+      });
     });
   }
 }

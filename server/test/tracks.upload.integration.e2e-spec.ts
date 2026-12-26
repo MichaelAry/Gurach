@@ -189,7 +189,7 @@ describe('POST /tracks disk staging (Mongo integration)', () => {
     const server = app.getHttpServer();
     const ownerId = new Types.ObjectId();
     const token = randomBytes(32).toString('base64url');
-    await database.collection('users').insertOne({ _id: ownerId, username: `owner_${ownerId}`, displayName: 'Owner', role: 'user',
+    await database.collection('users').insertOne({ _id: ownerId, username: `owner_${ownerId.toHexString()}`, displayName: 'Owner', role: 'user',
       disabled: false, quotaReady: true, quotaEntries: [] });
     await database.collection('sessions').insertOne({ userId: ownerId, tokenHash: createHash('sha256').update(token).digest('hex'),
       expiresAt: new Date(Date.now() + 600_000), revokedAt: null });
@@ -220,7 +220,7 @@ describe('POST /tracks disk staging (Mongo integration)', () => {
     await rawRequest(server).patch(`/tracks/${id}`).send({ album: 'Unowned' }).expect(401);
     const otherId = new Types.ObjectId();
     const otherToken = randomBytes(32).toString('base64url');
-    await database.collection('users').insertOne({ _id: otherId, username: `other_${otherId}`, displayName: 'Other', role: 'user', disabled: false });
+    await database.collection('users').insertOne({ _id: otherId, username: `other_${otherId.toHexString()}`, displayName: 'Other', role: 'user', disabled: false });
     await database.collection('sessions').insertOne({ userId: otherId, tokenHash: createHash('sha256').update(otherToken).digest('hex'),
       expiresAt: new Date(Date.now() + 600_000), revokedAt: null });
     await rawRequest(server).patch(`/tracks/${id}`).set('Authorization', `Bearer ${otherToken}`).send({ album: 'Unowned' }).expect(403);
@@ -241,7 +241,7 @@ describe('POST /tracks disk staging (Mongo integration)', () => {
     const audioDb = { ...catalog, externalIds: { audioDbTrackId: '34' }, pictureSource: 'manual', albumSource: 'theaudiodb',
       genreEvidence: [{ ...genreEvidence[0], source: 'theaudiodb' }] };
     for (const snapshot of [catalog, discogs, audioDb, undefined]) {
-      const metadata = snapshot && JSON.stringify(snapshot);
+      const metadata = snapshot ? JSON.stringify(snapshot) : undefined;
       const accepted = await upload('/tracks/uploads', metadata ? 'Catalog queued' : 'Legacy queued', metadata).expect(202);
       const { operationId, trackId } = accepted.body;
       expect((await owner().get(`/tracks/uploads/${operationId}`).expect(200)).body.status).toBe('queued');

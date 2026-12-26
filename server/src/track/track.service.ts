@@ -454,14 +454,14 @@ export class TrackService {
           || artistKey !== normalizeTrackIdentity(current.artist);
         const albumChanged = dto.album !== undefined && (dto.album || null) !== (current.album || null);
         const genresChanged = dto.genres !== undefined && !isDeepStrictEqual(dto.genres, current.genres ?? []);
-        const externalIds = { ...current.externalIds };
+        const externalIds = Object.assign({}, current.externalIds);
         if (identityChanged) {
           delete externalIds.discogsReleaseId;
           delete externalIds.audioDbTrackId;
           delete externalIds.recordingMbid;
         }
         if (identityChanged || albumChanged) delete externalIds.releaseMbid;
-        const provenance = { ...current.provenance };
+        const provenance = Object.assign({}, current.provenance);
         if (albumChanged) provenance.albumSource = 'manual';
         if (genresChanged) {
           provenance.genreEvidence = provenance.genreEvidence?.filter(({ genre }) => dto.genres!.includes(genre));
