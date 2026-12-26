@@ -144,7 +144,7 @@ verify` — 175/175 до и после возврата, 39 запросов б�
 | `node scripts/verify-release.mjs` | 53/53 проверок прошли локально (после объединения с PROD-02) |
 | `node scripts/release-stand.mjs` | 24 проверки в 3 синтетических сценариях прошли локально |
 | `node scripts/release-rehearsal.mjs` | 18/18 проверок на реальном локальном TLS-стенде (Next/Nest/Mongo/media, 39 запросов без ошибок, 138/138 `verify` на `d5e4f82b` и 175/175 на цели `819c667d`, очистка без остатков) |
-| `node scripts/verify-ingress.mjs` | 11/11 проверок, включая weighted backends, hot reload конфига и запрет смены сетевой политики через `reloadConfig`/`SIGHUP` |
+| `node scripts/verify-ingress.mjs` | 12/12 проверок, включая weighted backends, обрыв клиента до заголовков/в загрузке, hot reload конфига и запрет смены сетевой политики через `reloadConfig`/`SIGHUP` |
 | `node --test scripts/stand-config.test.mjs` | 5/5 проверок конфигурации стенда |
 | `node scripts/verify-installers.mjs` | 15/15 passed с локальным `pwsh 7.4.6`; без PowerShell разбор помечается `SKIP` |
 | Защищённое GitHub Environment и секреты | не настроены и не проверены; это действие владельца репозитория |

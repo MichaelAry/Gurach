@@ -326,6 +326,7 @@ export async function createIngressProxy(rawConfig, options = {}) {
     let idleTimer = null;
     let timedOut = false;
     let responded = false;
+    let clientClosed = false;
     let receivedBytes = 0;
     let bodyLimitReached = false;
     let bodyLimitHandled = false;
@@ -334,6 +335,32 @@ export async function createIngressProxy(rawConfig, options = {}) {
       if (idleTimer) clearTimeout(idleTimer);
       idleTimer = null;
     };
+    // A client can disconnect before upstream headers arrive. pipeline() throws
+    // ERR_STREAM_UNABLE_TO_PIPE synchronously if its destination is destroyed,
+    // so close both stream directions per request and guard the response pipe.
+    const abortUpstream = () => {
+      clearTimer();
+      if (upstreamResponse && !upstreamResponse.destroyed) upstreamResponse.destroy();
+      if (upstreamRequest && !upstreamRequest.destroyed) upstreamRequest.destroy();
+    };
+    const noteClientClosed = () => {
+      if (clientClosed) return;
+      clientClosed = true;
+      abortUpstream();
+    };
+    const noteClientError = () => {
+      if (!response.writableFinished) noteClientClosed();
+    };
+    response.on('error', noteClientError);
+    response.once('close', () => {
+      clearTimer();
+      if (!response.writableFinished) noteClientClosed();
+    });
+    request.on('error', noteClientError);
+    request.on('aborted', noteClientClosed);
+    request.on('close', () => {
+      if (!request.complete) noteClientClosed();
+    });
     const armTimer = () => {
       clearTimer();
       idleTimer = setTimeout(() => {
@@ -378,7 +405,8 @@ export async function createIngressProxy(rawConfig, options = {}) {
       headers: outgoingHeaders,
     });
     upstreamRequest.on('response', (incoming) => {
-      if (responded) {
+      if (responded || clientClosed || response.destroyed || response.writableEnded) {
+        clearTimer();
         incoming.destroy();
         return;
       }
@@ -401,23 +429,28 @@ export async function createIngressProxy(rawConfig, options = {}) {
       if (hstsHeader && secure) responseHeaders['strict-transport-security'] = hstsHeader;
       if (!responseHeaders['x-content-type-options']) responseHeaders['x-content-type-options'] = 'nosniff';
       if (!responseHeaders['x-request-id']) responseHeaders['x-request-id'] = requestId;
+      if (clientClosed || response.destroyed || response.writableEnded) {
+        clearTimer();
+        incoming.destroy();
+        return;
+      }
       const upstreamStatus = incoming.statusCode ?? 502;
       response.writeHead(upstreamStatus, responseHeaders);
       response.once('finish', () => logProxiedRequest(upstreamStatus));
       incoming.on('data', armTimer);
       incoming.on('end', clearTimer);
       incoming.on('error', clearTimer);
-      response.once('close', () => {
+      try {
+        pipeline(incoming, response, (error) => {
+          clearTimer();
+          if (error && !response.writableEnded && !response.destroyed) response.destroy();
+        });
+      } catch {
         clearTimer();
-        if (!response.writableFinished) {
-          incoming.destroy();
-          upstreamRequest.destroy();
-        }
-      });
-      pipeline(incoming, response, (error) => {
-        clearTimer();
-        if (error && !response.writableEnded && !response.destroyed) response.destroy();
-      });
+        incoming.destroy();
+        upstreamRequest.destroy();
+        if (!response.destroyed) response.destroy();
+      }
     });
     upstreamRequest.on('error', (error) => {
       if (bodyLimitReached || error?.code === 'BODY_LIMIT') {
@@ -425,17 +458,12 @@ export async function createIngressProxy(rawConfig, options = {}) {
         return;
       }
       clearTimer();
-      if (timedOut || responded) return;
+      if (clientClosed || timedOut || responded) return;
       failUpstream(502, 'BAD_GATEWAY');
       logger.warn?.('ingress.upstream_error', { requestId, route: route.id });
     });
     upstreamRequest.on('close', () => {
       if (!upstreamResponse) clearTimer();
-    });
-
-    request.on('aborted', () => {
-      clearTimer();
-      upstreamRequest.destroy();
     });
 
     if (maxBody === 0) {
@@ -456,14 +484,21 @@ export async function createIngressProxy(rawConfig, options = {}) {
         callback(null, chunk);
       },
     });
-    pipeline(request, limiter, upstreamRequest, (error) => {
-      if (!error) return;
-      if (error.code === 'BODY_LIMIT' || bodyLimitReached) {
-        handleBodyLimit();
-      } else if (!upstreamResponse && !response.headersSent && !request.aborted && !response.destroyed) {
-        failUpstream(502, 'BAD_GATEWAY');
-      }
-    });
+    try {
+      pipeline(request, limiter, upstreamRequest, (error) => {
+        if (!error) return;
+        if (error.code === 'BODY_LIMIT' || bodyLimitReached) {
+          handleBodyLimit();
+        } else if (!clientClosed && !upstreamResponse && !response.headersSent && !request.aborted && !response.destroyed) {
+          failUpstream(502, 'BAD_GATEWAY');
+        }
+      });
+    } catch {
+      clearTimer();
+      limiter.destroy();
+      upstreamRequest.destroy();
+      if (!clientClosed && !response.destroyed && !response.headersSent) failUpstream(502, 'BAD_GATEWAY');
+    }
   };
 
   const rejectRaw = (socket, status, reason) => {

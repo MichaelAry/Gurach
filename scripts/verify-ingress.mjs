@@ -217,6 +217,10 @@ const nextState = {
   slowAborted: 0,
   hangStarted: 0,
   hangAborted: 0,
+  delayedStarted: 0,
+  delayedAborted: 0,
+  delayedCompleted: 0,
+  uploadAborted: 0,
 };
 const nextServer = http.createServer((request, response) => {
   const url = new URL(request.url, 'http://127.0.0.1');
@@ -230,6 +234,23 @@ const nextServer = http.createServer((request, response) => {
   if (pathname === '/api/hang') {
     nextState.hangStarted += 1;
     request.on('close', () => { nextState.hangAborted += 1; });
+    return;
+  }
+  if (pathname === '/api/delayed') {
+    nextState.delayedStarted += 1;
+    let completed = false;
+    const timer = setTimeout(() => {
+      if (completed || response.destroyed) return;
+      completed = true;
+      nextState.delayedCompleted += 1;
+      response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'private, no-store' });
+      response.end('{"delayed":true}');
+    }, 120);
+    response.once('close', () => {
+      if (!completed && !response.writableEnded) nextState.delayedAborted += 1;
+      completed = true;
+      clearTimeout(timer);
+    });
     return;
   }
   if (pathname === '/api/slow') {
@@ -259,8 +280,13 @@ const nextServer = http.createServer((request, response) => {
     return;
   }
   const chunks = [];
+  let requestEnded = false;
+  request.on('close', () => {
+    if (!requestEnded && pathname === '/api/tracks' && request.method === 'POST') nextState.uploadAborted += 1;
+  });
   request.on('data', (chunk) => chunks.push(chunk));
   request.on('end', () => {
+    requestEnded = true;
     const body = Buffer.concat(chunks);
     nextState.requests.push({ method: request.method, url: request.url, headers: request.headers, bytes: body.length });
     if (pathname === '/api/tracks' && request.method === 'POST') nextState.uploads.push(body.length);
@@ -748,6 +774,89 @@ await test('media-range-streaming-and-body-limits', async () => {
   const afterAbort = await requestRaw({ port: httpsPort, ca: publicCa, path: '/api/echo' });
   assert.equal(afterAbort.status, 200);
   return 'GET/HEAD/206 Range, chunked streaming, client abort cleanup and content-length/chunked 413 limits verified';
+});
+
+await test('client-abort-before-headers-lifecycle', async () => {
+  const waitFor = async (predicate, timeoutMs = 150) => {
+    const deadline = Date.now() + timeoutMs;
+    while (!predicate() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));
+    return predicate();
+  };
+  const abortGetBeforeHeaders = (requestPath, delayMs) => new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (error) => {
+      if (settled) return;
+      settled = true;
+      if (error) reject(error);
+      else resolve();
+    };
+    const request = https.request({
+      host: '127.0.0.1', port: httpsPort, servername: host, ca: publicCa,
+      path: requestPath, method: 'GET', headers: { host: `${host}:${httpsPort}` }, agent: false,
+    }, (response) => {
+      response.resume();
+      finish(new Error(`${requestPath} unexpectedly responded before client abort`));
+    });
+    request.on('error', (error) => {
+      if (request.destroyed || error.code === 'ECONNRESET' || error.code === 'EPIPE') finish();
+      else finish(error);
+    });
+    request.on('close', () => finish());
+    request.end();
+    setTimeout(() => request.destroy(), delayMs);
+  });
+  const abortUploadBeforeHeaders = () => new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (error) => {
+      if (settled) return;
+      settled = true;
+      if (error) reject(error);
+      else resolve();
+    };
+    const request = https.request({
+      host: '127.0.0.1', port: httpsPort, servername: host, ca: publicCa,
+      path: '/api/tracks', method: 'POST', agent: false,
+      headers: { host: `${host}:${httpsPort}`, 'content-type': 'application/octet-stream', 'content-length': '4096' },
+    }, (response) => {
+      response.resume();
+      finish(new Error('aborted upload unexpectedly received a response'));
+    });
+    request.on('error', (error) => {
+      if (request.destroyed || error.code === 'ECONNRESET' || error.code === 'EPIPE') finish();
+      else finish(error);
+    });
+    request.on('close', () => finish());
+    request.write(Buffer.alloc(512, 3));
+    setTimeout(() => request.destroy(), 20);
+  });
+
+  const delayedBefore = nextState.delayedAborted;
+  const delayedCompletedBefore = nextState.delayedCompleted;
+  for (let index = 0; index < 3; index += 1) {
+    await abortGetBeforeHeaders('/api/delayed', 15);
+  }
+  assert.ok(await waitFor(() => nextState.delayedAborted >= delayedBefore + 3),
+    'aborted client did not close delayed upstream requests promptly');
+
+  const uploadAbortedBefore = nextState.uploadAborted;
+  await abortUploadBeforeHeaders();
+  assert.ok(await waitFor(() => nextState.uploadAborted >= uploadAbortedBefore + 1),
+    'aborted upload did not close the upstream request');
+
+  // Let the delayed upstream timer fire if an aborted request was not cleaned up.
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(nextState.delayedCompleted, delayedCompletedBefore, 'aborted upstream response was still completed');
+
+  // The failed aborts must release both concurrent request slots and leave the proxy healthy.
+  const [echoA, echoB] = await Promise.all([
+    requestRaw({ port: httpsPort, ca: publicCa, path: '/api/echo?after-abort=1' }),
+    requestRaw({ port: httpsPort, ca: publicCa, path: '/api/echo?after-abort=2' }),
+  ]);
+  assert.equal(echoA.status, 200);
+  assert.equal(echoB.status, 200);
+  const after = await requestRaw({ port: httpsPort, ca: publicCa, path: '/api/echo?after-abort=3' });
+  assert.equal(after.status, 200);
+  return 'client abort before response headers and mid-upload closes upstream promptly, releases slots and keeps proxy alive';
 });
 
 await test('timeouts-concurrency-and-logs', async () => {
