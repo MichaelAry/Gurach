@@ -27,6 +27,8 @@ jobs:
           cache-dependency-path: |
             client/package-lock.json
             server/package-lock.json
+      - name: Verify local installers in sandbox
+        run: node scripts/verify-installers.mjs
       - name: Install independent packages
         run: |
           npm ci --prefix client

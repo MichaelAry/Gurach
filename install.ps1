@@ -25,6 +25,64 @@ $desktopPaths = @(
 )
 $lock = $null
 $logging = $false
+$script:envKeys = @('MONGO_KEY', 'MONGO_ROOT_PASSWORD', 'MONGO_APP_PASSWORD', 'CACHE_SECRET', 'INITIAL_PASSWORD')
+
+function Protect-PrivatePath {
+    param([string] $Path, [switch] $Container)
+    $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $system = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+    if ($Container) {
+        $acl = [Security.AccessControl.DirectorySecurity]::new()
+        $inheritance = [Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [Security.AccessControl.InheritanceFlags]::ObjectInherit
+    } else {
+        $acl = [Security.AccessControl.FileSecurity]::new()
+        $inheritance = [Security.AccessControl.InheritanceFlags]::None
+    }
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($sid in @($user, $system)) {
+        $rule = [Security.AccessControl.FileSystemAccessRule]::new($sid, [Security.AccessControl.FileSystemRights]::FullControl, $inheritance, [Security.AccessControl.PropagationFlags]::None, [Security.AccessControl.AccessControlType]::Allow)
+        $acl.AddAccessRule($rule)
+    }
+    Set-Acl -LiteralPath $Path -AclObject $acl
+}
+
+function Get-EnvValue {
+    param([string] $Path, [string] $Key)
+    $line = Get-Content -LiteralPath $Path | Where-Object { $_.StartsWith("$Key=") } | Select-Object -Last 1
+    if ($line) { return $line.Substring($Key.Length + 1) }
+    return $null
+}
+
+function Assert-InstallEnv {
+    param([string] $Path)
+    foreach ($key in $script:envKeys) {
+        if ([string]::IsNullOrEmpty((Get-EnvValue -Path $Path -Key "GURACH_$key"))) {
+            throw "Missing GURACH_$key in $Path. Restore the file from backup or move it aside before a new installation."
+        }
+    }
+    foreach ($key in 'GURACH_WEB_PORT', 'GURACH_API_PORT') {
+        $value = Get-EnvValue -Path $Path -Key $key
+        if (-not [string]::IsNullOrEmpty($value)) {
+            $port = 0
+            if (($value -notmatch '^[0-9]+$') -or (-not [int]::TryParse($value, [ref] $port)) -or ($port -lt 1) -or ($port -gt 65535)) {
+                throw "Invalid $key in $Path. Use a port number from 1 to 65535."
+            }
+        }
+    }
+}
+
+function Assert-ImagesEnv {
+    param([string] $Path, [switch] $Release)
+    if ($Release) {
+        foreach ($key in 'GURACH_API_IMAGE', 'GURACH_CLIENT_IMAGE') {
+            if ([string]::IsNullOrEmpty((Get-EnvValue -Path $Path -Key $key))) {
+                throw "Missing $key in $Path."
+            }
+        }
+    } elseif ([string]::IsNullOrWhiteSpace((Get-EnvValue -Path $Path -Key 'GURACH_NODE_VERSION'))) {
+        throw "Missing GURACH_NODE_VERSION in $Path."
+    }
+}
 
 function Invoke-Docker {
     & $script:docker @args
@@ -51,6 +109,7 @@ try {
         throw 'The Windows installer requires Windows 11 23H2 (build 22631) or later, x64.'
     }
     New-Item -ItemType Directory -Path $state -Force | Out-Null
+    Protect-PrivatePath -Path $state -Container
     $lock = [IO.File]::Open("$state\install.lock", 'OpenOrCreate', 'ReadWrite', 'None')
     Start-Transcript -Path "$state\install.log" -Append | Out-Null
     $logging = $true
@@ -63,6 +122,16 @@ try {
         $source = $staged
     }
     if ($Resume) { Remove-ItemProperty -Path $runKey -Name 'GurachInstall' -ErrorAction SilentlyContinue }
+
+    if (!(Test-Path -LiteralPath "$state\install.env") -or (Get-Item -LiteralPath "$state\install.env").Length -eq 0) {
+        $secrets = foreach ($key in $script:envKeys) {
+            "GURACH_${key}=$(New-Secret)"
+        }
+        [IO.File]::WriteAllLines("$state\install.env.tmp", [string[]]$secrets)
+        Move-Item -LiteralPath "$state\install.env.tmp" -Destination "$state\install.env" -Force
+    }
+    Protect-PrivatePath -Path "$state\install.env"
+    Assert-InstallEnv -Path "$state\install.env"
 
     $desktop = $desktopPaths | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
     if (!$desktop) {
@@ -121,14 +190,6 @@ try {
     if ($engine -ne 'linux') { throw 'Docker Desktop Linux engine did not become ready.' }
     Invoke-Docker --context desktop-linux compose version
 
-    if (!(Test-Path -LiteralPath "$state\install.env")) {
-        $secrets = foreach ($key in 'MONGO_KEY', 'MONGO_ROOT_PASSWORD', 'MONGO_APP_PASSWORD', 'CACHE_SECRET', 'INITIAL_PASSWORD') {
-            "GURACH_${key}=$(New-Secret)"
-        }
-        [IO.File]::WriteAllLines("$state\install.env.tmp", [string[]]$secrets)
-        Move-Item -LiteralPath "$state\install.env.tmp" -Destination "$state\install.env" -Force
-    }
-
     $payload = "$state\runtime"
     New-Item -ItemType Directory -Path "$payload\deploy", "$payload\docker\mongo" -Force | Out-Null
     foreach ($file in 'compose.yml', 'mongo-ready.js', 'setup.mjs') {
@@ -136,28 +197,62 @@ try {
     }
     Copy-Item -Path "$source\docker\mongo\*" -Destination "$payload\docker\mongo" -Force
 
+    $imagesPending = "$state\images.env.pending"
+    Remove-Item -LiteralPath $imagesPending -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath "$source\deploy\images.env") {
+        Copy-Item -LiteralPath "$source\deploy\images.env" -Destination $imagesPending -Force
+        Protect-PrivatePath -Path $imagesPending
+        Assert-ImagesEnv -Path $imagesPending -Release
+        $imageArgs = @('--context', 'desktop-linux', 'compose', '--env-file', $imagesPending, '--env-file', "$state\install.env", '-f', "$payload\deploy\compose.yml")
+        try {
+            Invoke-Docker @imageArgs pull mongodb api client
+        } catch {
+            Remove-Item -LiteralPath $imagesPending -ErrorAction SilentlyContinue
+            throw "Could not download Gurach images. Check network access and free disk space, then run the installer again. Existing data was not changed. $($_.Exception.Message)"
+        }
+    } else {
+        $nodeFile = "$source\.node-version"
+        if (!(Test-Path -LiteralPath $nodeFile) -or [string]::IsNullOrWhiteSpace((Get-Content -LiteralPath $nodeFile -Raw))) {
+            throw "Missing or empty $nodeFile for a source build."
+        }
+        $nodeVersion = (Get-Content -LiteralPath $nodeFile -Raw).Trim()
+        [IO.File]::WriteAllText($imagesPending, "GURACH_NODE_VERSION=$nodeVersion`n")
+        Protect-PrivatePath -Path $imagesPending
+        Assert-ImagesEnv -Path $imagesPending
+        $imageArgs = @('--context', 'desktop-linux', 'compose', '--env-file', $imagesPending, '--env-file', "$state\install.env", '-f', "$source\deploy\compose.yml", '-f', "$source\deploy\compose.build.yml")
+        try {
+            Invoke-Docker @imageArgs build api client
+        } catch {
+            Remove-Item -LiteralPath $imagesPending -ErrorAction SilentlyContinue
+            throw "Could not build Gurach images. Check network access, free disk space and Docker, then run the installer again. Existing data was not changed. $($_.Exception.Message)"
+        }
+    }
+    Move-Item -LiteralPath $imagesPending -Destination "$state\images.env" -Force
+    Protect-PrivatePath -Path "$state\images.env"
+
     $envFiles = @('--env-file', "$state\images.env", '--env-file', "$state\install.env")
     $compose = @('--context', 'desktop-linux', 'compose') + $envFiles + @('-f', "$payload\deploy\compose.yml")
-    if (Test-Path -LiteralPath "$source\deploy\images.env") {
-        Copy-Item -LiteralPath "$source\deploy\images.env" -Destination "$state\images.env" -Force
-        Invoke-Docker @compose pull mongodb api client
-    } else {
-        $nodeVersion = (Get-Content -LiteralPath "$source\.node-version" -Raw).Trim()
-        [IO.File]::WriteAllText("$state\images.env", "GURACH_NODE_VERSION=$nodeVersion`n")
-        Invoke-Docker --context desktop-linux compose @envFiles -f "$source\deploy\compose.yml" -f "$source\deploy\compose.build.yml" build api client
-    }
     try {
         Invoke-Docker @compose up -d --wait --wait-timeout 180
     } catch {
-        & $docker @compose logs --tail 35 mongodb setup api client
-        throw
+        $previousPreference = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            & $docker @compose logs --tail 35 mongodb setup api client 2>&1 | Tee-Object -FilePath "$state\install-error.log" | Out-Host
+        } finally {
+            $ErrorActionPreference = $previousPreference
+        }
+        if (Test-Path -LiteralPath "$state\install-error.log") {
+            Protect-PrivatePath -Path "$state\install-error.log"
+        }
+        throw "Gurach services did not become ready. Existing data was not deleted. Check local port availability, free disk space and $state\install.log, then run the installer again. $($_.Exception.Message)"
     }
 
     Set-ItemProperty -Path $runKey -Name 'GurachDocker' -Value ('"' + $desktop + '"')
     $webPort = $env:GURACH_WEB_PORT
     if (!$webPort) {
-        $portLine = Get-Content -LiteralPath "$state\install.env" | Where-Object { $_ -match '^GURACH_WEB_PORT=' } | Select-Object -Last 1
-        $webPort = if ($portLine) { ($portLine -split '=', 2)[1] } else { '3000' }
+        $webPort = Get-EnvValue -Path "$state\install.env" -Key 'GURACH_WEB_PORT'
+        if (!$webPort) { $webPort = '3000' }
     }
     $appUrl = "http://localhost:$webPort"
     Write-Host "Gurach is ready at $appUrl"

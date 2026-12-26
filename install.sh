@@ -6,8 +6,60 @@ state=${GURACH_INSTALL_DIR:-"$HOME/.local/share/gurach"}
 mkdir -p "$state"
 state=$(CDPATH='' cd -- "$state" && pwd)
 chmod 700 "$state"
+chmod 600 "$state/install.lock" 2>/dev/null || true
 exec 9>"$state/install.lock"
+chmod 600 "$state/install.lock" 2>/dev/null || true
 flock -n 9 || { echo 'Gurach installation is already running.' >&2; exit 1; }
+
+install_env="$state/install.env"
+images_env="$state/images.env"
+images_pending="$images_env.pending"
+cleanup() {
+    rm -f "$state/install.env.tmp" "$images_pending"
+}
+trap cleanup EXIT
+
+env_value() {
+    sed -n "s/^$2=//p" "$1" | sed -n '1p'
+}
+
+validate_port() {
+    _name=$1
+    _value=$2
+    case "$_value" in
+        ''|*[!0-9]*|0*)
+            printf 'Invalid %s in %s: expected a port number from 1 to 65535.\n' "$_name" "$install_env" >&2
+            exit 1
+            ;;
+    esac
+    if [ "${#_value}" -gt 5 ] || [ "$_value" -gt 65535 ]; then
+        printf 'Invalid %s in %s: expected a port number from 1 to 65535.\n' "$_name" "$install_env" >&2
+        exit 1
+    fi
+}
+
+validate_install_env() {
+    for key in MONGO_KEY MONGO_ROOT_PASSWORD MONGO_APP_PASSWORD CACHE_SECRET INITIAL_PASSWORD; do
+        value=$(env_value "$install_env" "GURACH_$key")
+        if [ -z "$value" ]; then
+            printf 'Missing GURACH_%s in %s. Restore the file from backup or move it aside before a new installation.\n' "$key" "$install_env" >&2
+            exit 1
+        fi
+    done
+    for key in GURACH_WEB_PORT GURACH_API_PORT; do
+        value=$(env_value "$install_env" "$key")
+        if [ -n "$value" ]; then validate_port "$key" "$value"; fi
+    done
+}
+
+if [ ! -s "$install_env" ]; then
+    for key in MONGO_KEY MONGO_ROOT_PASSWORD MONGO_APP_PASSWORD CACHE_SECRET INITIAL_PASSWORD; do
+        printf 'GURACH_%s=%s\n' "$key" "$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
+    done > "$state/install.env.tmp"
+    mv "$state/install.env.tmp" "$install_env"
+fi
+chmod 600 "$install_env"
+validate_install_env
 
 admin() {
     if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi
@@ -56,13 +108,6 @@ fi
 docker_cmd info >/dev/null
 docker_cmd compose version
 
-if [ ! -s "$state/install.env" ]; then
-    for key in MONGO_KEY MONGO_ROOT_PASSWORD MONGO_APP_PASSWORD CACHE_SECRET INITIAL_PASSWORD; do
-        printf 'GURACH_%s=%s\n' "$key" "$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
-    done > "$state/install.env.tmp"
-    mv "$state/install.env.tmp" "$state/install.env"
-fi
-
 payload="$state/runtime"
 mkdir -p "$payload/deploy" "$payload/docker/mongo"
 cp "$source_dir/deploy/compose.yml" "$source_dir/deploy/mongo-ready.js" "$source_dir/deploy/setup.mjs" "$payload/deploy/"
@@ -70,22 +115,59 @@ cp "$source_dir/docker/mongo/"*.js "$source_dir/docker/mongo/"*.sh "$payload/doc
 # Bind-mounted scripts must be readable by the unprivileged container users.
 chmod 644 "$payload/deploy/"* "$payload/docker/mongo/"*
 compose() {
-    docker_cmd compose --env-file "$state/images.env" --env-file "$state/install.env" -f "$payload/deploy/compose.yml" "$@"
+    docker_cmd compose --env-file "$images_env" --env-file "$install_env" -f "$payload/deploy/compose.yml" "$@"
 }
 
+rm -f "$images_pending"
 if [ -f "$source_dir/deploy/images.env" ]; then
-    cp "$source_dir/deploy/images.env" "$state/images.env"
-    compose pull mongodb api client
+    cp "$source_dir/deploy/images.env" "$images_pending"
+    chmod 600 "$images_pending"
+    for key in GURACH_API_IMAGE GURACH_CLIENT_IMAGE; do
+        value=$(env_value "$images_pending" "$key")
+        if [ -z "$value" ]; then
+            printf 'Missing %s in %s.\n' "$key" "$source_dir/deploy/images.env" >&2
+            exit 1
+        fi
+    done
+    if ! docker_cmd compose --env-file "$images_pending" --env-file "$install_env" \
+        -f "$payload/deploy/compose.yml" pull mongodb api client; then
+        printf 'Could not download Gurach images. Check network access and free disk space, then run the installer again. Existing data was not changed.\n' >&2
+        exit 1
+    fi
 else
-    printf 'GURACH_NODE_VERSION=%s\n' "$(cat "$source_dir/.node-version")" > "$state/images.env"
-    docker_cmd compose --env-file "$state/images.env" --env-file "$state/install.env" \
-        -f "$source_dir/deploy/compose.yml" -f "$source_dir/deploy/compose.build.yml" build api client
+    if [ ! -s "$source_dir/.node-version" ]; then
+        printf 'Missing %s/.node-version for a source build.\n' "$source_dir" >&2
+        exit 1
+    fi
+    node_version=$(tr -d '\r\n' < "$source_dir/.node-version")
+    if [ -z "$node_version" ]; then
+        printf 'Empty %s/.node-version for a source build.\n' "$source_dir" >&2
+        exit 1
+    fi
+    printf 'GURACH_NODE_VERSION=%s\n' "$node_version" > "$images_pending"
+    chmod 600 "$images_pending"
+    if ! docker_cmd compose --env-file "$images_pending" --env-file "$install_env" \
+        -f "$source_dir/deploy/compose.yml" -f "$source_dir/deploy/compose.build.yml" build api client; then
+        printf 'Could not build Gurach images. Check network access, free disk space and Docker, then run the installer again. Existing data was not changed.\n' >&2
+        exit 1
+    fi
 fi
+chmod 600 "$images_pending"
+mv "$images_pending" "$images_env"
+chmod 600 "$images_env"
+
+if [ -n "${GURACH_WEB_PORT:-}" ]; then validate_port GURACH_WEB_PORT "$GURACH_WEB_PORT"; fi
+if [ -n "${GURACH_API_PORT:-}" ]; then validate_port GURACH_API_PORT "$GURACH_API_PORT"; fi
 
 if ! compose up -d --wait --wait-timeout 180; then
-    compose logs --no-color --tail 35 mongodb setup api client 2>&1 | tee "$state/install-error.log" >&2
+    {
+        printf 'Gurach services did not become ready. Recent container logs:\n'
+        compose logs --no-color --tail 35 mongodb setup api client 2>&1 || true
+    } 2>&1 | tee "$state/install-error.log" >&2
+    chmod 600 "$state/install-error.log" 2>/dev/null || true
     printf 'Setup log: %s/install-error.log\n' "$state" >&2
+    printf 'Existing data was not deleted. Check the reported cause, local port availability and free disk space, then run the installer again.\n' >&2
     exit 1
 fi
-web_port=${GURACH_WEB_PORT:-$(sed -n 's/^GURACH_WEB_PORT=//p' "$state/install.env")}
+web_port=${GURACH_WEB_PORT:-$(env_value "$install_env" GURACH_WEB_PORT)}
 printf 'Gurach is ready at http://localhost:%s\nInitial account: gurach. Password: GURACH_INITIAL_PASSWORD in %s/install.env\n' "${web_port:-3000}" "$state"
