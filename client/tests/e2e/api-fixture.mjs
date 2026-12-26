@@ -66,6 +66,8 @@ const server = createServer((request, response) => {
   const rawSessionUser = token === 'a'.repeat(43) ? fixtureUser : token === 'b'.repeat(43) ? secondUser : sessions.get(token) ?? null;
   const sessionUser = rawSessionUser ? { ...rawSessionUser, preferredLocale: accountLocales.get(rawSessionUser.id) } : null;
   const accountKey = sessionUser ? `${sessionUser.id}:${token}` : null;
+  // Dedicated favorites accounts get isolated data that survives a new login token.
+  const favoritesKey = sessionUser?.username.startsWith('fav_') ? sessionUser.id : accountKey;
   if (request.method === 'GET' && ['/home/releases', '/home/popular', '/home/discovery', '/home/activity', '/friends', '/friends/summary', '/friends/requests', '/friends/blocks'].includes(url.pathname)) {
     const personal = !['/home/releases', '/home/popular'].includes(url.pathname);
     if (personal && !sessionUser) { response.writeHead(401); response.end(); return; }
@@ -97,7 +99,7 @@ const server = createServer((request, response) => {
     }
     if (url.pathname === '/home/discovery') {
       const history = accountHistory.get(accountKey) ?? (sessionUser.id === fixtureUser.id ? [{ trackId: tracks[0]._id }] : []);
-      const favorites = (accountFavorites.get(accountKey) ?? []).slice(0, 30);
+      const favorites = (accountFavorites.get(favoritesKey) ?? []).slice(0, 30);
       const signalIds = new Set([...history.slice(0, 30).map((item) => item.trackId), ...favorites]);
       const artists = new Set(tracks.filter((track) => signalIds.has(track._id)).map((track) => track.artist).filter(Boolean));
       const candidates = tracks.filter((track) => !signalIds.has(track._id) && artists.has(track.artist)).slice(0, 6);
@@ -131,8 +133,8 @@ const server = createServer((request, response) => {
       { id: 'history-2', trackId: 'f'.repeat(24), listenedAt: '2026-01-01T12:00:00.000Z', track: null },
     ] : []);
     const history = accountHistory.get(accountKey);
-    if (!accountFavorites.has(accountKey)) accountFavorites.set(accountKey, []);
-    const favorites = accountFavorites.get(accountKey);
+    if (!accountFavorites.has(favoritesKey)) accountFavorites.set(favoritesKey, []);
+    const favorites = accountFavorites.get(favoritesKey);
     if (url.pathname === '/account/favorite-ids' && request.method === 'GET') {
       response.end(JSON.stringify(favorites)); return;
     }
@@ -283,13 +285,14 @@ const server = createServer((request, response) => {
     request.on('data', (chunk) => { body += chunk; });
     request.on('end', () => {
       const value = JSON.parse(body);
-      if (!['fixture_user', 'fixture_other'].includes(value.username) || value.password !== 'fixture password long') {
+      const favoritesId = /^fav_([a-f\d]{24})$/.exec(value.username)?.[1];
+      if ((!favoritesId && !['fixture_user', 'fixture_other'].includes(value.username)) || value.password !== 'fixture password long') {
         response.writeHead(401, { 'content-type': 'application/json' });
         response.end(JSON.stringify({ error: { code: 'UNAUTHORIZED', message: 'Invalid credentials', requestId: 'fixture' } }));
         return;
       }
       const token = randomBytes(32).toString('base64url');
-      const user = value.username === 'fixture_user' ? fixtureUser : secondUser;
+      const user = favoritesId ? { ...fixtureUser, id: favoritesId, username: value.username } : value.username === 'fixture_user' ? fixtureUser : secondUser;
       sessions.set(token, user);
       response.writeHead(200, { 'content-type': 'application/json' });
       response.end(JSON.stringify({ token, user, expiresAt: new Date(Date.now() + 600000).toISOString() }));

@@ -1,13 +1,19 @@
 import { expect, test, type BrowserContext } from '@playwright/test'
 
-function setFixtureAccount(context: BrowserContext, token: 'a' | 'b') {
-  return context.addCookies([{
-    name: 'gurach_session', value: token.repeat(43), domain: '127.0.0.1', path: '/', httpOnly: true,
-  }])
+async function signInFixture(context: BrowserContext, baseURL: string | undefined, username: 'fixture_user' | 'fixture_other') {
+  if (!baseURL) throw new Error('Playwright baseURL is required for fixture login')
+  const response = await context.request.post('/api/auth/login', {
+    headers: { origin: new URL(baseURL).origin, 'x-gurach-request': '1' },
+    data: { username, password: 'fixture password long' },
+  })
+  await expect(response).toBeOK()
+  const cookie = (await context.cookies(baseURL)).find(({ name }) => name === 'gurach_session')
+  if (!cookie) throw new Error('Fixture login did not set a session cookie')
+  return cookie
 }
 
-test('shares unread notification requests between layouts and refreshes when the tab becomes visible', async ({ page, context }) => {
-  await setFixtureAccount(context, 'a')
+test('shares unread notification requests between layouts and refreshes when the tab becomes visible', async ({ page, context, baseURL }) => {
+  await signInFixture(context, baseURL, 'fixture_user')
   await page.clock.install()
   let requests = 0
   let unread = 4
@@ -97,23 +103,26 @@ test('opens one queue from home and both player layouts and returns focus to its
   await expect(anyPanel).toHaveCount(0)
 })
 
-test('discards a delayed unread response and clears the shared queue selection at account change', async ({ page, context }) => {
-  await setFixtureAccount(context, 'a')
+test('discards a delayed unread response and clears the shared queue selection at account change', async ({ page, context, baseURL }) => {
+  const secondAccount = await signInFixture(context, baseURL, 'fixture_other')
+  const firstAccount = await signInFixture(context, baseURL, 'fixture_user')
   let releaseOld!: () => void
   const oldResponse = new Promise<void>((resolve) => { releaseOld = resolve })
   let oldStarted = false
+  let oldSettled = false
   await page.route('**/api/notifications/unread-count', async (route) => {
-    const firstAccount = (await route.request().headerValue('cookie'))?.includes('gurach_session=' + 'a'.repeat(43))
-    if (firstAccount) {
+    const fromFirstAccount = (await route.request().headerValue('cookie'))?.includes(`gurach_session=${firstAccount.value}`)
+    if (fromFirstAccount) {
       oldStarted = true
       await oldResponse
     }
-    await route.fulfill({ json: { count: firstAccount ? 99 : 2 } })
+    await route.fulfill({ json: { count: fromFirstAccount ? 99 : 2 } })
+    if (fromFirstAccount) oldSettled = true
   })
 
   await page.goto('/tracks')
   await expect.poll(() => oldStarted).toBe(true)
-  const openQueue = page.getByRole('contentinfo').getByRole('button', { name: 'Открыть очередь, 3 из 100' })
+  const openQueue = page.getByRole('contentinfo').getByRole('button', { name: 'Открыть очередь, 3 из 100', exact: true })
   const drawer = page.getByRole('region', { name: 'Очередь воспроизведения' })
   await openQueue.click()
   const selectAll = drawer.getByRole('checkbox', { name: 'Выбрать все' })
@@ -121,14 +130,17 @@ test('discards a delayed unread response and clears the shared queue selection a
   await expect(selectAll).toBeChecked()
 
   const aborted = page.waitForEvent('requestfailed', request => request.url().endsWith('/api/notifications/unread-count'))
-  await setFixtureAccount(context, 'b')
+  await context.addCookies([secondAccount])
   await page.evaluate(() => window.dispatchEvent(new Event('focus')))
   await aborted
   await expect(drawer).toBeHidden()
+  await expect(page.getByRole('link', { name: 'Мой аккаунт' })).toHaveText('Другой пользователь')
   const count = page.getByRole('link', { name: 'Уведомления: 2', exact: true })
   await expect(count).toBeVisible()
   releaseOld()
+  await expect.poll(() => oldSettled).toBe(true)
   await openQueue.click()
+  await expect(selectAll).toBeEnabled()
   await expect(selectAll).not.toBeChecked()
   await drawer.getByRole('button', { name: 'Закрыть', exact: true }).click()
   await expect(count).toBeVisible()
