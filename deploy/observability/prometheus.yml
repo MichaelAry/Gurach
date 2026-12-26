@@ -1,0 +1,11 @@
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+  external_labels:
+    environment: local-synthetic
+    service: api
+
+rule_files:
+  - /etc/prometheus/rules/gurach-alerts.yml
+
+scrape_configs: []

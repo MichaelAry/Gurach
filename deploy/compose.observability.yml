@@ -1,0 +1,84 @@
+# Optional isolated local observability profile for PROD-18.
+# No published ports: query Prometheus through `docker compose exec` over the
+# internal-only network. Images are pinned by tag and digest; see
+# docs/operations/observability.md.
+name: gurach
+
+services:
+  api:
+    environment:
+      METRICS_TOKEN: ${GURACH_METRICS_TOKEN:?Set a synthetic local metrics token (32-256 URL-safe characters)}
+    networks:
+      - default
+      - observability
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.167.0@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0
+    profiles: ["observability"]
+    restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 128
+    environment:
+      GURACH_METRICS_TOKEN: ${GURACH_METRICS_TOKEN:?Set a synthetic local metrics token (32-256 URL-safe characters)}
+      GURACH_OBSERVABILITY_TARGET: ${GURACH_OBSERVABILITY_TARGET:-api:5000}
+      GURACH_OBSERVABILITY_SCRAPE_INTERVAL: ${GURACH_OBSERVABILITY_SCRAPE_INTERVAL:-5s}
+      GURACH_OBSERVABILITY_SCRAPE_TIMEOUT: ${GURACH_OBSERVABILITY_SCRAPE_TIMEOUT:-4s}
+    volumes:
+      - ./observability/otel-collector.yaml:/etc/otelcol-contrib/config.yaml:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "2"
+    networks:
+      - observability
+
+  prometheus:
+    image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+    profiles: ["observability"]
+    restart: unless-stopped
+    user: "65534:65534"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 256
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=${GURACH_PROMETHEUS_RETENTION:-24h}
+      - --storage.tsdb.retention.size=${GURACH_PROMETHEUS_RETENTION_SIZE:-256MB}
+      - --web.enable-remote-write-receiver
+      - --web.listen-address=0.0.0.0:9090
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/rules:/etc/prometheus/rules:ro
+      - prometheus-data:/prometheus
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "2"
+    networks:
+      - observability
+
+volumes:
+  prometheus-data:
+
+networks:
+  observability:
+    internal: true

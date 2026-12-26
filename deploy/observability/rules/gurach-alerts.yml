@@ -1,0 +1,161 @@
+groups:
+  - name: gurach-api
+    interval: 5s
+    rules:
+      - alert: gurach_http_5xx_rate
+        expr: |
+          (
+            sum(rate(gurach_http_requests_total{status=~"5.."}[30s]))
+            /
+            sum(rate(gurach_http_requests_total[30s]))
+          ) >= 0.05
+          and on()
+          sum(increase(gurach_http_requests_total[30s])) >= 20
+        for: 5s
+        labels:
+          severity: critical
+          service: api
+          scenario: mongo-unavailable
+          component: api
+          statusClass: 5xx
+        annotations:
+          rule: gurach.http.5xx-rate
+          alertId: http-5xx-burst
+          summary: Elevated HTTP 5xx ratio
+          description: '5xx ratio is {{ printf "%.4f" $value }} over the last 30s.'
+          impact: API requests fail for users; catalog, login or playback start may be unavailable.
+          ownerRole: role-infrastructure
+          communicationRole: role-support
+          escalationRole: role-service
+          runbook: docs/operations/incident-response.md#mongo-unavailable
+          closingCondition: 5xx ratio stays below 2% for an evaluation interval with at least 20 requests.
+
+      - alert: gurach_http_429_rate
+        expr: |
+          (
+            sum(rate(gurach_http_requests_total{status="429"}[30s]))
+            /
+            sum(rate(gurach_http_requests_total[30s]))
+          ) >= 0.25
+          and on()
+          sum(increase(gurach_http_requests_total[30s])) >= 20
+        for: 5s
+        labels:
+          severity: high
+          service: api
+          scenario: mass-login-failures
+          component: api
+          statusClass: 4xx
+          errorCode: rate_limited
+        annotations:
+          rule: gurach.auth.throttle
+          alertId: http-429-saturation
+          summary: Elevated HTTP 429 ratio
+          description: '429 ratio is {{ printf "%.4f" $value }} over the last 30s.'
+          impact: Users and legitimate clients are throttled; normal catalog or login traffic may be blocked.
+          ownerRole: role-access
+          communicationRole: role-support
+          escalationRole: role-infrastructure
+          runbook: docs/operations/incident-response.md#mass-login-failures
+          closingCondition: 429 ratio stays below 10% for an evaluation interval with at least 20 requests.
+
+      - alert: gurach_http_p95_latency
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(gurach_http_request_duration_seconds_bucket[30s]))) >= 1
+          and on()
+          sum(increase(gurach_http_request_duration_seconds_count[30s])) >= 20
+        for: 5s
+        labels:
+          severity: high
+          service: api
+          scenario: mongo-unavailable
+          component: api
+        annotations:
+          rule: gurach.http.p95-latency
+          alertId: http-p95-latency
+          summary: API p95 latency above budget
+          description: 'p95 latency is {{ printf "%.3f" $value }} seconds over the last 30s.'
+          impact: Catalog, search or playback start requests are slow for a large share of callers.
+          ownerRole: role-infrastructure
+          communicationRole: role-support
+          runbook: docs/operations/incident-response.md#mongo-unavailable
+          closingCondition: p95 latency stays below 0.3 seconds for an evaluation interval with at least 20 requests.
+
+      - alert: gurach_worker_stuck
+        expr: sum(increase(gurach_background_jobs_total{outcome=~"failed|lost_lease"}[30s])) >= 3
+        for: 5s
+        labels:
+          severity: high
+          service: media-worker
+          scenario: stuck-processing
+          component: worker
+          errorCode: background_failed
+        annotations:
+          rule: gurach.worker.stuck
+          alertId: background-job-failures
+          summary: Background jobs failing
+          description: 'Failed or lost-lease background attempts in 30s: {{ printf "%.0f" $value }}.'
+          impact: Uploads, deletions or cache invalidation retry or stall; catalog content may be delayed or stale.
+          ownerRole: role-infrastructure
+          communicationRole: role-support
+          escalationRole: role-media
+          runbook: docs/operations/incident-response.md#stuck-processing
+          closingCondition: No failed or lost-lease background attempts for two evaluation intervals and queues drain.
+
+      - alert: gurach_queue_age_media
+        expr: max(gurach_maintenance_queue_oldest_due_age_seconds{queue="mediaoperations"}) >= 300
+        for: 5s
+        labels:
+          severity: medium
+          service: media-worker
+          scenario: stuck-processing
+          component: media-queue
+        annotations:
+          rule: gurach.queue.age
+          alertId: media-queue-stalled
+          summary: Media operation queue stalled
+          description: 'Oldest overdue media operation age is {{ printf "%.0f" $value }} seconds.'
+          impact: Background media publication or cleanup is delayed beyond the publication target.
+          ownerRole: role-media
+          communicationRole: role-support
+          escalationRole: role-infrastructure
+          runbook: docs/operations/incident-response.md#stuck-processing
+          closingCondition: Oldest overdue media operation age stays below 60 seconds.
+
+      - alert: gurach_cache_event_backlog
+        expr: max(gurach_maintenance_queue_oldest_due_age_seconds{queue="cacheevents"}) >= 300
+        for: 5s
+        labels:
+          severity: medium
+          service: media-worker
+          scenario: stuck-processing
+          component: cache-events
+        annotations:
+          rule: gurach.queue.age
+          alertId: cache-event-backlog
+          summary: Cache event backlog
+          description: 'Oldest overdue cache event age is {{ printf "%.0f" $value }} seconds.'
+          impact: Catalog, track or comment pages may stay stale after publication, edit or removal.
+          ownerRole: role-infrastructure
+          communicationRole: role-support
+          runbook: docs/operations/incident-response.md#stuck-processing
+          closingCondition: Oldest overdue cache event age stays below 60 seconds.
+
+      - alert: gurach_event_loop_lag
+        expr: max(gurach_nodejs_eventloop_lag_seconds) >= 0.5
+        for: 5s
+        labels:
+          severity: high
+          service: api
+          scenario: mongo-unavailable
+          component: api
+        annotations:
+          rule: gurach.api.event-loop-lag
+          alertId: event-loop-lag
+          summary: Node event loop lag
+          description: 'Event loop lag is {{ printf "%.3f" $value }} seconds.'
+          impact: API latency and responsiveness degrade; timers, uploads and health checks may miss deadlines.
+          ownerRole: role-infrastructure
+          communicationRole: role-support
+          runbook: docs/operations/incident-response.md#mongo-unavailable
+          closingCondition: Event loop lag stays below 0.2 seconds for two evaluation intervals.
