@@ -1,6 +1,6 @@
 # Gurach. Оценка восстановления и результатов локальных учений
 
-Срез от 26.12.2026. Сверено с `git show bc1310dd:docs/operations/service-baseline.md` и текущим деревом `645a8fa4` с изменениями PROD-26. [Инструкции по инцидентам](incident-response.md) · [Решение о запуске](release-decision.md) · [Требования PROD-13](../production-readiness.md#prod-13) · [Требования PROD-26](../production-readiness.md#prod-26).
+Срез от 26.12.2026. Сверено с [docs/operations/service-baseline.md](service-baseline.md) и текущим деревом `645a8fa4` с изменениями PROD-26. [Инструкции по инцидентам](incident-response.md) · [Решение о запуске](release-decision.md) · [Требования PROD-13](../production-readiness.md#prod-13) · [Требования PROD-26](../production-readiness.md#prod-26).
 
 > **Итог оценки: полное восстановление сервиса не подтверждено, цели RPO/RTO не измерены.** В текущем срезе `scripts/dev-db.mjs backup` сохраняет только MongoDB в локальный `.local/backups`. Согласованной копии MongoDB + `STATIC_DIR` + `MEDIA_STAGING_DIR` + журналов/незавершённых операций + ключей нет; восстановление на отдельной площадке и проверка пользовательских путей не выполнялись. Цели RPO ≤15 мин / RTO ≤2 ч из baseline являются **предложением для утверждения** (`DEC-05`), а не гарантией. Реальные значения `RPO_actual`/`RTO_actual` отсутствуют и не подменяются локальными синтетическими замерами.
 

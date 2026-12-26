@@ -118,7 +118,9 @@ function expectGo(name, mutate = null, extraArgs = []) {
 
 try {
   check('docs-and-alert-schema-contract', () => {
-    assert.ok(docs.incident.includes('bc1310dd'));
+    assert.ok(docs.incident.includes('service-baseline.md'), 'incident doc must link to service-baseline.md');
+    assert.ok(!docs.incident.includes('bc1310dd'), 'incident doc must not reference a local Git object SHA');
+    assert.ok(!docs.recovery.includes('bc1310dd'), 'recovery doc must not reference a local Git object SHA');
     for (const anchor of SCENARIOS) assert.ok(docs.incident.includes(`<a id="${anchor}"></a>`), `missing runbook anchor ${anchor}`);
     for (const field of ['impact', 'ownerRole', 'communicationRole', 'runbook', 'closingCondition', 'labels', 'annotations']) {
       assert.ok(docs.schema.required.includes(field), `schema missing required field ${field}`);
@@ -162,18 +164,12 @@ try {
     return '7 runbook anchors, alert envelope fields/label restrictions, role placeholders, local links and default refusal documented';
   });
 
-  check('baseline-bc1310dd-cross-check', () => {
-    const result = spawnSync('git', ['show', 'bc1310dd:docs/operations/service-baseline.md'], {
-      cwd: root,
-      encoding: 'utf8',
-    });
-    if (result.status !== 0) {
-      return 'baseline object bc1310dd unavailable in this clone; current source/doc checks still applied';
-    }
+  check('baseline-service-baseline-cross-check', () => {
+    const baseline = readFileSync(path.join(root, 'docs/operations/service-baseline.md'), 'utf8');
     for (const marker of ['170 МиБ', '1024 МиБ', '30 с', '10 с', 'RPO ≤15 мин', 'RTO ≤2 ч', 'DEC-02', 'DEC-12', 'DEC-13', 'не назначен']) {
-      assert.ok(result.stdout.includes(marker), `baseline does not match expected marker ${marker}`);
+      assert.ok(baseline.includes(marker), `service baseline does not state expected marker ${marker}`);
     }
-    return 'bc1310dd baseline assumptions match the new runbook/recovery/decision docs';
+    return 'current docs/operations/service-baseline.md assumptions match the new runbook/recovery/decision docs';
   });
 
   check('source-constants-match-operations-docs', () => {
