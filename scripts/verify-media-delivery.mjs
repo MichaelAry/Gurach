@@ -9,6 +9,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
   chmodSync,
   closeSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -40,11 +41,8 @@ const reportPath = reportIndex >= 0 ? argv[reportIndex + 1] : null;
 const apiPort = Number(process.env.PROD16_API_PORT ?? '5716');
 const proxyPort = Number(process.env.PROD16_PROXY_PORT ?? '5717');
 const harnessPort = Number(process.env.PROD16_BROWSER_PORT ?? '5718');
-const externalProxyUrl = process.env.PROD16_EXTERNAL_PROXY_URL?.trim() || null;
-const proxyCommand = process.env.PROD16_PROXY_COMMAND?.trim() || null;
-const proxyCa = process.env.PROD16_PROXY_CA?.trim() || null;
-const proxyConnectHost = process.env.PROD16_PROXY_CONNECT_HOST?.trim() || '127.0.0.1';
-const proxyTlsHost = process.env.PROD16_PROXY_HOST?.trim() || null;
+const proxyHost = 'app.gurach.test';
+const proxyConnectHost = '127.0.0.1';
 const ALLOWED_ORIGIN = 'https://app.prod16.invalid';
 const mongoImage = 'mongo@sha256:0f64db83d5926400d1cbcbaf35fbf2b0dfa6a4eaa71e04a26481a38cd803b27b';
 
@@ -55,14 +53,16 @@ const databaseName = `gurach_test_prod16_${token.slice(0, 20)}`;
 const adminUsername = 'prod16_admin';
 const adminPassword = randomBytes(24).toString('base64url');
 const cacheSecret = randomBytes(36).toString('base64url');
-const proxyUrl = externalProxyUrl ?? `https://127.0.0.1:${proxyPort}`;
+const proxyUrl = `https://${proxyHost}:${proxyPort}`;
 const publicOrigin = new URL(proxyUrl).origin;
-const proxyHostHeader = proxyTlsHost ? (new URL(proxyUrl).host || proxyTlsHost) : null;
+const proxyHostHeader = `${proxyHost}:${proxyPort}`;
 const checks = [];
 const secretsToRedact = [];
 const cleanup = [];
 let sandbox;
 let currentStep = 'setup';
+let proxyCaBuffer = null;
+let ingressHashes = {};
 
 function redact(text) {
   let value = String(text ?? '');
@@ -197,16 +197,13 @@ function proxyRequest(method, requestPath, { headers = {}, body = null, ca = nul
     body,
     ca: ca ?? proxyCaCa(),
     connectHost: proxyConnectHost,
-    servername: proxyTlsHost,
+    servername: proxyHost,
     hostHeader: proxyHostHeader,
   });
 }
 
-let cachedCa;
 function proxyCaCa() {
-  if (cachedCa !== undefined) return cachedCa;
-  cachedCa = proxyCa ? readFileSync(proxyCa) : null;
-  return cachedCa;
+  return proxyCaBuffer;
 }
 
 function apiRequest(method, requestPath, { token: authToken, headers = {}, body = null, json = false } = {}) {
@@ -286,6 +283,12 @@ async function startDisposableMongo() {
     MONGO_APP_DATABASE: databaseName,
   }).map(([key, value]) => `${key}=${value}`).join('\n') + '\n');
   writeFilePrivate(keyFile, `${randomBytes(768).toString('base64').replace(/=+$/, '')}\n`);
+  const scriptsDir = path.join(mongoTemp, 'scripts');
+  mkdirSync(scriptsDir, { mode: 0o700 });
+  for (const name of ['entrypoint.sh', '01-create-app-user.js']) {
+    copyFileSync(path.join(root, 'docker/mongo', name), path.join(scriptsDir, name));
+    chmodSync(path.join(scriptsDir, name), 0o644);
+  }
 
   let created = false;
   let startAttempted = false;
@@ -302,8 +305,8 @@ async function startDisposableMongo() {
       'run', '-d', '--name', mongoContainer, '--label', mongoLabel,
       '--env-file', envFile,
       '--volume', `${keyFile}:/run/mongo-keyfile:ro`,
-      '--volume', `${path.join(root, 'docker/mongo/entrypoint.sh')}:/opt/mongo-entrypoint.sh:ro`,
-      '--volume', `${path.join(root, 'docker/mongo/01-create-app-user.js')}:/docker-entrypoint-initdb.d/10-create-app-user.js:ro`,
+      '--volume', `${path.join(scriptsDir, 'entrypoint.sh')}:/opt/mongo-entrypoint.sh:ro`,
+      '--volume', `${path.join(scriptsDir, '01-create-app-user.js')}:/docker-entrypoint-initdb.d/10-create-app-user.js:ro`,
       '--entrypoint', '/bin/bash',
       '-p', '127.0.0.1::27017',
       mongoImage,
@@ -434,16 +437,6 @@ async function waitForNest(port, child, logFile) {
   throw new Error(`Nest readiness timeout (last=${lastStatus}): ${tail}`);
 }
 
-function startLocalProxy(proxyScript, cert, key, logFile) {
-  const logFd = openSync(logFile, 'w', 0o600);
-  const child = spawn(process.execPath, [proxyScript, '--port', String(proxyPort), '--upstream', `http://127.0.0.1:${apiPort}`, '--cert', cert, '--key', key], {
-    cwd: root,
-    stdio: ['ignore', logFd, logFd],
-  });
-  closeSync(logFd);
-  return child;
-}
-
 async function waitForProxyReady() {
   const deadline = Date.now() + 15000;
   let last = 'no-response';
@@ -474,23 +467,29 @@ async function main() {
   if (!Number.isInteger(apiPort) || apiPort < 1 || apiPort > 65535) throw new Error('Invalid PROD16_API_PORT');
   if (!Number.isInteger(proxyPort) || proxyPort < 1 || proxyPort > 65535) throw new Error('Invalid PROD16_PROXY_PORT');
   await checkPortFree(apiPort, 'API');
-  if (!externalProxyUrl) await checkPortFree(proxyPort, 'proxy');
+  await checkPortFree(proxyPort, 'proxy');
+  const ingressModules = {
+    config: path.join(root, 'scripts/ingress/config.mjs'),
+    proxy: path.join(root, 'scripts/ingress/proxy.mjs'),
+    serve: path.join(root, 'scripts/ingress/serve.mjs'),
+    pki: path.join(root, 'scripts/ingress/stand-pki.mjs'),
+  };
+  const missingModule = Object.values(ingressModules).find((file) => !existsSync(file));
+  if (missingModule) {
+    throw new Error(`PROD-05 ingress module is missing (${path.relative(root, missingModule)}). Merge PROD-05 or run in an overlay verification copy; no duplicate local proxy is bundled.`);
+  }
+  if (!existsSync(path.join(serverDir, 'dist/main.js'))) {
+    throw new Error('server/dist/main.js is missing; run npm ci --prefix server && npm run build --prefix server');
+  }
   sandbox = mkdtempSync(path.join(os.tmpdir(), 'gurach-prod16-'));
   chmodSync(sandbox, 0o700);
   const staticDir = path.join(sandbox, 'static');
   const stagingDir = path.join(sandbox, 'media-staging');
   const dataDir = path.join(sandbox, 'data');
-  const certDir = path.join(sandbox, 'certs');
-  for (const dir of [staticDir, stagingDir, dataDir, certDir]) mkdirSync(dir, { mode: 0o700 });
+  for (const dir of [staticDir, stagingDir, dataDir]) mkdirSync(dir, { mode: 0o700 });
   mkdirSync(path.join(staticDir, 'audio'), { mode: 0o700 });
   mkdirSync(path.join(staticDir, 'picture'), { mode: 0o700 });
   mkdirSync(path.join(stagingDir, 'originals'), { mode: 0o700 });
-
-  const cert = path.join(certDir, 'cert.pem');
-  const key = path.join(certDir, 'key.pem');
-  runChecked('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', cert, '-days', '1', '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1']);
-  chmodSync(key, 0o600);
-  chmodSync(cert, 0o600);
 
   const keyringFile = path.join(sandbox, 'field-keyring.json');
   const keyring = { active: 'prod16-k1', keys: { 'prod16-k1': randomBytes(32).toString('hex') } };
@@ -533,43 +532,70 @@ async function main() {
     }
   });
 
-  let proxyChild = null;
-  let proxyCommandChild = null;
-  if (!externalProxyUrl) {
-    const proxyLog = path.join(sandbox, 'proxy.log');
-    proxyChild = startLocalProxy(path.join(root, 'scripts/local-https-proxy.mjs'), cert, key, proxyLog);
-    cleanup.push(async () => {
+  // Start the actual PROD-05 ingress module from the repository with a
+  // generated local-stand config and synthetic PKI. No duplicate proxy exists.
+  const { generateStandPki } = await import(pathToFileURL(ingressModules.pki).href);
+  const { validateIngressConfig } = await import(pathToFileURL(ingressModules.config).href);
+  const pki = generateStandPki(path.join(sandbox, 'ingress-pki'), { publicHost: proxyHost });
+  const edgeSecretFile = path.join(sandbox, 'ingress-edge.secret');
+  writeFilePrivate(edgeSecretFile, `${randomBytes(36).toString('base64url')}\n`);
+  const ingressConfig = {
+    version: 1,
+    environment: 'local-stand',
+    listeners: { https: { host: '127.0.0.1', port: proxyPort } },
+    tls: {
+      minVersion: 'TLSv1.3',
+      maxVersion: 'TLSv1.3',
+      certificates: [{ host: proxyHost, certFile: pki.app.certFile, keyFile: pki.app.keyFile, renewBeforeDays: 14 }],
+      hsts: { enabled: true, maxAgeSeconds: 300, includeSubDomains: false, preload: false },
+      renewalCheckIntervalMs: 0,
+    },
+    edgeSecretFile,
+    upstreams: {
+      nest: { protocol: 'http', host: '127.0.0.1', port: apiPort },
+      next: { protocol: 'http', host: '127.0.0.1', port: apiPort },
+    },
+    internalPolicy: { allowInsecureLoopback: true },
+    routes: [
+      { id: 'media-audio', action: 'proxy', pathPrefix: '/static/audio/', methods: ['GET', 'HEAD'], upstream: 'nest', streaming: true, maxRequestBodyBytes: 0 },
+      { id: 'media-picture', action: 'proxy', pathPrefix: '/static/picture/', methods: ['GET', 'HEAD'], upstream: 'nest', streaming: true, maxRequestBodyBytes: 0 },
+      { id: 'deny-internal', action: 'reject', pathPrefix: '/api/internal', status: 404 },
+      { id: 'deny-health', action: 'reject', pathPrefix: '/health', status: 404 },
+      { id: 'deny-metrics', action: 'reject', pathPrefix: '/metrics', status: 404 },
+      { id: 'deny-other-static', action: 'reject', pathPrefix: '/static/', status: 404 },
+      { id: 'bff-upload', action: 'proxy', pathPrefix: '/api/tracks', methods: ['POST'], upstream: 'next', streaming: true, maxRequestBodyBytes: 68157440 },
+      { id: 'bff', action: 'proxy', pathPrefix: '/api/', methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'], upstream: 'next', streaming: true, maxRequestBodyBytes: 1048576 },
+      { id: 'web', action: 'proxy', pathPrefix: '/', methods: ['GET', 'HEAD'], upstream: 'next', streaming: true, maxRequestBodyBytes: 0 },
+    ],
+    limits: { maxConnections: 64, maxConcurrentRequests: 32, maxHeaderBytes: 16384, upstreamTimeoutMs: 30000, requestTimeoutMs: 30000, shutdownTimeoutMs: 5000 },
+  };
+  validateIngressConfig(ingressConfig);
+  const ingressConfigFile = path.join(sandbox, 'ingress.config.json');
+  writeFileSync(ingressConfigFile, `${JSON.stringify(ingressConfig, null, 2)}\n`, { mode: 0o600 });
+  chmodSync(ingressConfigFile, 0o600);
+  proxyCaBuffer = readFileSync(pki.publicCa.certFile);
+  ingressHashes = {
+    'scripts/ingress/proxy.mjs': sha256File(ingressModules.proxy),
+    'scripts/ingress/config.mjs': sha256File(ingressModules.config),
+    'scripts/ingress/serve.mjs': sha256File(ingressModules.serve),
+  };
+  const proxyLog = path.join(sandbox, 'ingress-proxy.log');
+  const proxyLogFd = openSync(proxyLog, 'w', 0o600);
+  const proxyChild = spawn(process.execPath, [ingressModules.serve, '--config', ingressConfigFile], {
+    cwd: root,
+    detached: true,
+    stdio: ['ignore', proxyLogFd, proxyLogFd],
+  });
+  closeSync(proxyLogFd);
+  cleanup.push(async () => {
+    if (proxyChild.exitCode === null) {
+      try { process.kill(-proxyChild.pid, 'SIGTERM'); } catch { proxyChild.kill('SIGTERM'); }
+      await Promise.race([new Promise((resolve) => proxyChild.once('exit', resolve)), sleep(3000)]);
       if (proxyChild.exitCode === null) {
-        proxyChild.kill('SIGTERM');
-        await Promise.race([new Promise((resolve) => proxyChild.once('exit', resolve)), sleep(2000)]);
+        try { process.kill(-proxyChild.pid, 'SIGKILL'); } catch { proxyChild.kill('SIGKILL'); }
       }
-    });
-  } else if (proxyCommand) {
-    const proxyLog = path.join(sandbox, 'external-proxy.log');
-    const logFd = openSync(proxyLog, 'w', 0o600);
-    proxyCommandChild = spawn(proxyCommand, {
-      cwd: root,
-      shell: true,
-      detached: true,
-      env: {
-        ...process.env,
-        GURACH_API_UPSTREAM: `http://127.0.0.1:${apiPort}`,
-        GURACH_PROXY_PORT: new URL(proxyUrl).port || String(proxyPort),
-        GURACH_PUBLIC_URL: publicOrigin,
-      },
-      stdio: ['ignore', logFd, logFd],
-    });
-    closeSync(logFd);
-    cleanup.push(async () => {
-      if (proxyCommandChild.exitCode === null) {
-        try { process.kill(-proxyCommandChild.pid, 'SIGTERM'); } catch { proxyCommandChild.kill('SIGTERM'); }
-        await Promise.race([new Promise((resolve) => proxyCommandChild.once('exit', resolve)), sleep(3000)]);
-        if (proxyCommandChild.exitCode === null) {
-          try { process.kill(-proxyCommandChild.pid, 'SIGKILL'); } catch { proxyCommandChild.kill('SIGKILL'); }
-        }
-      }
-    });
-  }
+    }
+  });
 
   await waitForNest(apiPort, nest, nestLog);
   await waitForProxyReady();
@@ -630,7 +656,7 @@ async function main() {
     const direct = await requestLoopback({ port: apiPort, path: '/health/ready' });
     assert.equal(direct.status, 200);
     assert.equal(JSON.parse(direct.text).status, 'ok');
-    return `ready 200, proxy=${externalProxyUrl ? 'external' : 'local-https'} tlsVerify=${Boolean(proxyCa)}`;
+    return `ready 200, proxy=repo-prod05-ingress tlsVerify=${Boolean(proxyCaBuffer)}`;
   });
 
   await step('legacy-wav-delivery-mime-head-get-range-416-cors', async () => {
@@ -707,7 +733,7 @@ async function main() {
       method: 'GET',
       path: pathAudio,
       headers: { range: `bytes=0-${rangeEnd}`, ...(proxyHostHeader ? { host: proxyHostHeader } : {}) },
-      ...(proxyTlsHost ? { servername: proxyTlsHost } : {}),
+      servername: proxyHost,
       rejectUnauthorized: Boolean(proxyCaCa()),
       ...(proxyCaCa() ? { ca: proxyCaCa() } : {}),
       timeout: 15000,
@@ -942,11 +968,9 @@ async function main() {
         proxyUrl,
         proxyCa: proxyCaCa(),
         proxyConnectHost,
-        proxyHost: proxyTlsHost,
+        proxyHost,
         workerScriptPath: path.join(root, 'client/public/audio-cache-worker.js'),
         harnessPort,
-        cert,
-        key,
         mediaPath: uploaded.audioPath,
         expectedBytes: readFileSync(uploaded.publicAudio),
         triggerDeletion: async () => {
@@ -1020,7 +1044,15 @@ const results = {
   realNestProcess: true,
   realMongoContainer: mongoContainer,
   databaseName,
-  proxy: externalProxyUrl ? { mode: 'external', url: proxyUrl, tlsVerified: Boolean(proxyCa), connectHost: proxyConnectHost, tlsHost: proxyTlsHost } : { mode: 'local-https-proxy', url: proxyUrl, tlsVerified: false },
+  proxy: {
+    mode: 'repo-prod05-ingress',
+    url: proxyUrl,
+    tlsVerified: true,
+    connectHost: proxyConnectHost,
+    tlsHost: proxyHost,
+    moduleSha256: ingressHashes,
+  },
+  serviceWorkerSha256: sha256File(path.join(root, 'client/public/audio-cache-worker.js')),
   apiPort,
   checks,
   ...(keep && sandbox ? { sandbox } : {}),

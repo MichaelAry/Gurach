@@ -25,7 +25,17 @@ function startHarness({ port, proxyUrl, proxyCa, proxyConnectHost, proxyHost, wo
       outgoing.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
       outgoing.end(`<!doctype html><meta charset="utf-8"><title>PROD-16 local browser harness</title>
 <script>
-navigator.serviceWorker.register('/audio-cache-worker.js', { scope: '/' }).catch((error) => { document.title = 'SW-ERROR:' + error.message; });
+(async () => {
+  try {
+    for (const name of ['gurach-audio-v0', 'gurach-audio-v1']) {
+      const old = await caches.open(name);
+      await old.put('/__prod16_old_cache__', new Response('synthetic-old-cache'));
+    }
+    await navigator.serviceWorker.register('/audio-cache-worker.js', { scope: '/' });
+  } catch (error) {
+    document.title = 'SW-ERROR:' + error.message;
+  }
+})();
 </script>
 <p>Synthetic offline cache harness</p>`);
       return;
@@ -85,7 +95,7 @@ function loadPlaywright() {
 }
 
 export async function runBrowserOfflineCheck({
-  proxyUrl, proxyCa, proxyConnectHost, proxyHost, workerScriptPath, harnessPort, cert, key, mediaPath, expectedBytes, triggerDeletion,
+  proxyUrl, proxyCa, proxyConnectHost, proxyHost, workerScriptPath, harnessPort, mediaPath, expectedBytes, triggerDeletion,
 }) {
   const playwright = loadPlaywright();
   const chromium = playwright.chromium ?? playwright;
@@ -129,6 +139,11 @@ export async function runBrowserOfflineCheck({
     }
     const title = await page.title();
     if (title.startsWith('SW-ERROR:')) throw new Error(title);
+    const oldCaches = await page.evaluate(async () => {
+      const keys = await caches.keys();
+      return keys.filter((name) => name.startsWith('gurach-audio-') && name !== 'gurach-audio-v2');
+    });
+    if (oldCaches.length !== 0) throw new Error(`PROD-17 service worker did not remove old cache versions: ${oldCaches.join(',')}`);
     const absoluteMediaUrl = `${harness.url}${mediaPath}`;
     await page.evaluate((url) => {
       navigator.serviceWorker.controller.postMessage({
@@ -149,20 +164,32 @@ export async function runBrowserOfflineCheck({
     const onlineWarm = await page.evaluate(async (url) => {
       const response = await fetch(url, { headers: { Range: 'bytes=0-99' } });
       const bytes = new Uint8Array(await response.arrayBuffer());
-      return { status: response.status, range: response.headers.get('Content-Range'), length: bytes.length, first: Array.from(bytes.slice(0, 8)) };
+      return { status: response.status, range: response.headers.get('Content-Range'), cacheControl: response.headers.get('Cache-Control'), length: bytes.length, first: Array.from(bytes.slice(0, 8)) };
     }, absoluteMediaUrl);
-    if (onlineWarm.status !== 206 || onlineWarm.length !== 100 || !String(onlineWarm.range).startsWith('bytes 0-99/')) {
+    if (onlineWarm.status !== 206 || onlineWarm.length !== 100 || !String(onlineWarm.range).startsWith('bytes 0-99/') || onlineWarm.cacheControl !== 'no-store') {
       throw new Error(`online warmed range failed: ${JSON.stringify(onlineWarm)}`);
     }
+    // PROD-17 worker must ignore non-audio private paths in postMessage.
+    await page.evaluate(({ base, url }) => {
+      navigator.serviceWorker.controller.postMessage({ type: 'audio-lookahead', url: `${base}/api/private`, position: 0, duration: 20 });
+      navigator.serviceWorker.controller.postMessage({ type: 'audio-lookahead', url: `${base}/static/picture/private.png`, position: 0, duration: 20 });
+      void url;
+    }, { base: harness.url, url: absoluteMediaUrl });
+    await sleep(150);
+    const privateCached = await page.evaluate(async () => {
+      const cache = await caches.open('gurach-audio-v2');
+      return (await cache.keys()).map((entry) => new URL(entry.url).searchParams.get('url') ?? '').filter((url) => url.includes('/api/private') || url.includes('/static/picture/private.png'));
+    });
+    if (privateCached.length !== 0) throw new Error(`private paths entered Cache Storage: ${privateCached.join(',')}`);
 
     await context.setOffline(true);
     const offline1 = await page.evaluate(async (url) => {
       const response = await fetch(url, { headers: { Range: 'bytes=0-99' } });
       const bytes = new Uint8Array(await response.arrayBuffer());
-      return { status: response.status, range: response.headers.get('Content-Range'), length: bytes.length, bytes: Array.from(bytes) };
+      return { status: response.status, range: response.headers.get('Content-Range'), cacheControl: response.headers.get('Cache-Control'), length: bytes.length, bytes: Array.from(bytes) };
     }, absoluteMediaUrl);
-    if (offline1.status !== 206 || offline1.length !== 100 || offline1.range !== onlineWarm.range) {
-      throw new Error(`offline cached range failed: status=${offline1.status} range=${offline1.range} len=${offline1.length}`);
+    if (offline1.status !== 206 || offline1.length !== 100 || offline1.range !== onlineWarm.range || offline1.cacheControl !== 'no-store') {
+      throw new Error(`offline cached range failed: status=${offline1.status} range=${offline1.range} len=${offline1.length} cc=${offline1.cacheControl}`);
     }
     if (expectedBytes && !Buffer.from(offline1.bytes).equals(expectedBytes.subarray(0, 100))) {
       throw new Error('offline cached bytes differ from real Nest media');
@@ -202,7 +229,7 @@ export async function runBrowserOfflineCheck({
       throw new Error(`unexpected status after cache invalidation: ${offlineAfterCleanup}`);
     }
     return {
-      detail: `cached ${cachedBlocks} service-worker block(s); offline served saved bytes even after deletion; first online request invalidated cache with 404; subsequent offline=${offlineAfterCleanup}`,
+      detail: `SW17-compatible worker removed old caches, ignored private paths, cached ${cachedBlocks} block(s) with no-store; offline served saved bytes even after deletion; first online request invalidated cache with 404; subsequent offline=${offlineAfterCleanup}`,
     };
   } finally {
     if (browser) await browser.close().catch(() => undefined);
