@@ -19,6 +19,7 @@ import { socialRelationsMigration } from '../src/scripts/migrations/007-social-r
 import { normalizeTrackIdentity } from '../src/track/track-identity.js';
 import { env } from '../src/common/env.js';
 import sharp from 'sharp';
+import { issueAdminConfirmation } from './auth-fixture.js';
 
 assertIsolatedTestDatabase(new URL(process.env.MONGODB_URI!).pathname.slice(1));
 
@@ -89,7 +90,8 @@ beforeAll(async () => {
 
   for (const actor of Object.values(actors)) {
     await db.collection('users').insertOne({
-      _id: actor.id, username: actor.username, displayName: actor.displayName, role: actor.role, disabled: false,
+      _id: actor.id, username: actor.username, displayName: actor.displayName, role: actor.role,
+      mfaEnabled: actor.role === 'admin', disabled: false,
     });
     await db.collection('sessions').insertOne({
       userId: actor.id,
@@ -210,7 +212,8 @@ describe('PROD-09 access matrix on isolated fixtures', () => {
     expect((await db.collection('tracks').findOne({ _id: ownerDelete }))?.lifecycle).toBe('deleting');
 
     const adminDelete = await insertTrack(actors.owner.id, 'Admin deletes');
-    await call('delete', `/tracks/${adminDelete.toHexString()}`, 'admin').expect(202);
+    await call('delete', `/tracks/${adminDelete.toHexString()}`, 'admin')
+      .set(await issueAdminConfirmation(app, String(actors.admin.id), actors.admin.token)).expect(202);
     expect((await db.collection('tracks').findOne({ _id: adminDelete }))?.lifecycle).toBe('deleting');
 
     const reportTrack = await insertTrack(actors.owner.id, 'Moderation target');
@@ -220,7 +223,9 @@ describe('PROD-09 access matrix on isolated fixtures', () => {
     await call('post', `/tracks/${reportTrack.toHexString()}/unpublish`, 'owner').send({ reason: 'not allowed' }).expect(403);
     await call('post', `/tracks/${reportTrack.toHexString()}/unpublish`, 'guest').send({ reason: 'not allowed' }).expect(401);
     await call('post', `/tracks/${reportTrack.toHexString()}/unpublish`, 'revoked').send({ reason: 'denied' }).expect(401);
-    await call('post', `/tracks/${reportTrack.toHexString()}/unpublish`, 'admin').send({ reason: ' moderator decision ' }).expect(202);
+    await call('post', `/tracks/${reportTrack.toHexString()}/unpublish`, 'admin')
+      .set(await issueAdminConfirmation(app, String(actors.admin.id), actors.admin.token))
+      .send({ reason: ' moderator decision ' }).expect(202);
     expect(await db.collection('tracks').findOne({ _id: reportTrack })).toMatchObject({ moderationReason: 'moderator decision', lifecycle: 'deleting' });
   });
 
@@ -238,7 +243,8 @@ describe('PROD-09 access matrix on isolated fixtures', () => {
       expect(response.status, `delete comment ${who}`).toBe(who === 'guest' ? 401 : 403);
     }
     await call('delete', `/comments/${commentId}`, 'revoked').expect(401);
-    await call('delete', `/comments/${commentId}`, 'admin').expect(200);
+    await call('delete', `/comments/${commentId}`, 'admin')
+      .set(await issueAdminConfirmation(app, String(actors.admin.id), actors.admin.token)).expect(200);
 
     const second = await call('post', path, 'owner').send({ text: 'Owner comment' }).expect(201);
     await call('delete', `/comments/${second.body._id}`, 'other').expect(403);
