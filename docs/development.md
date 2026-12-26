@@ -457,7 +457,7 @@ env -u API_URL CI=1 npm run test:e2e:https --prefix client
 ограничивает сборку одним воркером и память процессов, а затем всё убирает,
 кроме исходников. Подробности и список 57 проверок —
 [согласование кешей](implementation/cache-consistency.md#воспроизводимая-проверка-реплик).
-`test:isolated` требует Docker, media-тесты — FFmpeg/ffprobe. Playwright smoke
+`test:isolated` требует Docker, media-тесты — FFmpeg/ffprobe. Для отдельной локальной проверки реального Nest/Mongo за HTTPS-прокси, Range/HEAD, модерации, удаления, приватных оригиналов и offline service worker используйте `node scripts/verify-media-delivery.mjs --require-browser` по [регламенту](execution/media-delivery-verification.md) (нужны Docker, FFmpeg и Playwright/Chromium; используются синтетические данные и отдельные loopback-порты). Playwright smoke
 сам запускает fixture API на `5300` и Next на `3200`; это не проверка живой Mongo
 или реального Nest. Не задавайте внешний `API_URL` при запуске этого smoke.
 GitHub Actions workflow `.github/workflows/ci.yml` выполняет install/static/build,
