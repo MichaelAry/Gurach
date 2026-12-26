@@ -24,14 +24,16 @@ interface BackendProxyInit extends BackendRequestInit {
   forwardClientIp?: boolean
 }
 
-async function requestIdFrom(headers: Headers): Promise<string> {
+async function requestIdFrom(headers: Headers, readRequestContext: boolean): Promise<string> {
   const supplied = headers.get(REQUEST_ID_HEADER)
   if (supplied && REQUEST_ID_PATTERN.test(supplied)) return supplied
-  try {
-    const current = await requestHeaders()
-    const fromContext = current.get(REQUEST_ID_HEADER)
-    if (fromContext && REQUEST_ID_PATTERN.test(fromContext)) return fromContext
-  } catch { /* Outside a request context, generate a fresh ID. */ }
+  if (readRequestContext) {
+    try {
+      const current = await requestHeaders()
+      const fromContext = current.get(REQUEST_ID_HEADER)
+      if (fromContext && REQUEST_ID_PATTERN.test(fromContext)) return fromContext
+    } catch { /* Outside a request context, generate a fresh ID. */ }
+  }
   return resolveRequestId(undefined)
 }
 
@@ -93,7 +95,9 @@ export async function backendHeaders(
   forwardClientIp = true,
 ): Promise<Headers> {
   const incomingHeaders = new Headers(init?.headers)
-  const requestId = await requestIdFrom(incomingHeaders)
+  // Shared cache fills (forwardClientIp: false) must not read request-scoped headers,
+  // otherwise Next treats the cached callback as dynamic and re-fetches it per request.
+  const requestId = await requestIdFrom(incomingHeaders, forwardClientIp)
   const headers = new Headers()
   for (const name of ['content-type', 'accept']) {
     const value = incomingHeaders.get(name)
