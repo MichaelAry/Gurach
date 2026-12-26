@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Test } from '@nestjs/testing';
 import { ValidationPipe, type INestApplication } from '@nestjs/common';
 import { getConnectionToken } from '@nestjs/mongoose';
@@ -329,6 +329,62 @@ describe('PROD-10 shared throttling', () => {
     } finally {
       throttle.limit = previousLimit;
       await clearLimitStorage();
+    }
+  });
+
+  it('keeps internal health endpoints free of shared Mongo throttling and auth', async () => {
+    await clearLimitStorage();
+    const incrementSpy = vi.spyOn(SharedThrottlerStorage.prototype, 'increment');
+    try {
+      incrementSpy.mockClear();
+      const liveStarted = performance.now();
+      await request(apps[0].getHttpServer())
+        .get('/health/live')
+        .set('Authorization', `Bearer ${'x'.repeat(43)}`)
+        .expect(200, { status: 'ok' });
+      expect(performance.now() - liveStarted).toBeLessThan(500);
+      await request(apps[0].getHttpServer()).get('/health/ready').expect(200, { status: 'ok' });
+      expect(incrementSpy).not.toHaveBeenCalled();
+
+      // Authentication still applies to normal routes; throttling still runs there.
+      await request(apps[0].getHttpServer()).get('/auth/me').expect(401);
+      incrementSpy.mockClear();
+      await request(apps[0].getHttpServer())
+        .post('/auth/recovery/request')
+        .set('x-gurach-boundary', signBoundary('203.0.113.150'))
+        .send({ username: 'unknown_throttle_user' })
+        .expect(200);
+      expect(incrementSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      incrementSpy.mockRestore();
+      await clearLimitStorage();
+    }
+  });
+
+  it('serves liveness immediately while Mongo is down and readiness fails closed without throttler', async () => {
+    const app = await createApp();
+    const incrementSpy = vi.spyOn(SharedThrottlerStorage.prototype, 'increment');
+    try {
+      const connection = app.get<Connection>(getConnectionToken());
+      await connection.close();
+      incrementSpy.mockClear();
+
+      const liveStarted = performance.now();
+      await request(app.getHttpServer())
+        .get('/health/live')
+        .set('Authorization', `Bearer ${'y'.repeat(43)}`)
+        .timeout(1_000)
+        .expect(200, { status: 'ok' });
+      expect(performance.now() - liveStarted).toBeLessThan(500);
+
+      const ready = await request(app.getHttpServer())
+        .get('/health/ready')
+        .timeout(15_000);
+      expect(ready.status).toBe(503);
+      expect(incrementSpy).not.toHaveBeenCalled();
+    } finally {
+      incrementSpy.mockRestore();
+      await app.close();
     }
   });
 

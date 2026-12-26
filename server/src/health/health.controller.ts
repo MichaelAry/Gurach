@@ -14,6 +14,7 @@ import { AccountListenSchema } from '../account/listen.schema.js';
 import { migrationDefinitions } from '../scripts/migrations/registry.js';
 import { Public } from '../auth/session.guard.js';
 import { Controller, Get, Header, ServiceUnavailableException } from '@nestjs/common';
+import { SkipThrottle } from '@nestjs/throttler';
 import { InjectConnection } from '@nestjs/mongoose';
 import { ApiOkResponse, ApiServiceUnavailableResponse, ApiTags } from '@nestjs/swagger';
 import { ApiErrorDto } from '../contracts/api-error.dto.js';
@@ -28,7 +29,11 @@ export class HealthController {
     private readonly shutdownState: ShutdownState,
   ) {}
 
+  // Internal liveness must stay independent of MongoDB-backed throttling and
+  // authentication: ingress hides /health, while local probes need a prompt
+  // process answer during a database outage.
   @Public()
+  @SkipThrottle()
   @Get('live')
   @Header('Cache-Control', 'no-store')
   @ApiOkResponse({ schema: { type: 'object', required: ['status'], properties: { status: { type: 'string', enum: ['ok'] } } } })
@@ -37,6 +42,7 @@ export class HealthController {
   }
 
   @Public()
+  @SkipThrottle()
   @Get('ready')
   @Header('Cache-Control', 'no-store')
   @ApiOkResponse({ schema: { type: 'object', required: ['status'], properties: { status: { type: 'string', enum: ['ok'] } } } })

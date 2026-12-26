@@ -648,6 +648,7 @@ await test('http-redirect-and-route-policy', async () => {
     ['POST', '/api/internal/cache-events', 404],
     ['GET', '/api/internal', 404],
     ['GET', '/health', 404],
+    ['GET', '/health/live', 404],
     ['GET', '/health/ready', 404],
     ['GET', '/metrics', 404],
     ['GET', '/static/not-allowed.txt', 404],

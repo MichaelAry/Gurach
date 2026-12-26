@@ -41,6 +41,8 @@ if (!/^[a-z0-9](?:[a-z0-9-]{1,22})[a-z0-9]$/.test(standName) || !standName.start
 }
 parseArgs();
 
+const OUTAGE_LIVENESS_TIMEOUT_MS = 750;
+const OUTAGE_READINESS_TIMEOUT_MS = 15_000;
 const startedAt = new Date().toISOString();
 const phases = [];
 const scenarios = [];
@@ -872,25 +874,30 @@ async function scenarioMongoStop(seed, contract) {
   const web = await webBase();
   const failure = await waitUntil(async () => {
     const [apiLive, apiReady, webReady] = await Promise.all([
-      // The global throttler falls back to process-local storage after the
-      // bounded Mongo selection timeout (~10s), so liveness can still be 200
-      // during a Mongo outage but may take longer than a healthy round-trip.
-      httpRequest(`${api}/health/live`, { timeoutMs: 15_000 }),
-      httpRequest(`${api}/health/ready`, { timeoutMs: 3500 }),
+      // Internal liveness must not go through Mongo-backed throttling/auth;
+      // keep the outage timeout strict so a dependency leak is not masked.
+      httpRequest(`${api}/health/live`, { timeoutMs: OUTAGE_LIVENESS_TIMEOUT_MS }),
+      httpRequest(`${api}/health/ready`, { timeoutMs: 2500 }),
       httpRequest(`${web}/health/ready`, { timeoutMs: 3500 }),
     ]);
     return {
       ok: healthOk(apiLive) && !healthOk(apiReady) && !healthOk(webReady),
-      detail: { apiLive: statusSummary(apiLive), apiReady: statusSummary(apiReady), webReady: statusSummary(webReady) },
+      detail: {
+        apiLive: { ...statusSummary(apiLive), durationMs: apiLive.durationMs },
+        apiReady: { ...statusSummary(apiReady), durationMs: apiReady.durationMs },
+        webReady: { ...statusSummary(webReady), durationMs: webReady.durationMs },
+      },
     };
-  }, { timeoutMs: 45_000, intervalMs: 200, label: 'Mongo outage observation' });
+  }, { timeoutMs: 20_000, intervalMs: 200, label: 'Mongo outage observation' });
   if (!failure.ok) throw new Error(`${failure.error}; last=${JSON.stringify(failure.detail)}; api=${JSON.stringify(containerStatus('api'))}; mongo=${JSON.stringify(containerStatus('mongodb'))}`);
   const failureObservedAt = new Date().toISOString();
   const failureObservedMs = round(performance.now() - t0);
+  const liveProbe = await httpRequest(`${api}/health/live`, { timeoutMs: OUTAGE_LIVENESS_TIMEOUT_MS });
+  const readyProbe = await httpRequest(`${api}/health/ready`, { timeoutMs: OUTAGE_READINESS_TIMEOUT_MS });
   const duringFailure = {
     detail: failure.detail,
-    apiLive: statusSummary(await httpRequest(`${api}/health/live`, { timeoutMs: 15_000 })),
-    apiReady: statusSummary(await httpRequest(`${api}/health/ready`, { timeoutMs: 3000 })),
+    apiLive: { ...statusSummary(liveProbe), durationMs: liveProbe.durationMs },
+    apiReady: { ...statusSummary(readyProbe), durationMs: readyProbe.durationMs },
     webLive: statusSummary(await httpRequest(`${web}/health/live`, { timeoutMs: 2000 })),
     webReady: statusSummary(await httpRequest(`${web}/health/ready`, { timeoutMs: 3000 })),
     tracks: statusSummary(await httpRequest(`${api}/tracks/${seed.trackId}`, { timeoutMs: 3000 })),
@@ -898,7 +905,11 @@ async function scenarioMongoStop(seed, contract) {
   };
   assert.equal(duringFailure.mongoContainer.status, 'exited', 'MongoDB container was not stopped');
   assert.equal(duringFailure.apiLive.status, 200, 'API liveness should remain available while MongoDB is stopped');
-  assert.notEqual(duringFailure.apiReady.status, 200, 'API readiness should fail while MongoDB is stopped');
+  assert.ok(duringFailure.apiLive.durationMs < OUTAGE_LIVENESS_TIMEOUT_MS,
+    `API liveness should answer within ${OUTAGE_LIVENESS_TIMEOUT_MS} ms while MongoDB is stopped (got ${duringFailure.apiLive.durationMs} ms)`);
+  assert.equal(duringFailure.apiReady.status, 503, 'API readiness should return 503 while MongoDB is stopped');
+  assert.ok(duringFailure.apiReady.durationMs < OUTAGE_READINESS_TIMEOUT_MS,
+    `API readiness should return 503 within ${OUTAGE_READINESS_TIMEOUT_MS} ms (got ${duringFailure.apiReady.durationMs} ms)`);
 
   const recoveryStart = performance.now();
   const startMongo = startOwn('mongodb');

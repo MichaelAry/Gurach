@@ -1191,8 +1191,10 @@ async function verifyStand(stand) {
     let tracksOk = false;
     try { tracksOk = httpsTracks.status === 200 && Boolean(JSON.parse(httpsTracks.text)); } catch { /* handled */ }
     add('TLS ingress public API tracks responds', tracksOk, `status=${httpsTracks.status}`);
-    const hiddenHealth = await httpsProbe(stand, '/health/ready');
-    add('TLS ingress hides internal health route', hiddenHealth.status === 404, `status=${hiddenHealth.status}`);
+    for (const healthPath of ['/health/live', '/health/ready']) {
+      const hiddenHealth = await httpsProbe(stand, healthPath);
+      add(`TLS ingress hides internal health route ${healthPath}`, hiddenHealth.status === 404, `status=${hiddenHealth.status}`);
+    }
     const hiddenInternal = await httpsProbe(stand, '/api/internal/cache-events');
     add('TLS ingress hides internal cache callback', hiddenInternal.status === 404, `status=${hiddenInternal.status}`);
   } else {
