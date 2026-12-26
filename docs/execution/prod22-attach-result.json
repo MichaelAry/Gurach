@@ -1,0 +1,323 @@
+{
+  "version": 1,
+  "task": "PROD-22",
+  "title": "End-to-end browser -> HTTPS -> Next production -> Nest -> authenticated MongoDB replica set -> media",
+  "status": "passed",
+  "startedAt": "2026-12-26T14:15:49.607Z",
+  "finishedAt": "2026-12-26T14:21:09.683Z",
+  "durationMs": 320076,
+  "sourceBase": "bee2d97e6528c7fd7d963df99f2108131d5c7c1f",
+  "mode": "external-stand:prod22-check-rerun",
+  "target": {
+    "mode": "external",
+    "webOrigin": "https://app.prod22-check-rerun.gurach.test:39259",
+    "standName": "prod22-check-rerun",
+    "project": "gurach-stand-prod22-check-rerun",
+    "prepared": true,
+    "tlsVerification": "local-ca+spki",
+    "prepareGuard": {
+      "containers": 6,
+      "volumes": 2,
+      "mediaEmpty": true,
+      "databaseEmpty": true
+    }
+  },
+  "syntheticDataOnly": true,
+  "externalServices": {
+    "mail": "not used: accounts provisioned by operator CLI; recovery delivery disabled",
+    "catalogs": "synthetic catalogue seeded into the validated empty isolated stand; external catalogs not called",
+    "externalNetwork": "none required"
+  },
+  "environment": {
+    "node": "v24.21.0",
+    "platform": "linux",
+    "components": [
+      "Playwright Chromium",
+      "TLS ingress",
+      "Next production",
+      "Nest production",
+      "MongoDB authenticated replica set rs0",
+      "isolated static and staging media",
+      "FFmpeg/ffprobe/Chromaprint"
+    ]
+  },
+  "requirements": {
+    "PROD22-AUTH": {
+      "description": "login and revocation",
+      "tests": [
+        "[PROD22-AUTH] signs in through HTTPS with a host-only production cookie and revokes the session on logout"
+      ],
+      "status": "passed"
+    },
+    "PROD22-MEDIA": {
+      "description": "catalogue, playback, Range and media access",
+      "tests": [
+        "[PROD22-MEDIA] serves a >100-track catalogue, real playback, Range/download and protected media over HTTPS"
+      ],
+      "status": "passed"
+    },
+    "PROD22-UPLOAD": {
+      "description": "background upload resume, duplicate and retry",
+      "tests": [
+        "[PROD22-UPLOAD] resumes a background upload without resending after leaving, rejects a duplicate with cleanup and publishes a retry"
+      ],
+      "status": "passed"
+    },
+    "PROD22-COMMENTS": {
+      "description": "comments",
+      "tests": [
+        "[PROD22-COMMENTS][PROD22-NOTIFICATIONS] posts and removes a comment, creates a notification and marks it read"
+      ],
+      "status": "passed"
+    },
+    "PROD22-NOTIFICATIONS": {
+      "description": "notifications",
+      "tests": [
+        "[PROD22-COMMENTS][PROD22-NOTIFICATIONS] posts and removes a comment, creates a notification and marks it read"
+      ],
+      "status": "passed"
+    },
+    "PROD22-FAVORITES": {
+      "description": "favorites",
+      "tests": [
+        "[PROD22-FAVORITES][PROD22-CASE] persists private favorites, a personal case note and its receipt"
+      ],
+      "status": "passed"
+    },
+    "PROD22-CASE": {
+      "description": "personal music-finding case",
+      "tests": [
+        "[PROD22-FAVORITES][PROD22-CASE] persists private favorites, a personal case note and its receipt"
+      ],
+      "status": "passed"
+    },
+    "PROD22-QUEUE": {
+      "description": "duplicate queue entries and two tabs",
+      "tests": [
+        "[PROD22-QUEUE] keeps duplicate occurrences, rejects stale revisions and synchronizes two tabs"
+      ],
+      "status": "passed"
+    },
+    "PROD22-PLAYLIST": {
+      "description": "playlist link and revocation",
+      "tests": [
+        "[PROD22-PLAYLIST] shares a private playlist by random link, serves it read-only and revokes the old link"
+      ],
+      "status": "passed"
+    },
+    "PROD22-FRIENDS": {
+      "description": "friendship",
+      "tests": [
+        "[PROD22-FRIENDS][PROD22-BLOCK] sends and accepts a friend request, delivers notifications, blocks and unblocks"
+      ],
+      "status": "passed"
+    },
+    "PROD22-BLOCK": {
+      "description": "blocking and unblocking",
+      "tests": [
+        "[PROD22-FRIENDS][PROD22-BLOCK] sends and accepts a friend request, delivers notifications, blocks and unblocks"
+      ],
+      "status": "passed"
+    },
+    "PROD22-REPORT": {
+      "description": "report/moderation queue",
+      "tests": [
+        "[PROD22-REPORT][PROD22-UNPUBLISH] files a report, moderates the track and removes media, comments and quota"
+      ],
+      "status": "passed"
+    },
+    "PROD22-UNPUBLISH": {
+      "description": "unpublish cleanup",
+      "tests": [
+        "[PROD22-REPORT][PROD22-UNPUBLISH] files a report, moderates the track and removes media, comments and quota"
+      ],
+      "status": "passed"
+    },
+    "PROD22-ERRORS": {
+      "description": "4xx/5xx, cleanup and retry",
+      "tests": [
+        "[PROD22-ERRORS] covers 4xx/5xx boundaries, rejected CSRF, failed-job cleanup and a clean retry"
+      ],
+      "status": "passed"
+    }
+  },
+  "coverage": {
+    "PROD22-AUTH": {
+      "description": "login and revocation",
+      "tests": [
+        "[PROD22-AUTH] signs in through HTTPS with a host-only production cookie and revokes the session on logout"
+      ],
+      "status": "passed"
+    },
+    "PROD22-MEDIA": {
+      "description": "catalogue, playback, Range and media access",
+      "tests": [
+        "[PROD22-MEDIA] serves a >100-track catalogue, real playback, Range/download and protected media over HTTPS"
+      ],
+      "status": "passed"
+    },
+    "PROD22-UPLOAD": {
+      "description": "background upload resume, duplicate and retry",
+      "tests": [
+        "[PROD22-UPLOAD] resumes a background upload without resending after leaving, rejects a duplicate with cleanup and publishes a retry"
+      ],
+      "status": "passed"
+    },
+    "PROD22-COMMENTS": {
+      "description": "comments",
+      "tests": [
+        "[PROD22-COMMENTS][PROD22-NOTIFICATIONS] posts and removes a comment, creates a notification and marks it read"
+      ],
+      "status": "passed"
+    },
+    "PROD22-NOTIFICATIONS": {
+      "description": "notifications",
+      "tests": [
+        "[PROD22-COMMENTS][PROD22-NOTIFICATIONS] posts and removes a comment, creates a notification and marks it read"
+      ],
+      "status": "passed"
+    },
+    "PROD22-FAVORITES": {
+      "description": "favorites",
+      "tests": [
+        "[PROD22-FAVORITES][PROD22-CASE] persists private favorites, a personal case note and its receipt"
+      ],
+      "status": "passed"
+    },
+    "PROD22-CASE": {
+      "description": "personal music-finding case",
+      "tests": [
+        "[PROD22-FAVORITES][PROD22-CASE] persists private favorites, a personal case note and its receipt"
+      ],
+      "status": "passed"
+    },
+    "PROD22-QUEUE": {
+      "description": "duplicate queue entries and two tabs",
+      "tests": [
+        "[PROD22-QUEUE] keeps duplicate occurrences, rejects stale revisions and synchronizes two tabs"
+      ],
+      "status": "passed"
+    },
+    "PROD22-PLAYLIST": {
+      "description": "playlist link and revocation",
+      "tests": [
+        "[PROD22-PLAYLIST] shares a private playlist by random link, serves it read-only and revokes the old link"
+      ],
+      "status": "passed"
+    },
+    "PROD22-FRIENDS": {
+      "description": "friendship",
+      "tests": [
+        "[PROD22-FRIENDS][PROD22-BLOCK] sends and accepts a friend request, delivers notifications, blocks and unblocks"
+      ],
+      "status": "passed"
+    },
+    "PROD22-BLOCK": {
+      "description": "blocking and unblocking",
+      "tests": [
+        "[PROD22-FRIENDS][PROD22-BLOCK] sends and accepts a friend request, delivers notifications, blocks and unblocks"
+      ],
+      "status": "passed"
+    },
+    "PROD22-REPORT": {
+      "description": "report/moderation queue",
+      "tests": [
+        "[PROD22-REPORT][PROD22-UNPUBLISH] files a report, moderates the track and removes media, comments and quota"
+      ],
+      "status": "passed"
+    },
+    "PROD22-UNPUBLISH": {
+      "description": "unpublish cleanup",
+      "tests": [
+        "[PROD22-REPORT][PROD22-UNPUBLISH] files a report, moderates the track and removes media, comments and quota"
+      ],
+      "status": "passed"
+    },
+    "PROD22-ERRORS": {
+      "description": "4xx/5xx, cleanup and retry",
+      "tests": [
+        "[PROD22-ERRORS] covers 4xx/5xx boundaries, rejected CSRF, failed-job cleanup and a clean retry"
+      ],
+      "status": "passed"
+    }
+  },
+  "playwright": {
+    "total": 10,
+    "passed": 10,
+    "failed": 0,
+    "skipped": 0,
+    "durationMs": 290565.799,
+    "exitCode": 0,
+    "tests": [
+      {
+        "title": "[PROD22-AUTH] signs in through HTTPS with a host-only production cookie and revokes the session on logout",
+        "file": "prod22.spec.ts",
+        "status": "passed",
+        "durationMs": 2281
+      },
+      {
+        "title": "[PROD22-MEDIA] serves a >100-track catalogue, real playback, Range/download and protected media over HTTPS",
+        "file": "prod22.spec.ts",
+        "status": "passed",
+        "durationMs": 64056
+      },
+      {
+        "title": "[PROD22-UPLOAD] resumes a background upload without resending after leaving, rejects a duplicate with cleanup and publishes a retry",
+        "file": "prod22.spec.ts",
+        "status": "passed",
+        "durationMs": 24500
+      },
+      {
+        "title": "[PROD22-COMMENTS][PROD22-NOTIFICATIONS] posts and removes a comment, creates a notification and marks it read",
+        "file": "prod22.spec.ts",
+        "status": "passed",
+        "durationMs": 42623
+      },
+      {
+        "title": "[PROD22-FAVORITES][PROD22-CASE] persists private favorites, a personal case note and its receipt",
+        "file": "prod22.spec.ts",
+        "status": "passed",
+        "durationMs": 4524
+      },
+      {
+        "title": "[PROD22-QUEUE] keeps duplicate occurrences, rejects stale revisions and synchronizes two tabs",
+        "file": "prod22.spec.ts",
+        "status": "passed",
+        "durationMs": 3591
+      },
+      {
+        "title": "[PROD22-PLAYLIST] shares a private playlist by random link, serves it read-only and revokes the old link",
+        "file": "prod22.spec.ts",
+        "status": "passed",
+        "durationMs": 2395
+      },
+      {
+        "title": "[PROD22-FRIENDS][PROD22-BLOCK] sends and accepts a friend request, delivers notifications, blocks and unblocks",
+        "file": "prod22.spec.ts",
+        "status": "passed",
+        "durationMs": 6519
+      },
+      {
+        "title": "[PROD22-REPORT][PROD22-UNPUBLISH] files a report, moderates the track and removes media, comments and quota",
+        "file": "prod22.spec.ts",
+        "status": "passed",
+        "durationMs": 56510
+      },
+      {
+        "title": "[PROD22-ERRORS] covers 4xx/5xx boundaries, rejected CSRF, failed-job cleanup and a clean retry",
+        "file": "prod22.spec.ts",
+        "status": "passed",
+        "durationMs": 18183
+      }
+    ]
+  },
+  "infrastructureDrills": [],
+  "cleanup": {
+    "externalStand": "left intact; only synthetic PROD-22 records were created in the isolated target"
+  },
+  "notes": [
+    "Outage drills are intentionally skipped for external targets. Local mode proves dependency failures and retries.",
+    "Rate-limit handling honors actual Retry-After responses only for safe requests and proven pre-handler login rejections; production/test limits are not weakened."
+  ],
+  "secretPolicy": "No credentials, cookies, tokens, Mongo URIs, media bytes or real user data are stored in this report."
+}

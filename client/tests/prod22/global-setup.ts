@@ -1,6 +1,8 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { request, type FullConfig } from '@playwright/test'
+import { request, type APIRequestContext, type APIResponse, type FullConfig } from '@playwright/test'
+import { boundaryLoginDelayMs, guardApiRequest, rawApiFetch } from './request-guard'
+import { sleep } from './rate-limit-core'
 import { totpCode } from './mfa'
 
 interface AccountSeed {
@@ -13,14 +15,45 @@ const roles = [
   ['user1', 'USER1'],
   ['user2', 'USER2'],
   ['admin', 'ADMIN'],
+  ['worker1', 'WORKER1'],
+  ['worker2', 'WORKER2'],
+  ['worker3', 'WORKER3'],
+  ['auth', 'AUTH'],
 ] as const
+
+async function loginWithBoundaryRetry(
+  context: APIRequestContext,
+  origin: string,
+  username: string,
+  password: string,
+): Promise<APIResponse> {
+  for (let attempt = 0; ; attempt += 1) {
+    const response = await rawApiFetch(context, '/api/auth/login', {
+      method: 'POST',
+      headers: { origin, 'x-gurach-request': '1' },
+      data: { username, password },
+    })
+    if (response.status() !== 429) return response
+    const payload = await response.json().catch(() => null) as { error?: { code?: unknown } } | null
+    const setCookie = response.headersArray()
+      .filter((header) => header.name.toLowerCase() === 'set-cookie')
+      .map((header) => header.value)
+      .join('\n')
+    const delay = boundaryLoginDelayMs({
+      retryAfter: response.headers()['retry-after'],
+      errorCode: payload?.error?.code,
+      sessionCookiePresent: /(?:^|\n)__Host-gurach_session=/.test(setCookie),
+      attempt,
+    })
+    await sleep(delay)
+  }
+}
 
 export default async function globalSetup(config: FullConfig) {
   const baseURL = process.env.PROD22_BASE_URL ?? config.projects[0]?.use?.baseURL
   if (!baseURL) throw new Error('PROD22_BASE_URL is required')
   const stateDir = process.env.PROD22_STATE_DIR
   if (!stateDir) throw new Error('PROD22_STATE_DIR is required')
-  const ignoreHTTPSErrors = process.env.PROD22_IGNORE_HTTPS_ERRORS === '1'
   const origin = new URL(baseURL).origin
   await mkdir(stateDir, { recursive: true, mode: 0o700 })
   const accounts: Record<string, { id: string; username: string; displayName: string; role: string; mfaEnabled: boolean }> = {}
@@ -32,12 +65,10 @@ export default async function globalSetup(config: FullConfig) {
       mfaSecret: process.env[`PROD22_${envPrefix}_MFA_SECRET`] || undefined,
     }
     if (!account.username || !account.password) throw new Error(`Missing synthetic ${role} credentials`)
-    const context = await request.newContext({ baseURL, ignoreHTTPSErrors })
+    const context = await request.newContext({ baseURL })
+    guardApiRequest(context)
     try {
-      const login = await context.post('/api/auth/login', {
-        headers: { origin, 'x-gurach-request': '1' },
-        data: { username: account.username, password: account.password },
-      })
+      const login = await loginWithBoundaryRetry(context, origin, account.username, account.password)
       if (login.status() !== 200) throw new Error(`Synthetic ${role} login failed with status ${login.status()}`)
       let loginBody: Record<string, unknown> = await login.json().catch(() => ({}))
       if (loginBody.mfaRequired === true) {
@@ -88,12 +119,10 @@ export default async function globalSetup(config: FullConfig) {
             }
             // Exercise the real second-factor login challenge with the fresh
             // recovery code and persist the resulting session for UI moderation.
-            const challengeContext = await request.newContext({ baseURL, ignoreHTTPSErrors })
+            const challengeContext = await request.newContext({ baseURL })
+            guardApiRequest(challengeContext)
             try {
-              const challengeLogin = await challengeContext.post('/api/auth/login', {
-                headers: { origin, 'x-gurach-request': '1' },
-                data: { username: account.username, password: account.password },
-              })
+              const challengeLogin = await loginWithBoundaryRetry(challengeContext, origin, account.username, account.password)
               if (challengeLogin.status() !== 200) throw new Error(`Synthetic admin MFA login failed with status ${challengeLogin.status()}`)
               const challengeBody = await challengeLogin.json() as { mfaRequired?: boolean; challengeToken?: string }
               if (challengeBody.mfaRequired !== true || typeof challengeBody.challengeToken !== 'string') {

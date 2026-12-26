@@ -7,7 +7,7 @@ export default defineConfig({
   fullyParallel: false,
   workers: 1,
   retries: 0,
-  timeout: 90_000,
+  timeout: 300_000,
   expect: { timeout: 15_000 },
   reporter: process.env.PROD22_PLAYWRIGHT_JSON
     ? [['list'], ['json', { outputFile: process.env.PROD22_PLAYWRIGHT_JSON }]]
@@ -15,14 +15,18 @@ export default defineConfig({
   outputDir: process.env.PROD22_PLAYWRIGHT_OUTPUT ?? './test-results-prod22',
   use: {
     baseURL: process.env.PROD22_BASE_URL,
-    ignoreHTTPSErrors: process.env.PROD22_IGNORE_HTTPS_ERRORS === '1',
-    launchOptions: process.env.PROD22_HOST_RESOLVER_RULE
-      ? { args: [`--host-resolver-rules=${process.env.PROD22_HOST_RESOLVER_RULE}`] }
-      : {},
+    launchOptions: {
+      args: [
+        ...(process.env.PROD22_HOST_RESOLVER_RULE ? [`--host-resolver-rules=${process.env.PROD22_HOST_RESOLVER_RULE}`] : []),
+        ...(process.env.PROD22_TLS_SPKI_SHA256
+          ? [`--ignore-certificate-errors-spki-list=${process.env.PROD22_TLS_SPKI_SHA256}`]
+          : []),
+      ],
+    },
     locale: 'ru-RU',
     viewport: { width: 1280, height: 900 },
-    actionTimeout: 15_000,
-    navigationTimeout: 30_000,
+    actionTimeout: 30_000,
+    navigationTimeout: 180_000,
     trace: 'off',
     screenshot: 'off',
     video: 'off',

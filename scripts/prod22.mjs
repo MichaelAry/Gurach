@@ -12,16 +12,19 @@
 // and its envFile) and does not duplicate the stand implementation. It never
 // runs destructive outage drills or changes stand keys.
 import { spawn, spawnSync } from 'node:child_process';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { X509Certificate, createHash, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import {
-  chmod, copyFile, link, mkdir, mkdtemp, readFile, rm, stat, writeFile,
+  chmod, copyFile, link, lstat, mkdir, mkdtemp, readFile, rm, stat, writeFile,
 } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+  PREPARE_EMPTY_COLLECTIONS, validateLocalAttachOrigin, validatePrepareSnapshot, validateStandTarget,
+} from './lib/prod22-guard.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SERVER_DIR = path.join(ROOT, 'server');
@@ -29,8 +32,8 @@ const CLIENT_DIR = path.join(ROOT, 'client');
 const PROD22_DB = path.join(ROOT, 'scripts', 'lib', 'prod22-db.mjs');
 const MONGO_IMAGE = 'mongo@sha256:0f64db83d5926400d1cbcbaf35fbf2b0dfa6a4eaa71e04a26481a38cd803b27b';
 const NEXT_DIST = '.next';
-const TMP_PARENT = '/tmp/opencode';
 const activeSecrets = new Set();
+let activeTlsCa = null;
 
 function parseArgs(argv) {
   const options = {
@@ -70,7 +73,8 @@ function redact(value) {
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}\b/gi, '$1 [REDACTED]')
     .replace(/\b(authorization|cookie|set-cookie|x-gurach-cache-secret|x-gurach-edge-secret|x-gurach-boundary|x-gurach-proxy-secret)\b(["']?\s*[:=]\s*["']?)([^\r\n"',;}]+)/gi, '$1$2[REDACTED]')
     .replace(/\b(password|passwd|secret|token|api_key|apikey|email)\b(["']?\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s&,;}\]\r\n]+)/gi, '$1$2[REDACTED]')
-    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[REDACTED_EMAIL]');
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[REDACTED_EMAIL]')
+    .replace(/(?:\/(?:tmp|home|Users|workspace|var\/folders)\/[^\s"'`),;\\]+)/g, '[LOCAL_PATH]');
   for (const secret of activeSecrets) {
     if (typeof secret === 'string' && secret.length >= 8) text = text.split(secret).join('[REDACTED]');
   }
@@ -185,6 +189,10 @@ function formatEnv(values) {
 function httpRequest(url, { method = 'GET', headers = {}, body, timeoutMs = 10_000 } = {}) {
   return new Promise((resolve, reject) => {
     const target = new URL(url);
+    if (target.protocol === 'https:' && !activeTlsCa) {
+      reject(new Error('TLS CA certificate is not loaded for HTTPS verification'));
+      return;
+    }
     const lib = target.protocol === 'https:' ? requireHttps() : requireHttp();
     const request = lib.request({
       protocol: target.protocol,
@@ -193,8 +201,8 @@ function httpRequest(url, { method = 'GET', headers = {}, body, timeoutMs = 10_0
       method,
       path: `${target.pathname}${target.search}`,
       headers: { ...headers, ...(body !== undefined ? { 'content-length': Buffer.byteLength(body) } : {}) },
-      rejectUnauthorized: false,
-      ...(target.hostname.endsWith('.test') ? {
+      ...(target.protocol === 'https:' ? { ca: activeTlsCa, rejectUnauthorized: true } : {}),
+      ...(target.hostname.endsWith('.gurach.test') ? {
         lookup: (hostname, options, callback) => {
           if (typeof options === 'function') callback = options;
           if (typeof options === 'object' && options?.all) callback(null, [{ address: '127.0.0.1', family: 4 }]);
@@ -253,7 +261,7 @@ async function generateFixtures(fixturesDir) {
     '-c:a', 'libmp3lame', '-b:a', '128k', path.join(fixturesDir, file),
   ], { timeout: 60_000 });
   audio('seed.mp3', 330, 12);
-  audio('upload-a.mp3', 550, 60);
+  audio('upload-a.mp3', 550, 20);
   audio('upload-b.mp3', 770, 8);
   audio('upload-c.mp3', 990, 8);
   const cover = (file, color) => runCommand(ffmpeg, [
@@ -268,7 +276,7 @@ async function generateFixtures(fixturesDir) {
 }
 
 function makeSecrets() {
-  const token = secret(6).slice(0, 12);
+  const token = addSecret(randomBytes(6).toString('hex'));
   const mongoRootPassword = secret(32);
   const mongoAppPassword = secret(32);
   const cacheSecret = secret(32);
@@ -287,8 +295,14 @@ function makeSecrets() {
     adminPassword: secret(32),
     user1Password: secret(32),
     user2Password: secret(32),
+    authPassword: secret(32),
+    worker1Password: secret(32),
+    worker2Password: secret(32),
+    worker3Password: secret(32),
   };
 }
+
+const ACCOUNT_ROLES = ['user1', 'user2', 'admin', 'auth', 'worker1', 'worker2', 'worker3'];
 
 function makeAccounts(token, secrets) {
   const short = token.slice(0, 8);
@@ -296,7 +310,21 @@ function makeAccounts(token, secrets) {
     user1: { username: `prod22_a_${short}`, displayName: 'Prod22 Listener A', password: secrets.user1Password, role: 'user' },
     user2: { username: `prod22_b_${short}`, displayName: 'Prod22 Listener B', password: secrets.user2Password, role: 'user' },
     admin: { username: `prod22_mod_${short}`, displayName: 'Prod22 Moderator', password: secrets.adminPassword, role: 'admin' },
+    auth: { username: `prod22_s_${short}`, displayName: 'Prod22 Sign-in', password: secrets.authPassword, role: 'user' },
+    worker1: { username: `prod22_w1_${short}`, displayName: 'Prod22 Worker One', password: secrets.worker1Password, role: 'user' },
+    worker2: { username: `prod22_w2_${short}`, displayName: 'Prod22 Worker Two', password: secrets.worker2Password, role: 'user' },
+    worker3: { username: `prod22_w3_${short}`, displayName: 'Prod22 Worker Three', password: secrets.worker3Password, role: 'user' },
   };
+}
+
+function accountsForEnv(accounts) {
+  const env = {};
+  for (const [role, account] of Object.entries(accounts)) {
+    const prefix = `PROD22_${role.toUpperCase()}`;
+    env[`${prefix}_USERNAME`] = account.username;
+    env[`${prefix}_PASSWORD`] = account.password;
+  }
+  return env;
 }
 
 async function startMongo(tempRoot, secrets, databaseName, logFile, mongoPort) {
@@ -564,26 +592,28 @@ function smokeEnvForProcess(keys, extraEnv) {
   };
 }
 
-async function runPlaywrightSuite({ baseURL, ignoreHttpsErrors, stateDir, fixturesDir, dbEnv, staticDir, stagingDir, fileContainer, accounts, runToken, logsDir, logFile, dnsMapHost }) {
+async function x509SpkiSha256(certFile) {
+  const certificate = new X509Certificate(await readFile(certFile));
+  return createHash('sha256').update(certificate.publicKey.export({ type: 'spki', format: 'der' })).digest('base64');
+}
+
+async function runPlaywrightSuite({ baseURL, caCertFile, certFile, spkiSha256, stateDir, fixturesDir, dbEnv, staticDir, stagingDir, fileContainer, accounts, runToken, logsDir, logFile, dnsMapHost }) {
   const statePath = path.join(stateDir, 'playwright.json');
   const outputDir = path.join(stateDir, 'test-results');
+  const spki = spkiSha256 ?? await x509SpkiSha256(certFile);
   const env = {
     ...process.env,
     CI: '1',
     NEXT_TELEMETRY_DISABLED: '1',
+    NODE_EXTRA_CA_CERTS: caCertFile,
     PROD22_BASE_URL: baseURL,
-    PROD22_IGNORE_HTTPS_ERRORS: ignoreHttpsErrors ? '1' : '0',
+    PROD22_TLS_SPKI_SHA256: spki,
     PROD22_STATE_DIR: stateDir,
     PROD22_FIXTURES_DIR: fixturesDir,
     PROD22_DB_HELPER: PROD22_DB,
     PROD22_STATIC_DIR: staticDir,
     PROD22_STAGING_DIR: stagingDir,
-    PROD22_USER1_USERNAME: accounts.user1.username,
-    PROD22_USER1_PASSWORD: accounts.user1.password,
-    PROD22_USER2_USERNAME: accounts.user2.username,
-    PROD22_USER2_PASSWORD: accounts.user2.password,
-    PROD22_ADMIN_USERNAME: accounts.admin.username,
-    PROD22_ADMIN_PASSWORD: accounts.admin.password,
+    ...accountsForEnv(accounts),
     PROD22_RUN_TOKEN: runToken,
     PROD22_PLAYWRIGHT_JSON: statePath,
     PROD22_PLAYWRIGHT_OUTPUT: outputDir,
@@ -591,6 +621,9 @@ async function runPlaywrightSuite({ baseURL, ignoreHttpsErrors, stateDir, fixtur
   };
   if (fileContainer) env.PROD22_FILE_CONTAINER = fileContainer;
   if (dnsMapHost) {
+    if (!/^app\.[a-z0-9][a-z0-9-]{1,22}[a-z0-9]\.gurach\.test$|^app\.gurach\.test$/.test(dnsMapHost)) {
+      throw new Error('DNS mapping is only allowed for a strict local .gurach.test runner host');
+    }
     const patchFile = path.join(stateDir, 'dns-map.cjs');
     const safeHost = JSON.stringify(dnsMapHost);
     await writeFile(patchFile, `const dns = require('node:dns');\nconst mappedHost = ${safeHost};\nconst originalLookup = dns.lookup.bind(dns);\ndns.lookup = function patchedLookup(hostname, options, callback) {\n  if (typeof options === 'function') { callback = options; options = {}; }\n  if (hostname === mappedHost) return originalLookup('127.0.0.1', options, callback);\n  return originalLookup(hostname, options, callback);\n};\nconst originalPromiseLookup = dns.promises.lookup.bind(dns.promises);\ndns.promises.lookup = function patchedPromiseLookup(hostname, options) {\n  return originalPromiseLookup(hostname === mappedHost ? '127.0.0.1' : hostname, options);\n};\n`, { mode: 0o600 });
@@ -723,38 +756,161 @@ async function gitBase() {
   return result.status === 0 ? result.stdout.trim() : null;
 }
 
+function assertSanitizedReport(jsonText) {
+  const forbidden = [
+    /mongodb(?:\+srv)?:\/\/[^\s"'<>]*@/i,
+    /__Host-gurach_session=/,
+    /(?:^|\s)Bearer\s+[A-Za-z0-9._~+/=-]{8,}/,
+    new RegExp(['gurach', 'gur', '01', 'checks'].join('-')),
+    new RegExp('/tmp/' + 'opencode' + '(?![a-z0-9])'),
+    /\bSet-Cookie\s*:/i,
+    /\b(?:password|passwd|secret|token)=[^\s"',;}]+/i,
+  ];
+  for (const secret of activeSecrets) {
+    if (typeof secret === 'string' && secret.length >= 8 && jsonText.includes(secret)) {
+      throw new Error('Refusing to write report: a generated secret was found in the sanitized output');
+    }
+  }
+  for (const pattern of forbidden) {
+    if (pattern.test(jsonText)) throw new Error(`Refusing to write report: sensitive or private pattern ${pattern} matched`);
+  }
+}
+
 async function writeReport(reportPath, report) {
   const absolute = path.resolve(ROOT, reportPath);
   await mkdir(path.dirname(absolute), { recursive: true });
-  await writeFile(absolute, `${JSON.stringify(JSON.parse(redact(JSON.stringify(report))), null, 2)}\n`, 'utf8');
+  const sanitized = JSON.parse(redact(JSON.stringify(report)));
+  const text = `${JSON.stringify(sanitized, null, 2)}\n`;
+  assertSanitizedReport(text);
+  await writeFile(absolute, text, 'utf8');
   return absolute;
 }
 
+async function readPrivateFile(filePath, label) {
+  const info = await lstat(filePath);
+  if (!info.isFile() || info.isSymbolicLink()) throw new Error(`${label} must be a regular file`);
+  if ((info.mode & 0o077) !== 0) throw new Error(`${label} is not private (must be 0600)`);
+  return readFile(filePath, 'utf8');
+}
+
+async function readRegularFile(filePath, label) {
+  const info = await lstat(filePath);
+  if (!info.isFile() || info.isSymbolicLink()) throw new Error(`${label} must be a regular file`);
+  return readFile(filePath);
+}
+
+function queryAttachDb({ apiContainer, database, query, logFile }) {
+  const result = runCommand(process.execPath, [PROD22_DB], {
+    env: {
+      ...process.env,
+      PROD22_DB_TRANSPORT: 'docker',
+      PROD22_DB_CONTAINER: apiContainer,
+      PROD22_DATABASE: database,
+    },
+    input: JSON.stringify(query),
+    logFile,
+  });
+  return JSON.parse(result.stdout);
+}
+
+function inspectProjectContainers(project, logFile) {
+  const listed = runDocker(['ps', '-aq', '--filter', `label=com.docker.compose.project=${project}`], { allowFailure: true, logFile });
+  const ids = listed.stdout.trim().split(/\s+/).filter(Boolean);
+  if (listed.status !== 0) throw new Error('Could not inspect stand containers');
+  if (ids.length === 0) return [];
+  // Container inspection includes environment variables; don't persist it in diagnostics.
+  const parsed = JSON.parse(runDocker(['inspect', ...ids]).stdout);
+  if (!Array.isArray(parsed)) throw new Error('Unexpected docker inspect response for stand containers');
+  return parsed;
+}
+
+function inspectProjectVolumes(project, logFile) {
+  const listed = runDocker(['volume', 'ls', '-q'], { logFile });
+  const names = listed.stdout.split(/\r?\n/).map((value) => value.trim()).filter((value) => value.startsWith(`${project}_`));
+  if (names.length === 0) return [];
+  const parsed = JSON.parse(runDocker(['volume', 'inspect', ...names], { logFile }).stdout);
+  if (!Array.isArray(parsed)) throw new Error('Unexpected docker volume inspect response for stand volumes');
+  return parsed;
+}
+
+function inspectNetwork(networkName, logFile) {
+  const result = runDocker(['network', 'inspect', networkName], { allowFailure: true, logFile });
+  if (result.status !== 0) return null;
+  const parsed = JSON.parse(result.stdout);
+  return Array.isArray(parsed) ? parsed[0] : null;
+}
+
+async function guardPrepareTarget({ state, envValues, apiContainer, logFile }) {
+  const database = envValues.PROD22_DATABASE ?? 'gurach';
+  const containers = inspectProjectContainers(state.project, logFile);
+  const volumes = inspectProjectVolumes(state.project, logFile);
+  const network = inspectNetwork(state.network, logFile);
+  const users = queryAttachDb({
+    apiContainer, database, logFile,
+    query: { op: 'find', collection: 'users', projection: { username: 1, role: 1 }, limit: 10 },
+  });
+  const counts = queryAttachDb({
+    apiContainer, database, logFile,
+    query: { op: 'counts', collections: PREPARE_EMPTY_COLLECTIONS },
+  });
+  const media = runDocker([
+    'exec', apiContainer, 'sh', '-c',
+    'for dir in /data/static /data/staging; do [ -d "$dir" ] || continue; find "$dir" -mindepth 1 \\( -type f -o -type l \\) -print -quit; done',
+  ], { logFile });
+  const errors = validatePrepareSnapshot({
+    state,
+    containers,
+    volumes,
+    network,
+    users: Array.isArray(users) ? users : null,
+    counts: counts && typeof counts === 'object' ? counts : null,
+    mediaEntries: media.stdout?.toString?.() ?? null,
+  });
+  if (errors.length) throw new Error(`Refusing --prepare: ${errors.join('; ')}`);
+  return { containers: containers.length, volumes: volumes.length, mediaEmpty: true, databaseEmpty: true };
+}
+
 async function resolveAttach(options, logsDir, notes = []) {
+  if (options.prepare && !options.attachStand) {
+    throw new Error('--prepare is only allowed with --attach-stand after ownership and empty-stand checks; use an explicit --attach-env without prepare for pre-provisioned synthetic accounts');
+  }
   let state;
   let envValues = {};
-  let standName = options.attachStand;
+  const standName = options.attachStand;
   let project;
-  if (options.attachStand) {
+  let apiContainer;
+  let caCertFile;
+  let certFile;
+  let spkiSha256;
+  let expectedRevision = null;
+  if (standName) {
+    if (!/^[a-z0-9](?:[a-z0-9-]{1,22})[a-z0-9]$/.test(standName)) throw new Error('Invalid stand name');
     const standScript = path.join(ROOT, 'scripts', 'stand.mjs');
     if (!existsSync(standScript)) {
       throw new Error('scripts/stand.mjs is not present in this checkout; merge PROD-04 or use --attach-env');
     }
-    const result = runCommand(process.execPath, [standScript, 'state', '--name', options.attachStand, '--json'], { cwd: ROOT, timeout: 30_000, logFile: path.join(logsDir, 'attach.log') });
+    const result = runCommand(process.execPath, [standScript, 'state', '--name', standName, '--json'], { cwd: ROOT, timeout: 30_000, logFile: path.join(logsDir, 'attach.log') });
     state = JSON.parse(result.stdout);
-    const envFile = path.resolve(ROOT, state.envFile);
-    const info = await stat(envFile);
-    if ((info.mode & 0o077) !== 0) throw new Error('Stand env file is not private (must be 0600)');
-    envValues = parseEnvText(await readFile(envFile, 'utf8'));
+    expectedRevision = await gitBase();
+    const canonicalEnvFile = path.join(ROOT, '.local', 'stand', standName, 'stand.env');
+    envValues = parseEnvText(await readPrivateFile(canonicalEnvFile, 'Stand env file'));
     for (const [key, value] of Object.entries(envValues)) {
       if (/(PASSWORD|SECRET|MONGO_KEY|KEYRING)/.test(key) && typeof value === 'string' && value.length >= 8) addSecret(value);
     }
+    const targetErrors = validateStandTarget(state, envValues, { root: ROOT, name: standName, expectedRevision });
+    if (targetErrors.length) throw new Error(`Refusing attach target: ${targetErrors.join('; ')}`);
     project = state.project;
+    caCertFile = state.ingress.caCertFile;
+    certFile = state.ingress.certFile;
+    activeTlsCa = await readRegularFile(caCertFile, 'Stand CA certificate');
+    await readRegularFile(certFile, 'Stand leaf certificate');
+    spkiSha256 = await x509SpkiSha256(certFile);
+    const ids = runDocker(['ps', '-q', '--filter', `label=com.docker.compose.project=${project}`, '--filter', 'label=com.docker.compose.service=api'], { logFile: path.join(logsDir, 'attach.log') }).stdout.trim().split(/\s+/).filter(Boolean);
+    if (ids.length !== 1) throw new Error(`Could not identify one API container for stand project ${project}`);
+    apiContainer = ids[0];
   } else {
     const envFile = path.resolve(ROOT, options.attachEnv);
-    const info = await stat(envFile);
-    if ((info.mode & 0o077) !== 0) throw new Error('Attach env file is not private (must be 0600)');
-    envValues = parseEnvText(await readFile(envFile, 'utf8'));
+    envValues = parseEnvText(await readPrivateFile(envFile, 'Attach env file'));
     for (const [key, value] of Object.entries(envValues)) {
       if (/(PASSWORD|SECRET|MONGO_KEY|KEYRING)/.test(key) && typeof value === 'string' && value.length >= 8) addSecret(value);
     }
@@ -762,45 +918,56 @@ async function resolveAttach(options, logsDir, notes = []) {
   const pick = (name) => envValues[name] ?? envValues[`PROD22_${name}`];
   const webOrigin = options.webOrigin
     ?? envValues.PROD22_WEB_ORIGIN
-    ?? state?.urls?.httpsOrigin
-    ?? state?.urls?.webOrigin
-    ?? state?.webOrigin;
+    ?? state?.urls?.webOrigin;
   if (!webOrigin) throw new Error('Attach target has no web origin');
-  const parsedWeb = new URL(webOrigin);
-  if (parsedWeb.protocol !== 'https:') {
-    throw new Error('PROD-22 attach target must be the HTTPS ingress origin (PROD-05); pass --web-origin https://... if the stand state still exposes plain HTTP');
+  const originCheck = validateLocalAttachOrigin(webOrigin);
+  if (originCheck.errors.length) throw new Error(`Refusing attach target: ${originCheck.errors.join('; ')}`);
+  const parsedWeb = originCheck.url;
+  if (standName && parsedWeb.origin !== state.urls.webOrigin) {
+    throw new Error('Attach web origin does not match validated stand state');
   }
-  const apiOrigin = envValues.PROD22_API_ORIGIN ?? state?.urls?.apiPublic ?? state?.apiPublic;
-  let apiContainer = envValues.PROD22_API_CONTAINER;
-  if (!apiContainer && project) {
-    const ids = runDocker(['ps', '-q', '--filter', `label=com.docker.compose.project=${project}`, '--filter', 'label=com.docker.compose.service=api'], { allowFailure: true }).stdout.trim().split(/\s+/).filter(Boolean);
-    if (ids.length !== 1) throw new Error(`Could not identify one API container for stand project ${project}`);
-    apiContainer = ids[0];
+  if (!standName) {
+    const caPath = envValues.PROD22_CA_CERT_FILE;
+    if (!caPath) throw new Error('Attach env requires PROD22_CA_CERT_FILE for local CA verification');
+    caCertFile = path.resolve(ROOT, caPath);
+    activeTlsCa = await readRegularFile(caCertFile, 'Attach CA certificate');
+    const certPath = envValues.PROD22_TLS_CERT_FILE;
+    const configuredSpki = envValues.PROD22_TLS_SPKI_SHA256;
+    if (certPath) {
+      certFile = path.resolve(ROOT, certPath);
+      await readRegularFile(certFile, 'Attach leaf certificate');
+      spkiSha256 = await x509SpkiSha256(certFile);
+    } else if (configuredSpki) {
+      if (!/^[A-Za-z0-9+/]{43}=$/.test(configuredSpki)) throw new Error('PROD22_TLS_SPKI_SHA256 must be a base64 SHA-256 SPKI pin');
+      spkiSha256 = configuredSpki;
+      certFile = null;
+    } else {
+      throw new Error('Attach env requires PROD22_TLS_CERT_FILE or PROD22_TLS_SPKI_SHA256 for Chromium SPKI verification');
+    }
+    apiContainer = envValues.PROD22_API_CONTAINER;
+    if (!apiContainer) throw new Error('Attach env requires PROD22_API_CONTAINER for verification/provisioning');
   }
-  if (!apiContainer) throw new Error('Attach target requires PROD22_API_CONTAINER for verification/provisioning');
-  const runToken = secret(6).slice(0, 12);
-  const keyringNamePresent = ['GURACH_FIELD_KEYRING_B64', 'FIELD_ENCRYPTION_KEYRING_BASE64', 'FIELD_ENCRYPTION_KEYRING_FILE', 'PROD22_KEYRING_PRESENT']
-    .some((name) => envValues[name]);
-  if (!keyringNamePresent) {
-    notes.push('Stand env file does not show a field-encryption keyring variable; the running API must already be adapted to PROD-07 keyring configuration.');
-  }
+  if (!spkiSha256) throw new Error('Could not determine the Chromium SPKI pin for the attach target');
+  const apiOrigin = envValues.PROD22_API_ORIGIN ?? state?.urls?.apiPublic;
+  const runToken = addSecret(randomBytes(6).toString('hex'));
   let accounts;
+  let prepared = null;
   if (options.prepare) {
-    const short = runToken.slice(0, 8);
-    accounts = {
-      user1: { username: `prod22_a_${short}`, displayName: 'Prod22 Listener A', password: secret(32), role: 'user' },
-      user2: { username: `prod22_b_${short}`, displayName: 'Prod22 Listener B', password: secret(32), role: 'user' },
-      admin: { username: `prod22_mod_${short}`, displayName: 'Prod22 Moderator', password: secret(32), role: 'admin' },
-    };
     const logFile = path.join(logsDir, 'attach-prepare.log');
-    for (const role of ['user1', 'user2', 'admin']) {
+    prepared = await guardPrepareTarget({ state, envValues, apiContainer, logFile });
+    accounts = makeAccounts(runToken, {
+      adminPassword: secret(32), user1Password: secret(32), user2Password: secret(32),
+      authPassword: secret(32), worker1Password: secret(32), worker2Password: secret(32), worker3Password: secret(32),
+    });
+    const database = envValues.PROD22_DATABASE ?? 'gurach';
+    for (const role of ACCOUNT_ROLES) {
       const account = accounts[role];
       runDocker([
         'exec', '-i', apiContainer, 'node', 'dist/scripts/auth-provision.js',
-        account.username, account.displayName, account.role, envValues.PROD22_DATABASE ?? 'gurach',
+        account.username, account.displayName, account.role, database,
       ], { input: account.password, logFile });
     }
-    // Seed the synthetic catalogue and media only into the already isolated stand.
+    // Seed the synthetic catalogue and media only into the already validated empty stand.
     const fixtureDir = path.join(logsDir, 'fixtures-attach');
     await generateFixtures(fixtureDir);
     const seeded = seedDocuments(runToken);
@@ -817,27 +984,32 @@ async function resolveAttach(options, logsDir, notes = []) {
         ...process.env,
         PROD22_DB_TRANSPORT: 'docker',
         PROD22_DB_CONTAINER: apiContainer,
-        PROD22_DATABASE: envValues.PROD22_DATABASE ?? 'gurach',
-        PROD22_IGNORE_HTTPS_ERRORS: '0',
+        PROD22_DATABASE: database,
       },
       input: JSON.stringify({ op: 'insertMany', collection: 'tracks', documents: seeded.documents }),
       logFile,
     });
   } else {
-    accounts = {
-      user1: { username: pick('USER1_USERNAME'), password: pick('USER1_PASSWORD'), displayName: 'User 1', role: 'user' },
-      user2: { username: pick('USER2_USERNAME'), password: pick('USER2_PASSWORD'), displayName: 'User 2', role: 'user' },
-      admin: { username: pick('ADMIN_USERNAME'), password: pick('ADMIN_PASSWORD'), displayName: 'Admin', role: 'admin' },
-    };
-    for (const [name, value] of Object.entries(accounts)) {
-      if (!value.username || !value.password) throw new Error(`Attach config lacks credentials for ${name}`);
+    accounts = {};
+    for (const role of ACCOUNT_ROLES) {
+      accounts[role] = {
+        username: pick(`${role.toUpperCase()}_USERNAME`) ?? '',
+        password: pick(`${role.toUpperCase()}_PASSWORD`) ?? '',
+        displayName: role,
+        role: role === 'admin' ? 'admin' : 'user',
+      };
+      if (!accounts[role].username || !accounts[role].password) {
+        throw new Error(`Attach config lacks credentials for ${role}`);
+      }
     }
   }
   return {
     mode: standName ? `external-stand:${standName}` : 'external-attach',
     baseURL: parsedWeb.origin,
-    ignoreHttpsErrors: envValues.PROD22_IGNORE_HTTPS_ERRORS === '0' ? false : (envValues.PROD22_IGNORE_HTTPS_ERRORS === '1' || !['localhost', '127.0.0.1', '[::1]'].includes(parsedWeb.hostname)),
-    dnsMapHost: envValues.PROD22_DNS_MAP_HOST || (!['localhost', '127.0.0.1', '[::1]'].includes(parsedWeb.hostname) ? parsedWeb.hostname : undefined),
+    caCertFile,
+    certFile,
+    spkiSha256,
+    dnsMapHost: parsedWeb.hostname,
     stateDir: path.join(logsDir, 'playwright-state'),
     fixturesDir: path.join(logsDir, 'fixtures'),
     staticDir: envValues.PROD22_STATIC_DIR ?? '/data/static',
@@ -851,7 +1023,11 @@ async function resolveAttach(options, logsDir, notes = []) {
     accounts,
     runToken,
     apiOrigin,
-    target: { mode: 'external', webOrigin: parsedWeb.origin, standName: standName ?? null, project: project ?? null, prepared: options.prepare },
+    target: {
+      mode: 'external', webOrigin: parsedWeb.origin, standName: standName ?? null,
+      project: project ?? null, prepared: options.prepare, tlsVerification: 'local-ca+spki',
+      prepareGuard: prepared,
+    },
   };
 }
 
@@ -875,10 +1051,10 @@ async function runAttach(options, logsDir) {
     playwright,
     drills: [],
     cleanup: { externalStand: 'left intact; only synthetic PROD-22 records were created in the isolated target' },
-    notes: [...notes, 'Outage drills are intentionally skipped for external targets. Local mode proves dependency failures and retries.'],
+    notes: [...notes, 'Outage drills are intentionally skipped for external targets. Local mode proves dependency failures and retries.', 'Rate-limit handling honors actual Retry-After responses only for safe requests and proven pre-handler login rejections; production/test limits are not weakened.'],
   });
   if (options.prepare) {
-    report.externalServices.catalogs = 'synthetic catalogue seeded into the isolated stand; external catalogs not called';
+    report.externalServices.catalogs = 'synthetic catalogue seeded into the validated empty isolated stand; external catalogs not called';
   }
   const pathWritten = await writeReport(options.report, report);
   log(`report ${pathWritten}`);
@@ -947,7 +1123,8 @@ async function startLocalIngress({ tempRoot, secure, publicHost, httpsPort, webP
     },
   };
   const proxy = await createIngressProxy(config, { logger: { info() {}, warn() {}, error() {} } });
-  return proxy;
+  activeTlsCa = await readFile(ca.certFile);
+  return { proxy, caCertFile: ca.certFile, certFile: cert.certFile };
 }
 
 async function runLocal(options, logsDir) {
@@ -974,8 +1151,10 @@ async function runLocal(options, logsDir) {
   let report;
   let keep = options.keep;
   try {
-    if (!existsSync(TMP_PARENT)) throw new Error(`${TMP_PARENT} is required for isolated temp data`);
-    stack.tempRoot = await mkdtemp(path.join(TMP_PARENT, 'gurach-prod22-'));
+    if (!options.skipBuild && existsSync(path.join(CLIENT_DIR, NEXT_DIST))) {
+      throw new Error('An existing client build directory was found. Run PROD-22 in an isolated checkout or use --skip-build with a compatible build.');
+    }
+    stack.tempRoot = await mkdtemp(path.join(os.tmpdir(), 'gurach-prod22-'));
     await chmod(stack.tempRoot, 0o700);
     stack.staticDir = path.join(stack.tempRoot, 'static');
     stack.stagingDir = path.join(stack.tempRoot, 'staging');
@@ -1010,7 +1189,7 @@ async function runLocal(options, logsDir) {
     const appliedMigrations = await applyMigrations(stack.mongo, databaseName, logFile);
     log(`applied ${appliedMigrations.length} registered migrations`);
 
-    for (const key of ['user1', 'user2', 'admin']) provisionAccount(stack.mongo, databaseName, accounts[key], logFile);
+    for (const role of ACCOUNT_ROLES) provisionAccount(stack.mongo, databaseName, accounts[role], logFile);
     const seeded = seedDocuments(token);
     await seedLocalMedia(stack.staticDir, stack.fixturesDir, seeded.media);
     const seededCount = await seedLocalDatabase(stack.mongo, databaseName);
@@ -1024,7 +1203,7 @@ async function runLocal(options, logsDir) {
     });
     if (!options.skipBuild) {
       log('building Next production with runtime API and HTTPS app origin');
-      await rm(path.join(CLIENT_DIR, NEXT_DIST), { recursive: true, force: true });
+      await mkdir(path.join(CLIENT_DIR, NEXT_DIST));
       stack.buildDistRemoved = true;
       runCommand('npm', ['run', 'build', '--prefix', 'client'], { env: nextBuildEnv, timeout: 240_000, logFile });
     }
@@ -1043,8 +1222,6 @@ async function runLocal(options, logsDir) {
       STATIC_DIR: stack.staticDir,
       MEDIA_STAGING_DIR: stack.stagingDir,
       MAINTENANCE_POLL_INTERVAL_MS: '2500',
-      THROTTLE_LIMIT: '1000',
-      THROTTLE_LISTEN_LIMIT: '1000',
       ACCOUNT_QUOTA_MB: '1024',
       ACCOUNT_QUOTA_TRACKS: '1000',
       PUBLIC_REGISTRATION_ENABLED: 'false',
@@ -1076,7 +1253,7 @@ async function runLocal(options, logsDir) {
 
     stack.ingress = await startLocalIngress({ tempRoot: stack.tempRoot, secure, publicHost, httpsPort, webPort, apiPort });
     log('PROD-05 TLS ingress ready');
-    await waitHttp('HTTPS ingress login page', `${httpsOrigin}/login`, { timeout: 30_000 });
+    await waitHttp('HTTPS ingress login page', `${httpsOrigin}/login`, { timeout: 60_000 });
 
     const dbEnv = {
       PROD22_MONGODB_URI: stack.mongo.appUri,
@@ -1086,7 +1263,8 @@ async function runLocal(options, logsDir) {
     log('running PROD-22 Playwright scenario against the isolated stack');
     const playwright = await runPlaywrightSuite({
       baseURL: httpsOrigin,
-      ignoreHttpsErrors: true,
+      caCertFile: stack.ingress.caCertFile,
+      certFile: stack.ingress.certFile,
       stateDir: stack.stateDir,
       fixturesDir: stack.fixturesDir,
       dbEnv,
@@ -1117,14 +1295,15 @@ async function runLocal(options, logsDir) {
       sourceBase: await gitBase(),
       target: {
         mode: 'local', webOrigin: httpsOrigin, apiOrigin: apiInternal, mongoImage: MONGO_IMAGE,
-        migrationsApplied: appliedMigrations.length,
+        migrationsApplied: appliedMigrations.length, tlsVerification: 'local-ca+spki',
       },
       playwright,
       drills,
       cleanup: { planned: true },
       notes: [
-        'SSH/operator CLI provisioning created the synthetic users; public registration stayed disabled.',
+        'Operator CLI provisioning created the synthetic users; public registration stayed disabled.',
         'External mail and music metadata catalogs were not contacted; media tools and test audio are synthetic.',
+        'Default PROD-10 rate limits were kept; tests honor bounded Retry-After responses for safe requests without replaying ordinary writes.',
       ],
     });
   } catch (error) {
@@ -1160,8 +1339,8 @@ async function runLocal(options, logsDir) {
 
 async function cleanupLocal(stack, logFile) {
   const cleanup = { processesStopped: [], containerRemoved: false, tempRemoved: false };
-  if (stack.ingress) {
-    await stack.ingress.close();
+  if (stack.ingress?.proxy) {
+    await stack.ingress.proxy.close();
     cleanup.processesStopped.push('tls-ingress-prod05');
   }
   if (stack.next) { await stopProcess(stack.next, 'next', logFile); cleanup.processesStopped.push('next'); }
@@ -1192,11 +1371,31 @@ async function runDependencyDrills({
     if (status !== 'passed') writeRunLogLine(logFile, `${id} ${status}: ${detail ?? ''}`);
   };
   const origin = new URL(httpsOrigin).origin;
+  const retryAfterDelay = (value) => {
+    if (typeof value !== 'string' || !value.trim()) return null;
+    const trimmed = value.trim();
+    let delay;
+    if (/^\d+$/.test(trimmed)) delay = Number(trimmed) * 1000;
+    else {
+      const date = Date.parse(trimmed);
+      if (!Number.isFinite(date)) return null;
+      delay = Math.max(0, date - Date.now());
+    }
+    if (!Number.isFinite(delay) || delay < 0 || delay > 65_000) return null;
+    return delay + 250;
+  };
   const request = async (url, options = {}) => {
-    try {
-      return await httpRequest(url, options);
-    } catch (error) {
-      return { status: 0, headers: {}, text: '', error: redact(error.message) };
+    for (let attempt = 0; ; attempt += 1) {
+      let response;
+      try {
+        response = await httpRequest(url, options);
+      } catch (error) {
+        return { status: 0, headers: {}, text: '', error: redact(error.message) };
+      }
+      if (response.status !== 429) return response;
+      const delay = retryAfterDelay(String(response.headers['retry-after'] ?? ''));
+      if (delay === null || attempt >= 2) return response;
+      await sleep(delay);
     }
   };
   const baselineTracks = await dbCountLocal(stack.mongo, databaseName, 'tracks', { lifecycle: 'active' });
@@ -1323,20 +1522,6 @@ ingress (PROD-05). --prepare provisions synthetic users/catalogue there.
   const logsDir = path.join(ROOT, '.local', 'prod22', `${stamp}-${randomBytes(3).toString('hex')}`);
   await mkdir(logsDir, { recursive: true, mode: 0o700 });
   await chmod(logsDir, 0o700);
-  if (!options.attachStand && !options.attachEnv) {
-    // PROD-05's standalone proxy can emit ERR_STREAM_UNABLE_TO_PIPE when a
-    // browser aborts a response just before the upstream body is piped. The
-    // client socket is already gone; keep the orchestrator alive for the
-    // remaining scenario instead of failing unrelated checks.
-    process.on('uncaughtException', (error) => {
-      if (error && typeof error === 'object' && error.code === 'ERR_STREAM_UNABLE_TO_PIPE') {
-        log('ignored aborted-client stream while piping an ingress response');
-        return;
-      }
-      console.error(`[prod22] fatal: ${redact(error?.stack ?? error?.message ?? error)}`);
-      process.exit(1);
-    });
-  }
   const passed = options.attachStand || options.attachEnv
     ? await runAttach(options, logsDir)
     : await runLocal(options, logsDir);

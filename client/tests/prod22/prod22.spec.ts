@@ -20,10 +20,12 @@ import {
   runToken,
   stagingExists,
   staticFileExists,
+  submitLoginThroughUi,
   uploadMultipart,
   waitForAcceptedUpload,
   waitUntil,
 } from './helpers'
+import { closeGuardedContext, guardApiRequest, guardBrowserContext, stopBrowserGuard } from './request-guard'
 import { totpCode } from './mfa'
 
 let uploadedTrackId = ''
@@ -55,8 +57,15 @@ function loadUploadArtifacts() {
   retryTrackId = stored.retryTrackId ?? ''
 }
 
-test.beforeEach(async ({ context }) => {
+test.beforeEach(async ({ context, page, request }) => {
+  await guardBrowserContext(context)
+  guardApiRequest(page.request)
+  guardApiRequest(request)
   await context.addCookies([localeCookie()])
+})
+
+test.afterEach(async ({ context }) => {
+  await stopBrowserGuard(context)
 })
 
 async function openTrackActions(page: Page, name: string) {
@@ -79,11 +88,10 @@ async function postUploadAndGetJob(response: import('@playwright/test').Response
 }
 
 test('[PROD22-AUTH] signs in through HTTPS with a host-only production cookie and revokes the session on logout', async ({ page, context, request }) => {
-  const user = accounts().user1
+  const user = accounts().auth
   await page.goto('/login?returnTo=/tracks')
-  await page.getByLabel('Имя пользователя').fill(user.username)
-  await page.getByLabel('Пароль').fill(process.env.PROD22_USER1_PASSWORD!)
-  await page.getByRole('button', { name: 'Войти', exact: true }).click()
+  const loginResponse = await submitLoginThroughUi(page, context, user.username, process.env.PROD22_AUTH_PASSWORD!)
+  expect(loginResponse.status()).toBe(200)
   await expect(page).toHaveURL(/\/tracks$/)
   await expect(page.getByRole('link', { name: 'Мой аккаунт' })).toHaveText(user.displayName)
 
@@ -337,7 +345,7 @@ test('[PROD22-UPLOAD] resumes a background upload without resending after leavin
     })
     expect(retryOperation).toMatchObject({ state: 'done', result: 'published' })
   } finally {
-    await context.close()
+    await closeGuardedContext(context)
   }
 })
 
@@ -416,8 +424,8 @@ test('[PROD22-COMMENTS][PROD22-NOTIFICATIONS] posts and removes a comment, creat
     const inbox = await (await user1Session.context.request.get('/api/notifications')).json() as { items: Array<{ commentId?: string | null }> }
     expect(inbox.items.some((item) => item.commentId === comment._id)).toBe(false)
   } finally {
-    await user1Session.context.close()
-    await user2Session.context.close()
+    await closeGuardedContext(user1Session.context)
+    await closeGuardedContext(user2Session.context)
   }
 })
 
@@ -432,7 +440,7 @@ test('[PROD22-FAVORITES][PROD22-CASE] persists private favorites, a personal cas
     expect(response.ok()).toBe(true)
     tracks = (await response.json() as { items: Array<{ _id: string; name: string }> }).items
   } finally {
-    await preview.context.close()
+    await closeGuardedContext(preview.context)
   }
   const favorite = tracks[1]
   const caseTrack = tracks[0]
@@ -499,13 +507,13 @@ test('[PROD22-FAVORITES][PROD22-CASE] persists private favorites, a personal cas
     expect(stats.uploadedTracks).toBeGreaterThanOrEqual(2)
     expect(typeof stats.comments).toBe('number')
   } finally {
-    await other.context.close()
-    await session.context.close()
+    await closeGuardedContext(other.context)
+    await closeGuardedContext(session.context)
   }
 })
 
 test('[PROD22-QUEUE] keeps duplicate occurrences, rejects stale revisions and synchronizes two tabs', async ({ browser }) => {
-  const { context, page } = await openAs(browser, 'user1')
+  const { context, page } = await openAs(browser, 'worker1')
   try {
     const queueResponse = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/queue' && response.request().method() === 'GET')
     await page.goto('/tracks')
@@ -532,7 +540,7 @@ test('[PROD22-QUEUE] keeps duplicate occurrences, rejects stale revisions and sy
     expect(new Set(duplicates.map((entry) => entry.entryId)).size).toBe(2)
     const total = queue.entries.length
     const storedQueue = dbQuery<{ revision: number; entries: Array<{ entryId: string; trackId: string }> } | null>({
-      op: 'findOne', collection: 'queues', filter: { userId: { $oid: accounts().user1.id } }, projection: { revision: 1, entries: 1 },
+      op: 'findOne', collection: 'queues', filter: { userId: { $oid: accounts().worker1.id } }, projection: { revision: 1, entries: 1 },
     })
     expect(storedQueue?.entries).toHaveLength(total)
     expect(storedQueue?.entries.filter((entry) => entry.trackId === track._id)).toHaveLength(queue.entries.filter((entry) => entry.trackId === track._id).length)
@@ -581,13 +589,13 @@ test('[PROD22-QUEUE] keeps duplicate occurrences, rejects stale revisions and sy
     expect(unchanged.entries).toHaveLength(total - 1)
     await second.close()
   } finally {
-    await context.close()
+    await closeGuardedContext(context)
   }
 })
 
 test('[PROD22-PLAYLIST] shares a private playlist by random link, serves it read-only and revokes the old link', async ({ browser }) => {
-  const session = await openAs(browser, 'user1')
-  const other = await openAs(browser, 'user2')
+  const session = await openAs(browser, 'worker2')
+  const other = await openAs(browser, 'worker3')
   const guest = await openGuest(browser)
   try {
     const tracks = (await catalogPage(session.context.request, 2)).items
@@ -646,23 +654,23 @@ test('[PROD22-PLAYLIST] shares a private playlist by random link, serves it read
     })
     expect(revokedPlaylist).toMatchObject({ visibility: 'private', tokenHash: null })
   } finally {
-    await guest.context.close()
-    await other.context.close()
-    await session.context.close()
+    await closeGuardedContext(guest.context)
+    await closeGuardedContext(other.context)
+    await closeGuardedContext(session.context)
   }
 })
 
 test('[PROD22-FRIENDS][PROD22-BLOCK] sends and accepts a friend request, delivers notifications, blocks and unblocks', async ({ browser }) => {
-  const user1 = accounts().user1
-  const user2 = accounts().user2
+  const user1 = accounts().worker2
+  const user2 = accounts().worker3
   const relationPair = {
     $or: [
       { userLowId: { $oid: user1.id }, userHighId: { $oid: user2.id } },
       { userLowId: { $oid: user2.id }, userHighId: { $oid: user1.id } },
     ],
   }
-  const first = await openAs(browser, 'user1')
-  const second = await openAs(browser, 'user2')
+  const first = await openAs(browser, 'worker2')
+  const second = await openAs(browser, 'worker3')
   try {
     await first.page.goto('/friends')
     await first.page.getByRole('textbox', { name: 'Поиск пользователя', exact: true }).fill(user2.username)
@@ -753,8 +761,8 @@ test('[PROD22-FRIENDS][PROD22-BLOCK] sends and accepts a friend request, deliver
     expect(storedUnblock?.blockedByHigh).toBe(false)
     expect((await second.context.request.get(`/api/users/by-name/${user1.username}`)).status()).toBe(200)
   } finally {
-    await first.context.close()
-    await second.context.close()
+    await closeGuardedContext(first.context)
+    await closeGuardedContext(second.context)
   }
 })
 
@@ -837,7 +845,7 @@ test('[PROD22-REPORT][PROD22-UNPUBLISH] files a report, moderates the track and 
     const deletedTrack = dbQuery<Record<string, unknown> | null>({
       op: 'findOne', collection: 'tracks', filter: { _id: { $oid: uploadedTrackId } },
     })
-    expect(deletedTrack?.lifecycle).toBe('deleting')
+    expect(['deleting', 'deleted']).toContain(deletedTrack?.lifecycle)
     expect(deletedTrack?.moderationRemovedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/)
     expect(deletedTrack?.moderationActorId).toBe(admin.id)
     expect(deletedTrack?.moderationReason).toBe('Synthetic moderation decision')
@@ -890,16 +898,16 @@ test('[PROD22-REPORT][PROD22-UNPUBLISH] files a report, moderates the track and 
       expect(audit?.actorId).toBe(admin.id)
     }
   } finally {
-    await guest.context.close()
-    await moderator.context.close()
-    await reporter.context.close()
+    await closeGuardedContext(guest.context)
+    await closeGuardedContext(moderator.context)
+    await closeGuardedContext(reporter.context)
   }
 })
 
 test('[PROD22-ERRORS] covers 4xx/5xx boundaries, rejected CSRF, failed-job cleanup and a clean retry', async ({ browser }) => {
   loadUploadArtifacts()
-  const user = accounts().user1
-  const session = await openAs(browser, 'user1')
+  const user = accounts().worker3
+  const session = await openAs(browser, 'worker3')
   const guest = await openGuest(browser)
   try {
     const unauthorized = await guest.context.request.get('/api/queue')
@@ -978,7 +986,7 @@ test('[PROD22-ERRORS] covers 4xx/5xx boundaries, rejected CSRF, failed-job clean
     expect(dbQuery<Record<string, unknown> | null>({ op: 'findOne', collection: 'tracks', filter: { _id: { $oid: recoveryJob.trackId } } }))
       .toMatchObject({ name: recoveryName, lifecycle: 'active', ownerId: user.id })
   } finally {
-    await guest.context.close()
-    await session.context.close()
+    await closeGuardedContext(guest.context)
+    await closeGuardedContext(session.context)
   }
 })

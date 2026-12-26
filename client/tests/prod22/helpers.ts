@@ -1,13 +1,13 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
-import { expect, type APIRequestContext, type APIResponse, type Browser, type BrowserContext, type Page } from '@playwright/test'
+import { expect, type APIRequestContext, type APIResponse, type Browser, type BrowserContext, type Page, type Response as PlaywrightResponse } from '@playwright/test'
+import { boundaryLoginDelayMs, guardApiRequest, guardBrowserContext } from './request-guard'
 
 export const baseURL = process.env.PROD22_BASE_URL!
 export const origin = new URL(baseURL).origin
 export const fixturesDir = process.env.PROD22_FIXTURES_DIR!
 export const runToken = process.env.PROD22_RUN_TOKEN ?? 'prod22'
-export const ignoreHTTPS = process.env.PROD22_IGNORE_HTTPS_ERRORS === '1'
 
 export interface SyntheticAccount {
   id: string
@@ -17,7 +17,7 @@ export interface SyntheticAccount {
   mfaEnabled?: boolean
 }
 
-export type Role = 'user1' | 'user2' | 'admin'
+export type Role = 'user1' | 'user2' | 'admin' | 'auth' | 'worker1' | 'worker2' | 'worker3'
 
 export function accounts(): Record<Role, SyntheticAccount> {
   const stateDir = process.env.PROD22_STATE_DIR
@@ -47,28 +47,30 @@ export async function openAs(browser: Browser, role: Role): Promise<{ context: B
   if (!stateDir) throw new Error('PROD22_STATE_DIR is not set')
   const context = await browser.newContext({
     baseURL,
-    ignoreHTTPSErrors: ignoreHTTPS,
     storageState: path.join(stateDir, `${role}.json`),
     locale: 'ru-RU',
     viewport: { width: 1280, height: 900 },
   })
+  await guardBrowserContext(context)
   await context.addCookies([
     localeCookie(),
     { name: 'NEXT_LOCALE', value: 'ru', domain: new URL(baseURL).hostname, path: '/' },
   ])
   const page = await context.newPage()
+  guardApiRequest(page.request)
   return { context, page }
 }
 
 export async function openGuest(browser: Browser): Promise<{ context: BrowserContext; page: Page }> {
   const context = await browser.newContext({
     baseURL,
-    ignoreHTTPSErrors: ignoreHTTPS,
     locale: 'ru-RU',
     viewport: { width: 1280, height: 900 },
   })
+  await guardBrowserContext(context)
   await context.addCookies([localeCookie()])
   const page = await context.newPage()
+  guardApiRequest(page.request)
   return { context, page }
 }
 
@@ -83,6 +85,7 @@ export async function apiFetch(
   body?: unknown,
   extraHeaders: Record<string, string> = {},
 ): Promise<APIResponse> {
+  guardApiRequest(request)
   const headers = browserHeaders(extraHeaders)
   if (body !== undefined) headers['content-type'] = 'application/json'
   return request.fetch(pathname, {
@@ -116,6 +119,7 @@ export async function uploadMultipart(
   },
   background = true,
 ) {
+  guardApiRequest(request)
   const multipart: Record<string, string | { name: string; mimeType: string; buffer: Buffer }> = {
     name: fields.name,
     artist: fields.artist ?? '',
@@ -132,6 +136,7 @@ export async function uploadMultipart(
 }
 
 export async function waitForAcceptedUpload(request: APIRequestContext, operationId: string, timeoutMs = 30_000) {
+  guardApiRequest(request)
   const deadline = Date.now() + timeoutMs
   let last: { response: APIResponse; data: Record<string, unknown> } | undefined
   while (Date.now() < deadline) {
@@ -146,12 +151,14 @@ export async function waitForAcceptedUpload(request: APIRequestContext, operatio
 }
 
 export async function catalogPage(request: APIRequestContext, count = 100) {
+  guardApiRequest(request)
   const response = await request.get(`/api/tracks?count=${count}`)
   expect(response.ok()).toBe(true)
   return await response.json() as { items: Array<{ _id: string; name: string; artist?: string | null; audio: string | null; picture: string | null; listens: number; duration: number | null }>; nextCursor: string | null }
 }
 
 export async function allCatalogTracks(request: APIRequestContext) {
+  guardApiRequest(request)
   const tracks: Array<{ _id: string; name: string; artist?: string | null; audio: string | null; picture: string | null; listens: number; duration: number | null }> = []
   let cursor: string | null = null
   let pages = 0
@@ -228,6 +235,32 @@ export async function waitUntil<T>(description: string, check: () => Promise<T |
 
 export function objectIdFilter(hex: string) {
   return { $oid: hex }
+}
+
+export async function submitLoginThroughUi(
+  page: Page,
+  context: BrowserContext,
+  username: string,
+  password: string,
+): Promise<PlaywrightResponse> {
+  await page.getByLabel('Имя пользователя').fill(username)
+  await page.getByLabel('Пароль').fill(password)
+  for (let attempt = 0; ; attempt += 1) {
+    const responsePromise = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === '/api/auth/login' && response.request().method() === 'POST')
+    await page.getByRole('button', { name: 'Войти', exact: true }).click()
+    const response = await responsePromise
+    if (response.status() !== 429) return response
+    const payload = await response.json().catch(() => null) as { error?: { code?: unknown } } | null
+    const cookies = await context.cookies(baseURL)
+    const delay = boundaryLoginDelayMs({
+      retryAfter: response.headers()['retry-after'],
+      errorCode: payload?.error?.code,
+      sessionCookiePresent: cookies.some((cookie) => cookie.name === '__Host-gurach_session'),
+      attempt,
+    })
+    await page.waitForTimeout(delay)
+  }
 }
 
 export async function markPagesReady(page: Page, pathname = '/tracks') {

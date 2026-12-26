@@ -3,17 +3,18 @@
   "task": "PROD-22",
   "title": "End-to-end browser -> HTTPS -> Next production -> Nest -> authenticated MongoDB replica set -> media",
   "status": "passed",
-  "startedAt": "2026-12-26T12:31:04.081Z",
-  "finishedAt": "2026-12-26T12:34:55.977Z",
-  "durationMs": 231896,
-  "sourceBase": "819c667d93018ba25e365b0b1f364642e17f56a8",
+  "startedAt": "2026-12-26T14:14:50.463Z",
+  "finishedAt": "2026-12-26T14:21:00.617Z",
+  "durationMs": 370154,
+  "sourceBase": "1ea94ea5a3775b414786d2bfb86d61ff1b4ac066",
   "mode": "local-isolated",
   "target": {
     "mode": "local",
-    "webOrigin": "https://app.gurach.test:39847",
-    "apiOrigin": "http://127.0.0.1:35665",
+    "webOrigin": "https://app.gurach.test:36345",
+    "apiOrigin": "http://127.0.0.1:40841",
     "mongoImage": "mongo@sha256:0f64db83d5926400d1cbcbaf35fbf2b0dfa6a4eaa71e04a26481a38cd803b27b",
-    "migrationsApplied": 14
+    "migrationsApplied": 14,
+    "tlsVerification": "local-ca+spki"
   },
   "syntheticDataOnly": true,
   "externalServices": {
@@ -239,68 +240,68 @@
     "passed": 10,
     "failed": 0,
     "skipped": 0,
-    "durationMs": 96663.359,
+    "durationMs": 278544.55,
     "exitCode": 0,
     "tests": [
       {
         "title": "[PROD22-AUTH] signs in through HTTPS with a host-only production cookie and revokes the session on logout",
         "file": "prod22.spec.ts",
         "status": "passed",
-        "durationMs": 3560
+        "durationMs": 2087
       },
       {
         "title": "[PROD22-MEDIA] serves a >100-track catalogue, real playback, Range/download and protected media over HTTPS",
         "file": "prod22.spec.ts",
         "status": "passed",
-        "durationMs": 4522
+        "durationMs": 63550
       },
       {
         "title": "[PROD22-UPLOAD] resumes a background upload without resending after leaving, rejects a duplicate with cleanup and publishes a retry",
         "file": "prod22.spec.ts",
         "status": "passed",
-        "durationMs": 30810
+        "durationMs": 19868
       },
       {
         "title": "[PROD22-COMMENTS][PROD22-NOTIFICATIONS] posts and removes a comment, creates a notification and marks it read",
         "file": "prod22.spec.ts",
         "status": "passed",
-        "durationMs": 7384
+        "durationMs": 44801
       },
       {
         "title": "[PROD22-FAVORITES][PROD22-CASE] persists private favorites, a personal case note and its receipt",
         "file": "prod22.spec.ts",
         "status": "passed",
-        "durationMs": 6815
+        "durationMs": 3694
       },
       {
         "title": "[PROD22-QUEUE] keeps duplicate occurrences, rejects stale revisions and synchronizes two tabs",
         "file": "prod22.spec.ts",
         "status": "passed",
-        "durationMs": 5501
+        "durationMs": 3274
       },
       {
         "title": "[PROD22-PLAYLIST] shares a private playlist by random link, serves it read-only and revokes the old link",
         "file": "prod22.spec.ts",
         "status": "passed",
-        "durationMs": 2842
+        "durationMs": 1869
       },
       {
         "title": "[PROD22-FRIENDS][PROD22-BLOCK] sends and accepts a friend request, delivers notifications, blocks and unblocks",
         "file": "prod22.spec.ts",
         "status": "passed",
-        "durationMs": 5652
+        "durationMs": 4897
       },
       {
         "title": "[PROD22-REPORT][PROD22-UNPUBLISH] files a report, moderates the track and removes media, comments and quota",
         "file": "prod22.spec.ts",
         "status": "passed",
-        "durationMs": 8006
+        "durationMs": 57308
       },
       {
         "title": "[PROD22-ERRORS] covers 4xx/5xx boundaries, rejected CSRF, failed-job cleanup and a clean retry",
         "file": "prod22.spec.ts",
         "status": "passed",
-        "durationMs": 16775
+        "durationMs": 11694
       }
     ]
   },
@@ -378,8 +379,9 @@
     "nextBuildDirRemoved": true
   },
   "notes": [
-    "SSH/operator CLI provisioning created the synthetic users; public registration stayed disabled.",
-    "External mail and music metadata catalogs were not contacted; media tools and test audio are synthetic."
+    "Operator CLI provisioning created the synthetic users; public registration stayed disabled.",
+    "External mail and music metadata catalogs were not contacted; media tools and test audio are synthetic.",
+    "Default PROD-10 rate limits were kept; tests honor bounded Retry-After responses for safe requests without replaying ordinary writes."
   ],
   "secretPolicy": "No credentials, cookies, tokens, Mongo URIs, media bytes or real user data are stored in this report."
 }

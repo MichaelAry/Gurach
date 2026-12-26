@@ -39,15 +39,17 @@ async function main() {
   const uri = process.env.PROD22_MONGODB_URI || process.env.MONGODB_URI;
   const database = process.env.PROD22_DATABASE || process.env.MONGO_APP_DATABASE || 'gurach';
   if (!uri) throw new Error('MongoDB URI is not configured for verification');
-  const allowed = new Set(['findOne', 'find', 'count', 'aggregate', 'insertMany']);
-  if (!allowed.has(query.op) || typeof query.collection !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(query.collection)) {
+  const allowed = new Set(['findOne', 'find', 'count', 'counts', 'aggregate', 'insertMany']);
+  const requiresCollection = query.op !== 'counts';
+  if (!allowed.has(query.op) || (requiresCollection
+      && (typeof query.collection !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(query.collection)))) {
     throw new Error('Unsupported verification query');
   }
   const client = new MongoClient(uri, { serverSelectionTimeoutMS: 5000, connectTimeoutMS: 5000 });
   try {
     await client.connect();
-    const collection = client.db(database).collection(query.collection);
-    const filter = revive(query.filter ?? {});
+    const collection = requiresCollection ? client.db(database).collection(query.collection) : null;
+    const filter = requiresCollection ? revive(query.filter ?? {}) : {};
     let result;
     if (query.op === 'findOne') {
       const options = {};
@@ -61,6 +63,13 @@ async function main() {
       result = await cursor.toArray();
     } else if (query.op === 'count') {
       result = await collection.countDocuments(filter);
+    } else if (query.op === 'counts') {
+      if (!Array.isArray(query.collections) || query.collections.length === 0 || query.collections.length > 50
+          || query.collections.some((name) => typeof name !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(name))) {
+        throw new Error('Invalid collection list');
+      }
+      result = {};
+      for (const name of query.collections) result[name] = await client.db(database).collection(name).countDocuments({});
     } else if (query.op === 'insertMany') {
       if (!Array.isArray(query.documents) || query.documents.length > 1000) throw new Error('Invalid seed batch');
       const inserted = await collection.insertMany(revive(query.documents), { ordered: true });
