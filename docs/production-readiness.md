@@ -1,6 +1,60 @@
 # Gurach. Подготовка к публичной эксплуатации
 
-Редакция 23.12.2026. **Решение по текущим снимкам — запуск отложить.** [Проверка проекта](execution/acceptance-report.md) показывает незавершённое сведение версий, ошибки CI и предупреждения по зависимостям. Доказательств восстановления актуальной версии сервиса и приёмки целевого окружения пока нет.
+**Историческая редакция 23.12.2026 (архив).** [Отчёт проверки](execution/acceptance-report.md) фиксировал тогдашнее незавершённое сведение версий, ошибки CI и предупреждения по зависимостям; он не описывает текущий срез и не является указанием начинать с GUR-01.
+
+**Текущий срез — 26.12.2026, ревизия `819c667d`.** Запуск не подтверждён: из 26 карточек PROD 10 имеют статус `done` (локальная реализация и применимые проверки), 14 — `blocked` внешними условиями, PROD-22 и PROD-23 — `todo`. Актуальные статусы ведутся только в [единой очереди](improvement-backlog.md#очередь), подробные записи — в [журнале](improvement-backlog.md#журнал-очереди). Ниже — [краткая сводка](#prod-summary-819c667d); исходные требования и критерии карточек сохранены после неё без изменений.
+
+<a id="prod-summary-819c667d"></a>
+## Краткая сводка проверок PROD на 819c667d
+
+**Срез:** 26.12.2026, `819c667d`. **Итог:** запуск не подтверждён. Сводка суммирует записи журнала очереди и карточек, не вводит новых результатов и не заменяет доказательства. `done` означает выполнение локальной реализации и применимых локальных проверок, а не готовность production-площадки. Внешние площадки, реальные данные, доставка, тарифы и подписанные учения не имитировались.
+
+| Статус | Карточки | Что подтверждено на срезе |
+|---|---|---|
+| `done` | [PROD-01](#prod-01), [PROD-04](#prod-04), [PROD-09](#prod-09), [PROD-10](#prod-10), [PROD-11](#prod-11), [PROD-12](#prod-12), [PROD-14](#prod-14), [PROD-15](#prod-15), [PROD-16](#prod-16), [PROD-17](#prod-17) | Зависимости и локальные проверки, изолированный стенд, доступ/CSP/CORS, общие лимиты, роли MongoDB и миграции, границы медиа, очередь/квоты, прокси-выдача и согласование кешей. Остаточные ограничения и свидетельства — в карточках и журнале. |
+| `blocked` | [PROD-02](#prod-02), [PROD-03](#prod-03), [PROD-05](#prod-05), [PROD-06](#prod-06), [PROD-07](#prod-07), [PROD-08](#prod-08), [PROD-13](#prod-13), [PROD-18](#prod-18), [PROD-19](#prod-19), [PROD-20](#prod-20), [PROD-21](#prod-21), [PROD-24](#prod-24), [PROD-25](#prod-25), [PROD-26](#prod-26) | Локальная часть и синтетические проверки подготовлены по карточкам, но не хватает внешнего решения, доступа, площадки, реальной доставки, бюджета или подписанного учения. |
+| `todo` | [PROD-22](#prod-22), [PROD-23](#prod-23) | Сквозная проверка реального стека и полная интерфейсная/браузерная приёмка не выполнены. |
+
+### Внешние решения и зависимости
+
+Все решения [`DEC-01`](operations/service-baseline.md#dec-01)–[`DEC-15`](operations/service-baseline.md#dec-15) в [реестре решений](operations/service-baseline.md) остаются **не утверждёнными**. Конкретные внешние рычаги, без которых нельзя снимать соответствующие блокеры:
+
+| Внешнее решение или зависимость | Карточки | Решение владельца |
+|---|---|---|
+| Поимённо назначить владельцев ролей и заместителей; утвердить поддержку, дежурства, каналы и сроки реакции | PROD-03, 06–08, 13, 18, 24–26 | [`DEC-02`](operations/service-baseline.md#dec-02), [`DEC-12`](operations/service-baseline.md#dec-12) |
+| Определить юрисдикцию, аудиторию/возраст, лицензии, публичные правила, жалобы/апелляции и модерацию | PROD-21, PROD-23 | [`DEC-01`](operations/service-baseline.md#dec-01), [`DEC-15`](operations/service-baseline.md#dec-15) |
+| Утвердить SLO/цели задержек, профиль измерений, RPO/RTO, хранение и независимые копии, подписанта учений | PROD-03, 13, 18–20, 26 | [`DEC-03`](operations/service-baseline.md#dec-03), [`DEC-04`](operations/service-baseline.md#dec-04), [`DEC-05`](operations/service-baseline.md#dec-05) |
+| Утвердить производственный профиль/ёмкость, месячный бюджет, валюту, тарифы и допустимую стоимость часа | PROD-03, 19, 20 | [`DEC-06`](operations/service-baseline.md#dec-06), [`DEC-07`](operations/service-baseline.md#dec-07) |
+| Определить сроки хранения/удаление/экспорт данных, шифрование и KMS, политику медиа, карантина и внешних обращений | PROD-06, 07, 13, 21 | [`DEC-08`](operations/service-baseline.md#dec-08)–[`DEC-10`](operations/service-baseline.md#dec-10) |
+| Выбрать managed-сервисы и регион, общие лимиты/кеш или ограничить одной репликой; утвердить право остановки и возобновления | PROD-17, PROD-22, SCALE | [`DEC-11`](operations/service-baseline.md#dec-11), [`DEC-13`](operations/service-baseline.md#dec-13) |
+| Принять поддерживаемые браузеры/устройства, офлайн-кеш и правила очистки локальных данных | PROD-16, 21, 23 | [`DEC-14`](operations/service-baseline.md#dec-14) |
+| Внешние доступы и площадки: реальные DNS/ACME/firewall, production KMS/менеджер секретов, разрешённый получатель/адаптер восстановления, защищённое GitHub Environment/registry с attestations, чистые Windows/Ubuntu ВМ и целевой staging/production для учений и backup/restore | PROD-02, 05–08, 13, 18, 22–26 | Отдельного `DEC` нет: нужны доступ, стенд и ответственный интегратор; ссылки на условия — в карточках. |
+
+### Команды локальной приёмки
+
+Из корня репозитория; перед запуском установить зависимости (`npm ci --prefix client`, `npm ci --prefix server`) и подготовить Docker/медиа-инструменты по [руководству разработчика](development.md#проверки-и-ci). Команды работают с синтетическими/одноразовыми данными и не заменяют внешние учения и production-приёмку; ожидаемые артефакты и ограничения — в карточках и журнале.
+
+| Область | Команды |
+|---|---|
+| Базовая сверка | `node scripts/check-prod03.mjs`; `git diff --check` |
+| Тесты, типы, lint, сборка | `npm test --prefix server`; `npm test --prefix client`; `npm run typecheck --prefix server`; `npm run typecheck --prefix client`; `npm run lint --prefix server`; `npm run lint --prefix client`; `npm run build --prefix server`; `npm run build --prefix client`; `npm run test:isolated --prefix server` |
+| Стенд, прокси и TLS | `node --test scripts/stand-config.test.mjs`; `node scripts/verify-ingress.mjs`; `node scripts/stand.mjs up --name <id> [--mode tls]`; `node scripts/stand.mjs verify --name <id>`; `node scripts/stand.mjs destroy --name <id>` |
+| Поставка, установщики и выпуск | `node scripts/supply-chain.mjs check`; `node --test scripts/supply-chain.test.mjs`; `node scripts/verify-installers.mjs`; `node scripts/verify-release.mjs`; `node scripts/release-stand.mjs` |
+| Наблюдаемость, учения и решение | `node scripts/verify-observability-profile.mjs`; `node scripts/verify-operations.mjs`; `node scripts/operations-drills.mjs --json`; `node scripts/release-decision.mjs --decision <fixture.json>`; `node scripts/prod26-stand-drills.mjs --name <id> --report <path>` |
+| Кеш, медиа и профиль | `npm run check:cache-replicas --prefix server`; `node scripts/verify-media-delivery.mjs --require-browser`; `node scripts/verify-profile-evidence.mjs` |
+
+<a id="prod-summary-after-22-23"></a>
+### Актуализация после PROD-22/23
+
+На срезе `819c667d` [`PROD-22`](#prod-22) и [`PROD-23`](#prod-23) имеют статус `todo`; место ниже намеренно оставлено незаполненным для обновления после их выполнения и приложенных свидетельств.
+
+- Дата, ревизия/SHA и ссылка на отчёт: _не заполнено_
+- PROD-22, сквозной стек и сценарии: _не выполнено_
+- PROD-23, браузеры/устройства/доступность: _не выполнено_
+- Новые внешние решения, исключения и сроки: _не заполнено_
+- Итог для запуска и обновление статусов в [очереди](improvement-backlog.md#очередь): _не заполнено_
+
+---
 
 Здесь описаны требования к заданиям PROD из [единой очереди](improvement-backlog.md#очередь). Статус меняется только там. Базовый сценарий — доступный из интернета сервис с гостевым прослушиванием, аккаунтами по приглашению или через оператора и загрузкой пользовательских файлов. Самостоятельная регистрация остаётся выключенной. Для локального настольного варианта отдельно действует [инструкция установки](installation.md).
 
