@@ -48,10 +48,15 @@ const alertEnvelopes = [];
 const touchedContainers = [];
 let activeSecrets = [];
 let standState = null;
-let standCreated = false;
+let ownStandId = null;
+let ownStandCreatedByUs = false;
+let standNameAvailableBeforeStart = false;
 let temporaryNodeBaseTag = null;
+let baseImagePolicy = null;
+let migrationRegistry = null;
 let standStateDir = path.join(root, '.local', 'stand', standName);
 let preexistingContainerIds = [];
+let preexistingStandContainerIds = [];
 let report = null;
 let failure = null;
 
@@ -185,46 +190,235 @@ function sha256(value) {
   return createHash('sha256').update(value).digest('hex');
 }
 
-function ensureExactNodeBaseImage() {
-  const version = readFileSync(path.join(root, '.node-version'), 'utf8').trim();
-  const exact = `node:${version}-bookworm-slim`;
-  const present = run('docker', ['image', 'inspect', exact], { allowFailure: true, timeoutMs: 30_000 });
-  if (present.status === 0) return { tag: exact, tagCreated: false };
-  // Do not pull from a registry. Reuse an already-local Node image with the exact version.
+function parseEnvFile(filePath) {
+  return parseEnv(readFileSync(filePath, 'utf8'));
+}
+
+function readMigrationRegistry() {
+  const relative = 'server/src/scripts/migrations/registry.ts';
+  const source = readFileSync(path.join(root, relative), 'utf8');
+  const match = /export const migrationDefinitions\s*:\s*readonly MigrationDefinition\[\]\s*=\s*\[([\s\S]*?)\];/.exec(source);
+  if (!match) throw new Error(`Cannot read migrationDefinitions array from ${relative}`);
+  const symbols = match[1].split(',').map((item) => item.trim()).filter(Boolean);
+  if (symbols.length === 0 || symbols.some((item) => !/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(item))) {
+    throw new Error(`Unrecognised migrationDefinitions entries in ${relative}`);
+  }
+  if (new Set(symbols).size !== symbols.length) throw new Error(`Duplicate migrationDefinitions entries in ${relative}`);
+  return { file: relative, entries: symbols.length, symbols };
+}
+
+function readMongoImageFromStandCompose() {
+  const relative = 'deploy/stand/compose.yml';
+  const lines = readFileSync(path.join(root, relative), 'utf8').split(/\r?\n/);
+  let inMongo = false;
+  let rawImage = null;
+  for (const line of lines) {
+    if (/^  mongodb:\s*$/.test(line)) { inMongo = true; continue; }
+    if (inMongo && /^  [a-z0-9_-]+:\s*$/.test(line)) break;
+    if (!inMongo) continue;
+    const match = /^\s{4}image:\s*(.+?)\s*$/.exec(line);
+    if (match) { rawImage = match[1].replace(/^["']|["']$/g, ''); break; }
+  }
+  if (!rawImage) throw new Error(`Cannot read mongodb.image from ${relative}`);
+  const fallback = /^\$\{[A-Z0-9_]+:-([^}]+)\}$/.exec(rawImage);
+  return { raw: rawImage, resolved: fallback ? fallback[1] : rawImage };
+}
+
+function findLocalNodeImage(version) {
   const images = run('docker', ['image', 'ls', '-aq', '--no-trunc'], { timeoutMs: 30_000 }).stdout
     .trim().split(/\s+/).filter(Boolean);
-  const unique = [...new Set(images)];
-  for (const imageId of unique) {
-    const inspected = run('docker', ['image', 'inspect', imageId, '--format', '{{json .Config.Env}}\n{{json .Config.Cmd}}'], { allowFailure: true, timeoutMs: 15_000 });
+  for (const imageId of [...new Set(images)]) {
+    const inspected = run('docker', ['image', 'inspect', imageId, '--format', '{{json .Config.Env}}\n{{json .Config.Cmd}}\n{{json .RepoTags}}'], {
+      allowFailure: true, timeoutMs: 15_000,
+    });
     if (inspected.status !== 0) continue;
-    const [envLine = '', cmdLine = ''] = inspected.stdout.trim().split(/\r?\n/);
+    const [envLine = '', cmdLine = '', tagsLine = '[]'] = inspected.stdout.trim().split(/\r?\n/);
     let envValues = [];
     let command = [];
+    let repoTags = [];
     try { envValues = JSON.parse(envLine); } catch { continue; }
     try { command = JSON.parse(cmdLine); } catch { continue; }
+    try { repoTags = JSON.parse(tagsLine); } catch { repoTags = []; }
     if (Array.isArray(envValues) && envValues.includes(`NODE_VERSION=${version}`) &&
         Array.isArray(command) && command.length === 1 && command[0] === 'node') {
-      run('docker', ['tag', imageId, exact], { timeoutMs: 30_000 });
-      temporaryNodeBaseTag = { tag: exact, imageId };
-      log(`created temporary local tag ${exact} from local Node base image ${imageId.slice(0, 12)} (no registry access)`);
-      return { tag: exact, tagCreated: true, sourceImageId: imageId.slice(0, 12) };
+      return { imageId, repoTags: Array.isArray(repoTags) ? repoTags : [] };
     }
   }
-  throw new Error(`Local base image ${exact} is unavailable and no matching local Node image was found; refusing network pull`);
+  return null;
+}
+
+function resolveBaseImagePolicy() {
+  const version = readFileSync(path.join(root, '.node-version'), 'utf8').trim();
+  if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('.node-version is not a semantic version');
+  const baseEnvPath = path.join(root, 'deploy', 'base-images.env');
+  const baseEnvPresent = existsSync(baseEnvPath);
+  let nodePolicyRef = `node:${version}-bookworm-slim`;
+  let mongoPolicyRef = null;
+  let policySource = '.node-version + deploy/stand/compose.yml';
+  if (baseEnvPresent) {
+    const baseEnv = parseEnvFile(baseEnvPath);
+    const nodeMatch = /^(node:[^@\s]+)@(sha256:[0-9a-f]{64})$/.exec(baseEnv.GURACH_NODE_IMAGE ?? '');
+    const mongoMatch = /^(mongo)@(sha256:[0-9a-f]{64})$/.exec(baseEnv.GURACH_MONGO_IMAGE ?? '');
+    if (!nodeMatch) throw new Error('deploy/base-images.env GURACH_NODE_IMAGE must be a digest-pinned node reference');
+    if (!mongoMatch) throw new Error('deploy/base-images.env GURACH_MONGO_IMAGE must be a digest-pinned mongo reference');
+    if (!nodeMatch[1].startsWith(`node:${version}-`)) {
+      throw new Error(`deploy/base-images.env node version does not match .node-version ${version}`);
+    }
+    nodePolicyRef = baseEnv.GURACH_NODE_IMAGE;
+    mongoPolicyRef = baseEnv.GURACH_MONGO_IMAGE;
+    policySource = 'deploy/base-images.env';
+  }
+  const composeMongo = readMongoImageFromStandCompose();
+  if (!/^mongo@sha256:[0-9a-f]{64}$/.test(composeMongo.resolved)) {
+    throw new Error('deploy/stand/compose.yml mongodb image must be pinned by sha256 digest');
+  }
+  if (mongoPolicyRef && composeMongo.resolved !== mongoPolicyRef) {
+    throw new Error('deploy/stand/compose.yml mongodb digest does not match deploy/base-images.env GURACH_MONGO_IMAGE');
+  }
+  if (!mongoPolicyRef) mongoPolicyRef = composeMongo.resolved;
+
+  const dockerfiles = ['deploy/Dockerfile.api', 'deploy/Dockerfile.client'];
+  const nodeArgRefs = [];
+  for (const relative of dockerfiles) {
+    const text = readFileSync(path.join(root, relative), 'utf8');
+    for (const match of text.matchAll(/^ARG\s+NODE_IMAGE=(\S+)/gm)) nodeArgRefs.push(match[1]);
+  }
+  let nodeBuildRef = `node:${version}-bookworm-slim`;
+  let nodeBuildDigestPinned = false;
+  if (nodeArgRefs.length > 0) {
+    const unique = [...new Set(nodeArgRefs)];
+    if (unique.length !== 1) throw new Error('Dockerfiles disagree on default NODE_IMAGE');
+    if (!/^node:[^@\s]+@sha256:[0-9a-f]{64}$/.test(unique[0])) {
+      throw new Error('Dockerfile NODE_IMAGE default must be pinned by sha256 digest (PROD-02)');
+    }
+    if (baseEnvPresent && unique[0] !== nodePolicyRef) {
+      throw new Error('Dockerfile NODE_IMAGE digest does not match deploy/base-images.env GURACH_NODE_IMAGE');
+    }
+    nodeBuildRef = unique[0];
+    nodeBuildDigestPinned = true;
+    if (!baseEnvPresent) policySource = 'Dockerfile NODE_IMAGE';
+  } else if (baseEnvPresent) {
+    const nodeTag = nodePolicyRef.split('@')[0];
+    if (nodeTag !== `node:${version}-bookworm-slim`) {
+      throw new Error('deploy/base-images.env node tag does not match .node-version');
+    }
+  }
+
+  const mongoInspect = run('docker', ['image', 'inspect', mongoPolicyRef], { allowFailure: true, timeoutMs: 30_000 });
+  if (mongoInspect.status !== 0) {
+    throw new Error(`Local pinned MongoDB image ${mongoPolicyRef} is unavailable; refusing network pull`);
+  }
+  const nodeInspect = run('docker', ['image', 'inspect', nodeBuildRef], { allowFailure: true, timeoutMs: 30_000 });
+  let nodeTagCreated = false;
+  if (nodeInspect.status !== 0) {
+    const localNode = findLocalNodeImage(version);
+    if (!localNode) {
+      throw new Error(`Local Node base image ${nodeBuildRef} is unavailable and no local Node ${version} image exists; refusing network pull`);
+    }
+    if (nodeBuildDigestPinned) {
+      throw new Error(`Local digest-pinned Node base image ${nodeBuildRef} is unavailable; refusing network pull or tag substitution`);
+    }
+    run('docker', ['tag', localNode.imageId, nodeBuildRef], { timeoutMs: 30_000 });
+    const sourceTagsBefore = localNode.repoTags.filter((tag) => tag !== nodeBuildRef);
+    temporaryNodeBaseTag = {
+      tag: nodeBuildRef,
+      imageId: localNode.imageId,
+      removable: sourceTagsBefore.length > 0,
+    };
+    nodeTagCreated = true;
+    log(`created temporary local tag ${nodeBuildRef} from local Node base image ${localNode.imageId.slice(0, 12)} (no registry access)`);
+  }
+  const nodeFinalTags = run('docker', ['image', 'inspect', nodeBuildRef, '--format', '{{json .RepoTags}}'], { allowFailure: true, timeoutMs: 15_000 });
+  let nodeRepoDigests = [];
+  try {
+    const nodeInfo = run('docker', ['image', 'inspect', nodeBuildRef, '--format', '{{json .RepoDigests}}'], { allowFailure: true, timeoutMs: 15_000 });
+    nodeRepoDigests = nodeInfo.status === 0 ? JSON.parse(nodeInfo.stdout) : [];
+  } catch { nodeRepoDigests = []; }
+  return {
+    source: policySource,
+    baseEnvPresent,
+    version,
+    nodePolicyRef: baseEnvPresent || nodeBuildDigestPinned ? nodePolicyRef : nodeBuildRef,
+    nodeBuildRef,
+    nodeBuildDigestPinned: nodeBuildDigestPinned || nodeBuildRef.includes('@sha256:'),
+    mongoPolicyRef,
+    mongoComposeMatchesPolicy: composeMongo.resolved === mongoPolicyRef,
+    localPinnedImages: {
+      node: nodeBuildDigestPinned,
+      mongo: true,
+    },
+    nodeTagCreatedTemporarily: nodeTagCreated,
+    nodeRepoDigests,
+    nodeFinalTags: nodeFinalTags.status === 0 ? JSON.parse(nodeFinalTags.stdout) : [],
+    nodeVersionInUse: version,
+  };
 }
 
 function cleanupTemporaryNodeTag() {
-  if (!temporaryNodeBaseTag) return { removed: false };
-  const { tag, imageId } = temporaryNodeBaseTag;
+  if (!temporaryNodeBaseTag) return { removed: false, reason: 'no temporary tag created' };
+  const { tag, imageId, removable } = temporaryNodeBaseTag;
   const current = run('docker', ['image', 'inspect', tag, '--format', '{{.Id}}'], { allowFailure: true, timeoutMs: 15_000 });
   if (current.status !== 0) return { removed: false, reason: 'tag already absent' };
-  // The tag is only safe to remove while it still points at the exact image we tagged.
   if (current.stdout.trim() !== imageId && !imageId.startsWith(current.stdout.trim())) {
     return { removed: false, reason: 'tag no longer points at the temporary image' };
+  }
+  if (!removable) {
+    temporaryNodeBaseTag = null;
+    return { removed: false, retained: true, reason: 'source local base image had no other tag; retaining alias to avoid deleting it' };
   }
   const removed = run('docker', ['rmi', tag], { allowFailure: true, timeoutMs: 30_000 });
   temporaryNodeBaseTag = null;
   return removed.status === 0 ? { removed: true } : { removed: false, reason: 'docker rmi failed' };
+}
+
+function loadAlertContract() {
+  const schemaRef = 'docs/operations/alert-envelope.schema.json';
+  const runbookRef = 'docs/operations/incident-response.md';
+  let schemaText;
+  let runbookText;
+  try { schemaText = readFileSync(path.join(root, schemaRef), 'utf8'); } catch {
+    throw new Error(`Required local alert contract file is missing: ${schemaRef}`);
+  }
+  try { runbookText = readFileSync(path.join(root, runbookRef), 'utf8'); } catch {
+    throw new Error(`Required local runbook file is missing: ${runbookRef}`);
+  }
+  let schema;
+  try { schema = JSON.parse(schemaText); } catch { throw new Error(`${schemaRef} is not valid JSON`); }
+  return { schemaRef, runbookRef, schema, runbookText, schemaSha256: sha256(schemaText), runbookSha256: sha256(runbookText) };
+}
+
+function assertStandNameAvailable() {
+  const ingressDir = path.join(root, '.local', 'ingress', standName);
+  if (existsSync(standStateDir) || existsSync(ingressDir)) {
+    throw new Error(`Stand name "${standName}" is already in use by an existing state directory; refusing to reuse or delete it`);
+  }
+  const probes = [
+    ['containers by label', ['ps', '-aq', '--filter', `label=gurach.stand.name=${standName}`]],
+    ['containers by name', ['ps', '-aq', '--filter', `name=^/gurach-stand-${standName}-`]],
+    ['volumes by label', ['volume', 'ls', '-q', '--filter', `label=gurach.stand.name=${standName}`]],
+    ['networks by label', ['network', 'ls', '-q', '--filter', `label=gurach.stand.name=${standName}`]],
+    ['images by label', ['image', 'ls', '-aq', '--filter', `label=gurach.stand.name=${standName}`]],
+  ];
+  for (const [label, args] of probes) {
+    const result = run('docker', args, { allowFailure: true, timeoutMs: 30_000 });
+    if (result.status !== 0) throw new Error(`Cannot verify stand name availability (${label})`);
+    if (result.stdout.trim().length > 0) {
+      throw new Error(`Stand name "${standName}" already exists in Docker (${label}); refusing to reuse or delete it`);
+    }
+  }
+}
+
+function assertOwnIdentityUnchanged() {
+  if (!ownStandId || !standState) throw new Error('Own stand identity is not established');
+  const stateFile = path.join(standStateDir, 'state.json');
+  let persisted;
+  try { persisted = JSON.parse(readFileSync(stateFile, 'utf8')); } catch {
+    throw new Error('Own stand state file is missing or unreadable; refusing further operations');
+  }
+  if (persisted.name !== standName || persisted.id !== ownStandId ||
+      persisted.project !== standState.project || persisted.network !== standState.network) {
+    throw new Error('Own stand id/name/network changed; refusing further operations');
+  }
 }
 
 function readState() {
@@ -239,6 +433,7 @@ function readState() {
 }
 
 function ownedContainer(service) {
+  assertOwnIdentityUnchanged();
   const roles = { api: 'api', mongodb: 'database', client: 'web', setup: 'setup' };
   const expectedRole = roles[service];
   assert.ok(expectedRole, `unexpected service ${service}`);
@@ -253,7 +448,7 @@ function ownedContainer(service) {
     if (labels['com.docker.compose.service'] !== service) continue;
     if (labels['com.docker.compose.project'] !== standState.project ||
         labels['gurach.stand.name'] !== standName ||
-        labels['gurach.stand.id'] !== standState.id ||
+        labels['gurach.stand.id'] !== ownStandId ||
         labels['gurach.stand.managed'] !== 'true' ||
         labels['gurach.stand.role'] !== expectedRole) {
       throw new Error(`Refusing to operate on container for ${service}: ownership labels do not match stand ${standName}`);
@@ -296,19 +491,6 @@ function mongoEval(script) {
   const lines = result.stdout.trim().split(/\r?\n/).filter(Boolean);
   assert.ok(lines.length > 0, 'mongosh returned no output');
   return JSON.parse(lines.at(-1));
-}
-
-function loadAlertContract() {
-  const schemaRef = '9933dec9:docs/operations/alert-envelope.schema.json';
-  const runbookRef = '9933dec9:docs/operations/incident-response.md';
-  const schemaResult = run('git', ['show', schemaRef], { timeoutMs: 15_000 });
-  const runbookResult = run('git', ['show', runbookRef], { timeoutMs: 15_000 });
-  return {
-    schemaRef,
-    runbookRef,
-    schema: JSON.parse(schemaResult.stdout),
-    runbookText: runbookResult.stdout,
-  };
 }
 
 function validateAlertEnvelope(alert, schema, runbookText) {
@@ -799,22 +981,45 @@ async function scenarioCombinedStop(seed, contract) {
 }
 
 async function main() {
-  if (existsSync(standStateDir)) throw new Error(`Stand ${standName} already exists; refusing to reuse or overwrite it`);
   assert.equal(run('docker', ['info'], { timeoutMs: 20_000 }).status, 0);
   run('docker', ['compose', 'version'], { timeoutMs: 20_000 });
+  assertStandNameAvailable();
+  standNameAvailableBeforeStart = true;
   preexistingContainerIds = run('docker', ['ps', '-aq'], { timeoutMs: 30_000 }).stdout.trim().split(/\s+/).filter(Boolean);
+  preexistingStandContainerIds = run('docker', ['ps', '-aq', '--filter', 'label=gurach.stand.managed=true'], { timeoutMs: 30_000 }).stdout.trim().split(/\s+/).filter(Boolean);
   const contract = loadAlertContract();
-  log(`unique stand ${standName} (direct loopback mode); loading PROD-26 alert contract from ${contract.schemaRef}`);
+  migrationRegistry = readMigrationRegistry();
+  log(`unique stand ${standName} (direct loopback mode); loading local PROD-26 contract ${contract.schemaRef} and registry (${migrationRegistry.entries} migrations)`);
 
-  ensureExactNodeBaseImage();
+  baseImagePolicy = resolveBaseImagePolicy();
+  log(`base images: node=${baseImagePolicy.nodeBuildRef}, mongo=${baseImagePolicy.mongoPolicyRef} (${baseImagePolicy.source}; no registry pull)`);
   log('starting isolated stand (own unique images/volumes/network only)');
-  standCreated = true;
-  const up = runNode('scripts/stand.mjs', ['up', '--name', standName], { timeoutMs: 15 * 60_000 });
+  ownStandCreatedByUs = true;
+  const upStartedAt = Date.now();
+  let up;
+  try {
+    up = runNode('scripts/stand.mjs', ['up', '--name', standName], { timeoutMs: 15 * 60_000 });
+  } catch (error) {
+    const stateFile = path.join(standStateDir, 'state.json');
+    if (existsSync(stateFile) && standNameAvailableBeforeStart) {
+      try {
+        const created = JSON.parse(readFileSync(stateFile, 'utf8'));
+        if (created.name === standName && created.project === `gurach-stand-${standName}`) ownStandId = created.id;
+      } catch { /* leave ownStandId unset; cleanup will refuse */ }
+    }
+    throw error;
+  }
   phases.push({ phase: 'stand-up', durationMs: up.durationMs, status: 'pass' });
   standState = readState();
   assert.equal(standState.mode, 'direct');
   assert.equal(standState.project, `gurach-stand-${standName}`);
   assert.equal(standState.network, `gurach-stand-${standName}_stand`);
+  const stateMtime = statSync(path.join(standStateDir, 'state.json')).mtimeMs;
+  if (stateMtime < upStartedAt - 2000) {
+    throw new Error('Stand state pre-dates this drill; refusing to adopt an existing stand');
+  }
+  ownStandId = standState.id;
+  assertOwnIdentityUnchanged();
 
   const envText = readFileSync(standState.envFile, 'utf8');
   assert.equal(statSync(standState.envFile).mode & 0o777, 0o600);
@@ -828,7 +1033,18 @@ async function main() {
   try { verifyBeforeJson = JSON.parse(verifyBefore.stdout); } catch { throw new Error(`stand verify before drill returned invalid JSON (exit=${verifyBefore.status})`); }
   assert.equal(verifyBeforeJson.ok, true, `stand verify failed before drill: ${verifyBeforeJson.checks.filter((c) => !c.ok).map((c) => c.name).join('; ')}`);
   phases.push({ phase: 'stand-verify-before', durationMs: verifyBefore.durationMs, checks: verifyBeforeJson.checks.length, failed: verifyBeforeJson.checks.filter((c) => !c.ok).length });
-  log(`stand verified (${verifyBeforeJson.checks.length} checks); seeding synthetic data`);
+  const migrationState = mongoEval(`
+    const app = db.getSiblingDB('gurach');
+    const rows = app.getCollection('_gurach_migration_state').find({}, { _id: 1, status: 1, migrationVersion: 1 }).toArray();
+    print(JSON.stringify({ rows: rows.map((row) => ({ id: String(row._id), status: row.status, version: row.migrationVersion })) }));
+  `);
+  const completedMigrations = migrationState.rows.filter((row) => row.status === 'completed').length;
+  assert.equal(migrationState.rows.length, migrationRegistry.entries,
+    `stand migration records (${migrationState.rows.length}) do not match current registry (${migrationRegistry.entries})`);
+  assert.equal(completedMigrations, migrationRegistry.entries,
+    `completed stand migrations (${completedMigrations}) do not match current registry (${migrationRegistry.entries})`);
+  assert.equal(new Set(migrationState.rows.map((row) => row.id)).size, migrationRegistry.entries, 'duplicate migration records in stand');
+  log(`stand verified (${verifyBeforeJson.checks.length} checks, ${completedMigrations}/${migrationRegistry.entries} registry migrations); seeding synthetic data`);
 
   const seed = await loginAndSeed();
   activeSecrets.push(seed.token);
@@ -851,6 +1067,7 @@ async function main() {
   results.push(await scenarioCombinedStop(seed, contract));
   scenarios.push(...results);
 
+  assertOwnIdentityUnchanged();
   const envAfter = readFileSync(standState.envFile, 'utf8');
   assert.equal(sha256(envAfter), seed.envHash, 'stand.env changed during drill');
   const verifyAfter = runNode('scripts/stand.mjs', ['verify', '--name', standName, '--json'], { timeoutMs: 120_000, allowFailure: true });
@@ -878,12 +1095,31 @@ async function main() {
     stand: {
       name: standState.name,
       id: standState.id,
+      idUnchanged: true,
       project: standState.project,
       network: standState.network,
       mode: standState.mode,
       envFileMode: statSync(standState.envFile).mode & 0o777,
       envUnchanged: true,
       containerIds: baselineContainerIds,
+    },
+    migrations: {
+      registryFile: migrationRegistry.file,
+      expectedFromRegistry: migrationRegistry.entries,
+      recordsInStand: migrationState.rows.length,
+      completed: completedMigrations,
+      allCompleted: completedMigrations === migrationRegistry.entries && migrationState.rows.length === migrationRegistry.entries,
+    },
+    baseImages: {
+      source: baseImagePolicy.source,
+      baseEnvPresent: baseImagePolicy.baseEnvPresent,
+      nodePolicyRef: baseImagePolicy.nodePolicyRef,
+      nodeBuildRef: baseImagePolicy.nodeBuildRef,
+      nodeBuildDigestPinned: baseImagePolicy.nodeBuildDigestPinned,
+      mongoPolicyRef: baseImagePolicy.mongoPolicyRef,
+      mongoComposeMatchesPolicy: baseImagePolicy.mongoComposeMatchesPolicy,
+      localPinnedImages: baseImagePolicy.localPinnedImages,
+      nodeTagCreatedTemporarily: baseImagePolicy.nodeTagCreatedTemporarily,
     },
     data: {
       syntheticTrackId: seed.trackId,
@@ -897,6 +1133,9 @@ async function main() {
     alertContract: {
       schemaRef: contract.schemaRef,
       runbookRef: contract.runbookRef,
+      source: 'current-tree',
+      schemaSha256: contract.schemaSha256,
+      runbookSha256: contract.runbookSha256,
       schemaId: contract.schema.$id,
       schemaVersion: 1,
       validatedEnvelopes: alertEnvelopes.length,
@@ -913,39 +1152,68 @@ async function main() {
 }
 
 function cleanupStand() {
-  const result = { attempted: false, destroyed: false, stateRemoved: null, ownContainers: null, ownVolumes: null, ownNetworks: null, ownImages: null, foreignContainersStillPresent: null, temporaryNodeTag: null };
-  const stateFile = path.join(standStateDir, 'state.json');
-  let cleanupState = standState;
-  if (!cleanupState && existsSync(stateFile)) {
-    try { cleanupState = JSON.parse(readFileSync(stateFile, 'utf8')); } catch { cleanupState = null; }
-  }
-  if ((standCreated || existsSync(stateFile)) && cleanupState?.name === standName && !keepStand) {
+  const result = {
+    attempted: false,
+    destroyed: false,
+    stateRemoved: null,
+    ownContainers: null,
+    ownVolumes: null,
+    ownNetworks: null,
+    ownImages: null,
+    foreignStandContainersStillPresent: null,
+    foreignContainersPresentAtStart: preexistingContainerIds.length,
+    foreignContainersStillPresentCount: null,
+    temporaryNodeTag: null,
+    ownStandId,
+    idMatchedBeforeDestroy: null,
+  };
+  if (!ownStandCreatedByUs) {
+    result.skipped = true;
+    result.reason = 'stand was not created by this drill; refusing cleanup of an existing/foreign name';
+  } else if (!standNameAvailableBeforeStart) {
+    result.refused = true;
+    result.reason = 'preflight did not establish an unused stand name; refusing cleanup';
+    throw new Error('Refusing cleanup because the stand name was not proven unused before start');
+  } else if (keepStand) {
+    result.skippedForInspection = true;
+  } else if (!ownStandId) {
+    result.refused = true;
+    result.reason = 'own stand id was not established; refusing destroy';
+    throw new Error('Refusing cleanup because own stand id is unknown');
+  } else {
+    assertOwnIdentityUnchanged();
+    const stateFile = path.join(standStateDir, 'state.json');
+    let cleanupState;
+    try { cleanupState = JSON.parse(readFileSync(stateFile, 'utf8')); } catch {
+      throw new Error('Refusing cleanup: own stand state file is missing or unreadable');
+    }
+    if (cleanupState.name !== standName || cleanupState.id !== ownStandId || cleanupState.project !== standState.project) {
+      result.refused = true;
+      result.reason = 'own stand id/name changed; refusing destroy';
+      result.idMatchedBeforeDestroy = false;
+      throw new Error('Refusing cleanup: own stand id/name changed');
+    }
+    result.idMatchedBeforeDestroy = true;
     result.attempted = true;
-    log(`safe cleanup: destroying only stand ${standName}`);
+    log(`safe cleanup: destroying only own stand ${standName} (id ${ownStandId})`);
     const destroy = runNode('scripts/stand.mjs', ['destroy', '--name', standName], { timeoutMs: 180_000, allowFailure: true });
     result.destroyExitStatus = destroy.status;
     result.destroyDurationMs = destroy.durationMs;
     result.destroyed = destroy.status === 0;
     result.stateRemoved = !existsSync(standStateDir);
-    if (cleanupState?.id) {
-      const filter = `label=gurach.stand.id=${cleanupState.id}`;
-      result.ownContainers = run('docker', ['ps', '-aq', '--filter', filter], { allowFailure: true, timeoutMs: 30_000 }).stdout.trim().split(/\s+/).filter(Boolean).length;
-      result.ownVolumes = run('docker', ['volume', 'ls', '-q', '--filter', filter], { allowFailure: true, timeoutMs: 30_000 }).stdout.trim().split(/\s+/).filter(Boolean).length;
-      result.ownNetworks = run('docker', ['network', 'ls', '-q', '--filter', filter], { allowFailure: true, timeoutMs: 30_000 }).stdout.trim().split(/\s+/).filter(Boolean).length;
-      result.ownImages = run('docker', ['image', 'ls', '-aq', '--filter', filter], { allowFailure: true, timeoutMs: 30_000 }).stdout.trim().split(/\s+/).filter(Boolean).length;
-    }
+    const filter = `label=gurach.stand.id=${ownStandId}`;
+    result.ownContainers = run('docker', ['ps', '-aq', '--filter', filter], { allowFailure: true, timeoutMs: 30_000 }).stdout.trim().split(/\s+/).filter(Boolean).length;
+    result.ownVolumes = run('docker', ['volume', 'ls', '-q', '--filter', filter], { allowFailure: true, timeoutMs: 30_000 }).stdout.trim().split(/\s+/).filter(Boolean).length;
+    result.ownNetworks = run('docker', ['network', 'ls', '-q', '--filter', filter], { allowFailure: true, timeoutMs: 30_000 }).stdout.trim().split(/\s+/).filter(Boolean).length;
+    result.ownImages = run('docker', ['image', 'ls', '-aq', '--filter', filter], { allowFailure: true, timeoutMs: 30_000 }).stdout.trim().split(/\s+/).filter(Boolean).length;
     if (!result.destroyed || !result.stateRemoved || [result.ownContainers, result.ownVolumes, result.ownNetworks, result.ownImages].some((count) => count > 0)) {
       throw new Error(`Safe cleanup did not remove all owned stand resources (exit=${destroy.status}, stateRemoved=${result.stateRemoved})`);
     }
-  } else if (keepStand && cleanupState) {
-    result.skippedForInspection = true;
   }
-  if (preexistingContainerIds.length > 0) {
-    const after = new Set(run('docker', ['ps', '-aq'], { allowFailure: true, timeoutMs: 30_000 }).stdout.trim().split(/\s+/).filter(Boolean));
-    result.foreignContainersStillPresent = preexistingContainerIds.every((id) => after.has(id));
-  } else {
-    result.foreignContainersStillPresent = true;
-  }
+  const afterAll = new Set(run('docker', ['ps', '-aq'], { allowFailure: true, timeoutMs: 30_000 }).stdout.trim().split(/\s+/).filter(Boolean));
+  const afterStands = new Set(run('docker', ['ps', '-aq', '--filter', 'label=gurach.stand.managed=true'], { allowFailure: true, timeoutMs: 30_000 }).stdout.trim().split(/\s+/).filter(Boolean));
+  result.foreignStandContainersStillPresent = preexistingStandContainerIds.every((id) => afterStands.has(id));
+  result.foreignContainersStillPresentCount = preexistingContainerIds.filter((id) => afterAll.has(id)).length;
   result.temporaryNodeTag = cleanupTemporaryNodeTag();
   return result;
 }
