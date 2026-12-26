@@ -21,6 +21,7 @@
     "test:debug": "vitest --inspect-brk --no-file-parallelism",
     "test:e2e": "npm run test:integration",
     "test:isolated": "node ../scripts/test-db.mjs",
+    "check:cache-replicas": "node ../scripts/check-cache-replicas.mjs",
     "typecheck": "tsc --noEmit --incremental false",
     "tools:build": "tsc -p tsconfig.tools.json",
     "tools:check-config": "npm run tools:build && node .tools/src/scripts/check-config.js",

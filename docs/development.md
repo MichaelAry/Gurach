@@ -441,12 +441,20 @@ npm run contracts:check --prefix server
 API_URL=http://127.0.0.1:5000 npm run build --prefix client
 npm run test:isolated --prefix server
 node scripts/verify-ingress.mjs
+npm run check:cache-replicas --prefix server
 (cd client && npx playwright install --with-deps chromium)
 env -u API_URL CI=1 npm run test:e2e --prefix client
 env -u API_URL CI=1 npm run test:e2e:https --prefix client
 ```
 
 Дополнительно типы клиента сверяются командой `npm run api:check --prefix client`.
+`check:cache-replicas` требует Docker и локально доступный образ Mongo из
+`test:isolated`; скрипт сам собирает проект во временные каталоги через
+`mkdtemp`, выделяет свободные loopback-порты, поднимает две production-реплики
+Next с разными кешами, Nest, одноразовую Mongo и локальный прокси для обрыва
+ответа, ограничивает сборку одним воркером и память процессов, а затем всё
+убирает. Подробности и список 57 проверок —
+[согласование кешей](implementation/cache-consistency.md#воспроизводимая-проверка-реплик).
 `test:isolated` требует Docker, media-тесты — FFmpeg/ffprobe. Playwright smoke
 сам запускает fixture API на `5300` и Next на `3200`; это не проверка живой Mongo
 или реального Nest. Не задавайте внешний `API_URL` при запуске этого smoke.

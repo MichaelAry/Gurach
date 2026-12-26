@@ -21,6 +21,7 @@
 /.next/
 /.next-e2e/
 /.next-e2e*/
+/.next-cache-replicas*/
 /out/
 
 # production
