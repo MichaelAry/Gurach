@@ -104,7 +104,6 @@ describe('POST /tracks disk staging (Mongo integration)', () => {
     mediaValidator = app.get(MediaValidatorService);
     stagingService = app.get(StagingService);
     database = app.get(getConnectionToken()).db as Db;
-    await app.get<Model<Track>>(getModelToken(Track.name)).createIndexes();
     trackOperations();
   }, 30_000);
 

@@ -273,13 +273,17 @@ async function startDisposableMongo() {
   const rootPassword = randomBytes(36).toString('base64url');
   const appUser = 'gurach_test_app';
   const appPassword = randomBytes(36).toString('base64url');
-  secretsToRedact.push(rootPassword, appPassword);
+  const migratorUser = 'gurach_test_migrator';
+  const migratorPassword = randomBytes(36).toString('base64url');
+  secretsToRedact.push(rootPassword, appPassword, migratorPassword);
   writeFilePrivate(envFile, Object.entries({
     MONGO_INITDB_ROOT_USERNAME: rootUser,
     MONGO_INITDB_ROOT_PASSWORD: rootPassword,
     MONGO_INITDB_DATABASE: databaseName,
     MONGO_APP_USERNAME: appUser,
     MONGO_APP_PASSWORD: appPassword,
+    MONGO_MIGRATOR_USERNAME: migratorUser,
+    MONGO_MIGRATOR_PASSWORD: migratorPassword,
     MONGO_APP_DATABASE: databaseName,
   }).map(([key, value]) => `${key}=${value}`).join('\n') + '\n');
   writeFilePrivate(keyFile, `${randomBytes(768).toString('base64').replace(/=+$/, '')}\n`);
@@ -341,12 +345,13 @@ async function startDisposableMongo() {
     }
     if (stage !== 'primary' || Date.now() >= deadline) throw new Error(`Disposable MongoDB did not become primary (stage=${stage})`);
     const uri = `mongodb://${encodeURIComponent(appUser)}:${encodeURIComponent(appPassword)}@127.0.0.1:${port}/${databaseName}?authSource=${databaseName}&replicaSet=rs0&directConnection=true`;
+    const migratorUri = `mongodb://${encodeURIComponent(migratorUser)}:${encodeURIComponent(migratorPassword)}@127.0.0.1:${port}/${databaseName}?authSource=${databaseName}&replicaSet=rs0&directConnection=true`;
     const rootUri = `mongodb://${encodeURIComponent(rootUser)}:${encodeURIComponent(rootPassword)}@127.0.0.1:${port}/admin?authSource=admin&replicaSet=rs0&directConnection=true`;
     cleanup.push(async () => {
       removeContainer();
       rmSync(mongoTemp, { recursive: true, force: true });
     });
-    return { port, uri, rootUri, appUser, appPassword, rootUser, rootPassword };
+    return { port, uri, migratorUri, rootUri, appUser, appPassword, migratorUser, migratorPassword, rootUser, rootPassword };
   } catch (error) {
     if (startAttempted && !created) {
       const ownership = runSync('docker', ['inspect', '--format', '{{ index .Config.Labels "gurach.prod16-run" }}', mongoContainer]);
@@ -361,6 +366,7 @@ async function startDisposableMongo() {
 async function applyMigrations(mongo, staticDir, stagingDir) {
   process.env.NODE_ENV = 'development';
   process.env.MONGODB_URI = mongo.uri;
+  process.env.MIGRATOR_MONGODB_URI = mongo.migratorUri;
   process.env.STATIC_DIR = staticDir;
   process.env.MEDIA_STAGING_DIR = stagingDir;
   const requireServer = createRequire(path.join(serverDir, 'package.json'));
@@ -368,7 +374,7 @@ async function applyMigrations(mongo, staticDir, stagingDir) {
   const context = await import(pathToFileURL(path.join(serverDir, 'dist/scripts/lib/migration-context.js')).href);
   const runnerModule = await import(pathToFileURL(path.join(serverDir, 'dist/scripts/lib/migration-runner.js')).href);
   const registry = await import(pathToFileURL(path.join(serverDir, 'dist/scripts/migrations/registry.js')).href);
-  const client = new MongoClient(mongo.uri, { serverSelectionTimeoutMS: 10000 });
+  const client = new MongoClient(mongo.migratorUri, { serverSelectionTimeoutMS: 10000 });
   try {
     await client.connect();
     const db = client.db(databaseName);
@@ -376,14 +382,20 @@ async function applyMigrations(mongo, staticDir, stagingDir) {
     if (!hello.isWritablePrimary || hello.setName !== 'rs0') throw new Error('Mongo replica set is not writable primary');
     const fingerprint = context.createTargetFingerprint(databaseName, hello);
     const runner = new runnerModule.MigrationRunner(db);
+    let verified = 0;
     for (const migration of registry.migrationDefinitions) {
       const state = await db.collection('_gurach_migration_state').findOne({ _id: migration.id });
-      if (state?.status === 'completed' && state.migrationVersion === migration.version && state.targetFingerprint === fingerprint) continue;
-      await runner.apply(migration, { targetFingerprint: fingerprint, batchSize: 100 });
+      if (!(state?.status === 'completed' && state.migrationVersion === migration.version && state.targetFingerprint === fingerprint)) {
+        await runner.apply(migration, { targetFingerprint: fingerprint, batchSize: 100 });
+      }
       const verification = await runner.verify(migration, { targetFingerprint: fingerprint, batchSize: 100 });
       if (verification.issueCount !== 0) throw new Error(`Migration verification failed: ${migration.id}`);
+      verified += 1;
     }
-    return fingerprint;
+    if (verified !== 14 || registry.migrationDefinitions.length !== 14) {
+      throw new Error(`Expected 14 verified migrations, got ${verified}/${registry.migrationDefinitions.length}`);
+    }
+    return { fingerprint, verified, total: registry.migrationDefinitions.length };
   } finally {
     await client.close();
   }
@@ -501,7 +513,7 @@ async function main() {
   const cacheStub = await startCacheStub();
   cleanup.push(async () => new Promise((resolve) => cacheStub.server.close(() => resolve())));
   const mongo = await startDisposableMongo();
-  await applyMigrations(mongo, staticDir, stagingDir);
+  const migrationState = await applyMigrations(mongo, staticDir, stagingDir);
 
   const nestEnv = {
     ...process.env,
@@ -688,7 +700,7 @@ async function main() {
     const direct = await requestLoopback({ port: apiPort, path: '/health/ready' });
     assert.equal(direct.status, 200);
     assert.equal(JSON.parse(direct.text).status, 'ok');
-    return `ready 200, proxy=repo-prod05-ingress tlsVerify=${Boolean(proxyCaBuffer)}`;
+    return `ready 200, proxy=repo-prod05-ingress tlsVerify=${Boolean(proxyCaBuffer)}, migrations ${migrationState.verified}/${migrationState.total}, runtime/migrator roles active`;
   });
 
   await step('legacy-wav-delivery-mime-head-get-range-416-cors', async () => {

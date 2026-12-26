@@ -176,19 +176,19 @@ describe('coordinated backup and restore rehearsal (isolated Mongo and media)', 
     const sourceFingerprint = createTargetFingerprint(sourceDatabase, hello);
     const sourceDb = rootClient.db(sourceDatabase);
     const runner = new MigrationRunner(sourceDb);
+    expect(migrationDefinitions).toHaveLength(14);
     for (const migration of migrationDefinitions) {
       await runner.apply(migration, { targetFingerprint: sourceFingerprint, batchSize: 100 });
       expect((await runner.verify(migration, { targetFingerprint: sourceFingerprint, batchSize: 100 })).issueCount).toBe(0);
     }
-    // Integration with PROD-12 (5cd5abe0) adds migration 013 plus these two
-    // shared coordination collections. They must pass through backup/restore
-    // with their TTL indexes and documents intact.
-    await sourceDb.collection('_gurach_rate_limits').createIndex(
-      { expireAt: 1 }, { name: 'rate_limit_expiry', expireAfterSeconds: 0 },
-    );
-    await sourceDb.collection('_gurach_upload_slots').createIndex(
-      { expireAt: 1 }, { name: 'upload_admission_expiry', expireAfterSeconds: 0 },
-    );
+    // Migrations 013–015 already install the shared TTL indexes and activity
+    // timeline indexes; the snapshot must preserve them without runtime DDL.
+    expect((await sourceDb.collection('_gurach_rate_limits').listIndexes().toArray())
+      .some((index) => index.name === 'rate_limit_expiry' && index.expireAfterSeconds === 0)).toBe(true);
+    expect((await sourceDb.collection('_gurach_upload_slots').listIndexes().toArray())
+      .some((index) => index.name === 'upload_admission_expiry' && index.expireAfterSeconds === 0)).toBe(true);
+    expect((await sourceDb.collection('mfa_challenges').listIndexes().toArray())
+      .some((index) => index.name === 'mfa_challenge_expiry' && index.expireAfterSeconds === 0)).toBe(true);
     const serviceExpiry = new Date(Date.now() + 60_000);
     await sourceDb.collection<{ _id: string; hits: number; windowEndsAt: Date; expireAt: Date; isBlocked: boolean }>('_gurach_rate_limits').insertOne({
       _id: 'synthetic-rate-limit',
@@ -484,7 +484,7 @@ describe('coordinated backup and restore rehearsal (isolated Mongo and media)', 
     expect(source.manifest.keyring.sha256).toMatch(/^[a-f0-9]{64}$/);
     expect(source.manifest.unfinished.mediaOperations).toBeGreaterThanOrEqual(1);
     expect(source.manifest.unfinished.pendingCacheEvents).toBeGreaterThanOrEqual(1);
-    expect(source.manifest.migration.states.length).toBeGreaterThan(0);
+    expect(source.manifest.migration.states).toHaveLength(14);
     expect((await backupStatus(backupRoot, { maxAgeMinutes: 15 })).ok).toBe(true);
     const verified = await verifyBackupArchive(source.backupDir, {
       keyringBackupFile: source.keyBackupFile,
@@ -642,6 +642,12 @@ describe('coordinated backup and restore rehearsal (isolated Mongo and media)', 
     const slotIndexes = await targetDb.collection('_gurach_upload_slots').listIndexes().toArray();
     expect(rateIndexes.some((index) => index.name === 'rate_limit_expiry' && index.expireAfterSeconds === 0)).toBe(true);
     expect(slotIndexes.some((index) => index.name === 'upload_admission_expiry' && index.expireAfterSeconds === 0)).toBe(true);
+    expect((await targetDb.collection('mfa_challenges').listIndexes().toArray())
+      .some((index) => index.name === 'mfa_challenge_expiry' && index.expireAfterSeconds === 0)).toBe(true);
+    expect((await targetDb.collection('comments').listIndexes().toArray())
+      .some((index) => index.name === 'comment_author_timeline')).toBe(true);
+    expect((await targetDb.collection('tracks').listIndexes().toArray())
+      .some((index) => index.name === 'track_owner_timeline')).toBe(true);
     expect(await targetDb.collection('tracks').countDocuments({ name: 'Post-backup lost write' })).toBe(0);
     expect(await targetDb.collection('tracks').countDocuments({ _id: new ObjectId(trackId), lifecycle: 'active' })).toBe(1);
     expect(await targetDb.collection('mediaoperations').findOne({ operationId: pendingOperationId }))

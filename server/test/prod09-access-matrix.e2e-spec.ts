@@ -14,8 +14,6 @@ import { ApiErrorFilter } from '../src/common/api-error.filter.js';
 import { applySecurityHeaders, configureHttpSecurity } from '../src/common/http-security.js';
 import { MediaAccessMiddleware } from '../src/file/media-access.middleware.js';
 import { assertIsolatedTestDatabase } from '../src/common/test-database.js';
-import { TRACK_IDENTITY_INDEX, TRACK_IDENTITY_KEYS, TRACK_IDENTITY_PARTIAL } from '../src/track/schemas/track.schema.js';
-import { socialRelationsMigration } from '../src/scripts/migrations/007-social-relations.js';
 import { normalizeTrackIdentity } from '../src/track/track-identity.js';
 import { env } from '../src/common/env.js';
 import sharp from 'sharp';
@@ -81,12 +79,6 @@ beforeAll(async () => {
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true, transformOptions: { enableImplicitConversion: false } }));
   await app.init();
   db = app.get(getConnectionToken()).db;
-  await db.collection('queues').createIndex({ userId: 1 }, { unique: true, name: 'queue_user_unique' });
-  await db.collection('tracks').createIndex(TRACK_IDENTITY_KEYS, {
-    name: TRACK_IDENTITY_INDEX, unique: true, partialFilterExpression: TRACK_IDENTITY_PARTIAL,
-  });
-  await db.collection('trackreports').createIndex({ trackId: 1, reporterId: 1 }, { name: 'track_report_actor_unique', unique: true });
-  await socialRelationsMigration.finalize!(db);
 
   for (const actor of Object.values(actors)) {
     await db.collection('users').insertOne({

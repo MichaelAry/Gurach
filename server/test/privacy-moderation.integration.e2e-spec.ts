@@ -235,9 +235,6 @@ async function seedSyntheticData() {
     },
     createdAt: now, updatedAt: now,
   });
-  await db.collection<Row>('trackreports').createIndex(
-    { trackId: 1, reporterId: 1 }, { unique: true, name: 'track_report_actor_unique' },
-  );
 }
 
 async function restoreOwnerArchive(snapshot: Record<string, Row[]>) {

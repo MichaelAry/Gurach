@@ -41,7 +41,6 @@ beforeAll(async () => {
     { _id: trackId, name: 'owned', lifecycle: 'active', ownerId: actors[0].id, audio: 'fixture.mp3' },
     { _id: legacyId, name: 'legacy', lifecycle: 'active' },
   ]);
-  await db.collection('queues').createIndex({ userId: 1 }, { unique: true, name: 'queue_user_unique' });
 });
 afterAll(async () => {
   await db.collection('auth_confirmations').deleteMany({ userId: { $in: actors.map((a) => a.id) } });

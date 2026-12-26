@@ -41,7 +41,7 @@
 | Допущение | Значение на срезе | Источник | Где учтено |
 |---|---|---|---|
 | Runtime | Node `24.21.0`, NestJS 12, Next.js 16, MongoDB replica set (локально один узел `rs0`) | `.node-version`, `server/package.json`, `client/package.json`, `deploy/compose.yml` | границы локальных учений и реального стенда |
-| Readiness | Требует writable primary, критические индексы и завершённость всех 11 миграций с нужным отпечатком | `server/src/health/health.controller.ts`, `server/src/scripts/migrations/registry.ts` | сценарий Mongo и проверка восстановления |
+| Readiness | Требует writable primary, критические индексы и завершённость всех 14 миграций с нужным отпечатком | `server/src/health/health.controller.ts`, `server/src/scripts/migrations/registry.ts` | сценарий Mongo и проверка восстановления |
 | Резерв и квота загрузки | `UPLOAD_RESERVE_BYTES = 170 МиБ`, квота `1024 МиБ` и `1000` позиций | `server/src/file/file-policy.ts`, `server/src/common/env.ts` | сценарии диска/восстановления, сверка PROD-03 |
 | Медиа-лимиты | Аудио ≤50 МиБ, обложка ≤10 МиБ; новый MP3 192 кбит/с ≤50 МиБ (около 36,4 мин) | `server/src/file/file-policy.ts`, `media-validator.service.ts` | сценарий диска и провайдера |
 | Ограничение частоты | `100` запросов/мин, вход/восстановление `5`/мин, `listen` `10`/мин; общие счётчики в Mongo (`_gurach_rate_limits`) с TTL и локальным резервом процесса при сбое; общий предел 2 одновременных загрузок через `_gurach_upload_slots` (аренда 60 с, heartbeat 20 с) | `server/src/common/env.ts`, `shared-throttler.storage.ts`, `upload-admission-store.ts` | сценарий массовых ошибок входа и перегрузки ресурсов |

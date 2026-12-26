@@ -144,7 +144,6 @@ describe('durable background media operations (Mongo integration)', () => {
     stagingService = app.get(StagingService);
     mediaValidator = app.get(MediaValidatorService);
     uploadJobs = app.get(TrackUploadJobsService);
-    await Promise.all([tracks.createIndexes(), operations.createIndexes(), events.createIndexes()]);
   }, 45_000);
 
   afterEach(async () => {

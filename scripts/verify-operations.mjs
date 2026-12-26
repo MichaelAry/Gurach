@@ -214,7 +214,7 @@ try {
     assert.match(health, /Schema migration incomplete/);
     assert.match(devDb, /mongodump/);
     assert.ok(!devDb.includes('STATIC_DIR') && !devDb.includes('MEDIA_STAGING_DIR'), 'dev-db backup must not claim full media coverage');
-    assert.equal((registry.match(/from '\.\/0\d\d-/g) ?? []).length, 11);
+    assert.equal((registry.match(/from '\.\/0\d\d-/g) ?? []).length, 14);
     assert.ok(docs.incident.includes(`${reserveMiB} МиБ`));
     assert.ok(docs.incident.includes(`${quotaMiB} МиБ`));
     assert.ok(docs.incident.includes(String(quotaTracks)));
@@ -223,7 +223,7 @@ try {
     assert.ok(docs.incident.includes('30 с'));
     assert.ok(docs.incident.includes('10 с'));
     assert.ok(docs.incident.includes('до 3 попыток'));
-    assert.ok(docs.incident.includes('11 миграций'));
+    assert.ok(docs.incident.includes('14 миграций'));
     assert.ok(docs.recovery.includes('16 МиБ'));
     return 'code constants (reserve 170 MiB, quota 1024 MiB/1000, 30s/10s/3 attempts, TTLs) match operations docs';
   });

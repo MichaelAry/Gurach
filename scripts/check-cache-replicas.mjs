@@ -187,6 +187,11 @@ async function fetchText(url, init = {}) {
   return { response, text };
 }
 
+function dockerMongoProbe(script) {
+  const auth = "const a=db.getSiblingDB('admin'); const ok=a.auth(process.env.MONGO_INITDB_ROOT_USERNAME,process.env.MONGO_INITDB_ROOT_PASSWORD); if(ok!==1&&ok?.ok!==1)quit(21);";
+  return spawnSync('docker', ['exec', container, 'mongosh', '--quiet', '--host', '127.0.0.1', '--port', '27017', '--eval', `try { ${auth} ${script} } catch(e) { if(e.codeName) print(e.codeName); quit(24); }`], { encoding: 'utf8', timeout: 10_000 });
+}
+
 try {
   const ports = await allocatePorts();
   tempRoot = await mkdtemp(path.join(os.tmpdir(), 'gurach-cache-replicas-'));
@@ -246,15 +251,53 @@ try {
   copyDependencies(path.join(clientCopy, '.next-build'), path.join(clientCopy, '.next-b'));
   phase('replica caches prepared');
 
-  // Disposable unauthenticated MongoDB bound only to a random loopback port.
+  // Disposable authenticated replica set with runtime, migrator and root
+  // accounts. Migrations run as migrator; the app connects as the runtime role.
   const imageCheck = spawnSync('docker', ['image', 'inspect', mongoImage], { stdio: 'ignore' });
   if (imageCheck.status !== 0) {
     throw new Error(`Docker image ${mongoImage} is not available locally; pull it explicitly before running this check`);
   }
+  const mongoTemp = path.join(tempRoot, 'mongo');
+  const mongoScripts = path.join(mongoTemp, 'scripts');
+  await mkdir(mongoTemp, { recursive: true, mode: 0o700 });
+  await mkdir(mongoScripts, { recursive: true, mode: 0o700 });
+  await chmod(mongoTemp, 0o700);
+  const envFile = path.join(mongoTemp, 'mongo.env');
+  const keyFile = path.join(mongoTemp, 'keyfile');
+  const rootUser = 'gurach_cache_root';
+  const rootPassword = randomBytes(36).toString('base64url');
+  const appUser = 'gurach_cache_app';
+  const appPassword = randomBytes(36).toString('base64url');
+  const migratorUser = 'gurach_cache_migrator';
+  const migratorPassword = randomBytes(36).toString('base64url');
+  sessionSecrets.push(rootPassword, appPassword, migratorPassword);
+  await writeFile(envFile, Object.entries({
+    MONGO_INITDB_ROOT_USERNAME: rootUser,
+    MONGO_INITDB_ROOT_PASSWORD: rootPassword,
+    MONGO_INITDB_DATABASE: database,
+    MONGO_APP_USERNAME: appUser,
+    MONGO_APP_PASSWORD: appPassword,
+    MONGO_MIGRATOR_USERNAME: migratorUser,
+    MONGO_MIGRATOR_PASSWORD: migratorPassword,
+    MONGO_APP_DATABASE: database,
+  }).map(([key, value]) => `${key}=${value}`).join('\n') + '\n', { mode: 0o600 });
+  await writeFile(keyFile, `${randomBytes(768).toString('base64').replace(/=+$/, '')}\n`, { mode: 0o600 });
+  await chmod(envFile, 0o600);
+  await chmod(keyFile, 0o600);
+  for (const name of ['entrypoint.sh', '01-create-app-user.js']) {
+    const destination = path.join(mongoScripts, name);
+    await cp(path.join(root, 'docker/mongo', name), destination);
+    await chmod(destination, 0o644);
+  }
   const dockerRun = spawnSync('docker', [
     'run', '-d', '--rm', '--name', container, '--label', `gurach.cache-replicas=${token}`,
-    '--memory', '512m', '-p', '127.0.0.1::27017', mongoImage,
-    '--bind_ip_all', '--wiredTigerCacheSizeGB', '0.25',
+    '--memory', '512m', '--env-file', envFile,
+    '--volume', `${keyFile}:/run/mongo-keyfile:ro`,
+    '--volume', `${path.join(mongoScripts, 'entrypoint.sh')}:/opt/mongo-entrypoint.sh:ro`,
+    '--volume', `${path.join(mongoScripts, '01-create-app-user.js')}:/docker-entrypoint-initdb.d/10-create-app-user.js:ro`,
+    '--entrypoint', '/bin/bash',
+    '-p', '127.0.0.1::27017', mongoImage,
+    '/opt/mongo-entrypoint.sh', 'mongod', '--bind_ip_all', '--replSet', 'rs0', '--wiredTigerCacheSizeGB', '0.25',
   ], { encoding: 'utf8' });
   if (dockerRun.status !== 0) throw new Error(`docker run failed: ${dockerRun.error?.code ?? dockerRun.status}`);
   containerCreated = true;
@@ -262,19 +305,55 @@ try {
   const portMatch = /^127\.0\.0\.1:(\d+)$/m.exec(portResult.stdout.trim());
   if (!portMatch) throw new Error('Disposable Mongo did not bind a loopback port');
   mongoPort = Number(portMatch[1]);
-  dbClient = new MongoClient(`mongodb://127.0.0.1:${mongoPort}/${database}`, { serverSelectionTimeoutMS: 1000 });
   const mongoDeadline = Date.now() + 90_000;
-  let lastMongoError;
-  for (;;) {
-    try { await dbClient.connect(); await dbClient.db(database).command({ ping: 1 }); break; }
-    catch (error) {
-      lastMongoError = error;
-      const state = spawnSync('docker', ['inspect', '--format', '{{.State.Running}}', container], { encoding: 'utf8' });
-      if (state.status !== 0 || state.stdout.trim() !== 'true') throw new Error('Disposable Mongo stopped before becoming ready');
-      if (Date.now() >= mongoDeadline) throw new Error(`Disposable Mongo startup timed out (${lastMongoError?.code ?? 'unknown'})`);
-      await sleep(200);
+  let stage = 'keyfile';
+  while (Date.now() < mongoDeadline) {
+    if (stage === 'keyfile') {
+      const probe = spawnSync('docker', ['exec', container, 'bash', '-c', "test -s /tmp/mongo-keyfile && test \"$(stat -c '%U:%G:%a' /tmp/mongo-keyfile)\" = mongodb:mongodb:400"], { encoding: 'utf8', timeout: 10_000 });
+      if (probe.status === 0) stage = 'init';
+    } else if (stage === 'init') {
+      const probe = spawnSync('docker', ['exec', container, 'bash', '-c', 'test "$(cat /proc/1/comm)" = mongod'], { encoding: 'utf8', timeout: 10_000 });
+      if (probe.status === 0) stage = 'auth';
+    } else if (stage === 'auth') {
+      if (dockerMongoProbe('quit(0);').status === 0) stage = 'replica';
+    } else if (stage === 'replica') {
+      if (dockerMongoProbe("try { const s=rs.status(); if(s.set!=='rs0')quit(27); } catch(e) { if(e.code!==94)throw e; const r=rs.initiate({_id:'rs0',members:[{_id:0,host:'localhost:27017'}]}); if(r.ok!==1)quit(28); } quit(0);").status === 0) stage = 'primary';
+    } else if (stage === 'primary') {
+      if (dockerMongoProbe("const s=rs.status(); if(s.set!=='rs0')quit(27); quit(s.myState===1 ? 0 : 22);").status === 0) break;
     }
+    const state = spawnSync('docker', ['inspect', '--format', '{{.State.Running}}', container], { encoding: 'utf8' });
+    if (state.status !== 0 || state.stdout.trim() !== 'true') throw new Error('Disposable Mongo stopped before becoming ready');
+    await sleep(250);
   }
+  if (stage !== 'primary') throw new Error(`Disposable Mongo startup timed out (stage=${stage})`);
+  const appUri = new URL(`mongodb://${encodeURIComponent(appUser)}:${encodeURIComponent(appPassword)}@127.0.0.1:${mongoPort}/${database}`);
+  appUri.searchParams.set('authSource', database);
+  appUri.searchParams.set('replicaSet', 'rs0');
+  appUri.searchParams.set('directConnection', 'true');
+  const migratorUri = new URL(`mongodb://${encodeURIComponent(migratorUser)}:${encodeURIComponent(migratorPassword)}@127.0.0.1:${mongoPort}/${database}`);
+  migratorUri.searchParams.set('authSource', database);
+  migratorUri.searchParams.set('replicaSet', 'rs0');
+  migratorUri.searchParams.set('directConnection', 'true');
+  const migration = spawnSync(process.execPath, [
+    path.join(serverCopy, 'dist/scripts/migrate.js'), 'db:initialize', '--database', database, '--apply',
+  ], {
+    cwd: serverCopy, encoding: 'utf8', timeout: 120_000,
+    env: {
+      ...baseEnv, NODE_ENV: 'development',
+      MONGODB_URI: appUri.toString(), MIGRATOR_MONGODB_URI: migratorUri.toString(),
+      STATIC_DIR: staticDir, MEDIA_STAGING_DIR: stagingDir,
+    },
+  });
+  if (migration.error || migration.status !== 0) {
+    throw new Error(`Migrations failed for cache-replicas stand (exit=${migration.status ?? migration.error?.code ?? 'unknown'})`);
+  }
+  let migrationReport;
+  try { migrationReport = JSON.parse(migration.stdout); } catch { throw new Error('Migrations returned an unexpected report'); }
+  const migrationCount = (migrationReport.applied?.length ?? 0) + (migrationReport.verified?.length ?? 0);
+  if (migrationCount !== 14) throw new Error(`Expected 14 migrations, got ${migrationCount}`);
+  phase(`migrations ${migrationCount}/14 and runtime/migrator roles ready`);
+  dbClient = new MongoClient(appUri.toString(), { serverSelectionTimeoutMS: 5000 });
+  await dbClient.connect();
   const db = dbClient.db(database);
   phase(`mongo ready on loopback port ${mongoPort}`);
 
@@ -374,7 +453,7 @@ try {
     start('api', process.execPath, ['dist/main.js'], {
       cwd: serverCopy,
       env: {
-        ...apiEnvBase, MONGODB_URI: `mongodb://127.0.0.1:${mongoPort}/${database}`,
+        ...apiEnvBase, MONGODB_URI: appUri.toString(),
         CACHE_EVENT_URLS: `http://127.0.0.1:${ports.a}/api/internal/cache-events,http://127.0.0.1:${ports.proxy}/api/internal/cache-events`,
         CACHE_EVENT_SECRET: current, CACHE_EVENT_SECRET_PREVIOUS: previous ?? '',
       },
