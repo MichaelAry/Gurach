@@ -48,7 +48,9 @@
     "backup:verify": "npm run tools:build && node .tools/src/scripts/backup.js verify",
     "backup:restore": "npm run tools:build && node .tools/src/scripts/backup.js restore",
     "backup:status": "npm run tools:build && node .tools/src/scripts/backup.js status",
-    "backup:prune": "npm run tools:build && node .tools/src/scripts/backup.js prune"
+    "backup:prune": "npm run tools:build && node .tools/src/scripts/backup.js prune",
+    "backup:seal": "npm run tools:build && node .tools/src/scripts/backup-archive.js seal",
+    "backup:unseal": "npm run tools:build && node .tools/src/scripts/backup-archive.js unseal"
   },
   "dependencies": {
     "@nestjs/common": "^12.0.1",

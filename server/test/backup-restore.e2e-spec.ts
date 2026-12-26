@@ -174,6 +174,28 @@ describe('coordinated backup and restore rehearsal (isolated Mongo and media)', 
       await runner.apply(migration, { targetFingerprint: sourceFingerprint, batchSize: 100 });
       expect((await runner.verify(migration, { targetFingerprint: sourceFingerprint, batchSize: 100 })).issueCount).toBe(0);
     }
+    // Integration with PROD-12 (5cd5abe0) adds migration 013 plus these two
+    // shared coordination collections. They must pass through backup/restore
+    // with their TTL indexes and documents intact.
+    await sourceDb.collection('_gurach_rate_limits').createIndex(
+      { expireAt: 1 }, { name: 'rate_limit_expiry', expireAfterSeconds: 0 },
+    );
+    await sourceDb.collection('_gurach_upload_slots').createIndex(
+      { expireAt: 1 }, { name: 'upload_admission_expiry', expireAfterSeconds: 0 },
+    );
+    const serviceExpiry = new Date(Date.now() + 60_000);
+    await sourceDb.collection<{ _id: string; hits: number; windowEndsAt: Date; expireAt: Date; isBlocked: boolean }>('_gurach_rate_limits').insertOne({
+      _id: 'synthetic-rate-limit',
+      hits: 1,
+      windowEndsAt: serviceExpiry,
+      expireAt: serviceExpiry,
+      isBlocked: false,
+    });
+    await sourceDb.collection<{ _id: string; leases: unknown[]; expireAt: Date }>('_gurach_upload_slots').insertOne({
+      _id: 'global',
+      leases: [],
+      expireAt: serviceExpiry,
+    });
 
     const loaded = await createNestApp();
     sourceApp = loaded.app;
@@ -285,7 +307,10 @@ describe('coordinated backup and restore rehearsal (isolated Mongo and media)', 
 
     expect(source.manifest.source.appVersion.revision).toBe('synthetic-prod13-revision');
     expect(source.manifest.collections.map((collection) => collection.name))
-      .toEqual(expect.arrayContaining(['tracks', 'users', 'mediaoperations', '_gurach_migration_state', '_gurach_migration_journal']));
+      .toEqual(expect.arrayContaining([
+        'tracks', 'users', 'mediaoperations', '_gurach_migration_state', '_gurach_migration_journal',
+        '_gurach_rate_limits', '_gurach_upload_slots',
+      ]));
     expect(source.manifest.media.static.files.some((file) => file.path === `audio/${audioKey}`)).toBe(true);
     expect(source.manifest.media.staging.files.some((file) => file.path === `${pendingOperationId}/audio.upload`)).toBe(true);
     expect(source.manifest.quarantine.present).toBe(true);
@@ -355,7 +380,10 @@ describe('coordinated backup and restore rehearsal (isolated Mongo and media)', 
     });
     expect(restoreReport.backupId).toBe(source.backupId);
     expect(restoreReport.collections.map((collection) => collection.name))
-      .toEqual(expect.arrayContaining(['tracks', 'users', 'mediaoperations', '_gurach_migration_state']));
+      .toEqual(expect.arrayContaining([
+        'tracks', 'users', 'mediaoperations', '_gurach_migration_state',
+        '_gurach_rate_limits', '_gurach_upload_slots',
+      ]));
     expect(restoreReport.media).toMatchObject({ staticFiles: source.manifest.media.static.fileCount, quarantineFiles: 1 });
     expect(restoreReport.keyring).toMatchObject({ activeKeyId: 'v1', encryptedFields: 1, legacyFields: 0 });
     expect(restoreReport.migration.journalDigestBeforeRebind).toBe(source.manifest.migration.journalDigest);
@@ -365,6 +393,14 @@ describe('coordinated backup and restore rehearsal (isolated Mongo and media)', 
     expect(restoreReport.restoreDurationMs).toBeLessThanOrEqual(Date.now() - restoreStart);
 
     const targetDb = rootClient.db(targetDatabase);
+    expect(await targetDb.collection<{ _id: string }>('_gurach_rate_limits').findOne({ _id: 'synthetic-rate-limit' }))
+      .toMatchObject({ hits: 1, isBlocked: false });
+    expect(await targetDb.collection<{ _id: string }>('_gurach_upload_slots').findOne({ _id: 'global' }))
+      .toMatchObject({ leases: [] });
+    const rateIndexes = await targetDb.collection('_gurach_rate_limits').listIndexes().toArray();
+    const slotIndexes = await targetDb.collection('_gurach_upload_slots').listIndexes().toArray();
+    expect(rateIndexes.some((index) => index.name === 'rate_limit_expiry' && index.expireAfterSeconds === 0)).toBe(true);
+    expect(slotIndexes.some((index) => index.name === 'upload_admission_expiry' && index.expireAfterSeconds === 0)).toBe(true);
     expect(await targetDb.collection('tracks').countDocuments({ name: 'Post-backup lost write' })).toBe(0);
     expect(await targetDb.collection('tracks').countDocuments({ _id: new ObjectId(trackId), lifecycle: 'active' })).toBe(1);
     expect(await targetDb.collection('mediaoperations').findOne({ operationId: pendingOperationId }))
