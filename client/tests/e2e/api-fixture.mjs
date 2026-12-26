@@ -33,6 +33,7 @@ const commentsByTrack = new Map([
 let failFirstNextCommentPage = true;
 const sessions = new Map();
 const mfaChallenges = new Map();
+const fixtureTotpSecret = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
 const uploadJobs = new Map();
 const accountFavorites = new Map();
 const accountQueues = new Map();
@@ -368,7 +369,7 @@ const server = createServer((request, response) => {
   if (url.pathname === '/auth/mfa/setup' && request.method === 'POST') {
     if (!sessionUser) { response.writeHead(401); response.end(); return; }
     response.writeHead(200, { 'content-type': 'application/json' });
-    response.end(JSON.stringify({ secret: 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP', otpauthUri: 'otpauth://totp/Gurach:fixture?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=Gurach', expiresAt: new Date(Date.now() + 600000).toISOString() }));
+    response.end(JSON.stringify({ secret: fixtureTotpSecret, otpauthUri: `otpauth://totp/Gurach:fixture?secret=${fixtureTotpSecret}&issuer=Gurach`, expiresAt: new Date(Date.now() + 600000).toISOString() }));
     return;
   }
   if (url.pathname === '/auth/mfa/enable' && request.method === 'POST') {
