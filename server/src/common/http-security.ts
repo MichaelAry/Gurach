@@ -26,16 +26,14 @@ export const CORS_EXPOSED_HEADERS = [
   'Content-Range',
 ];
 
-export function applySecurityHeaders(production = env.isProduction) {
+export function applySecurityHeaders() {
   return (_request: Request, response: Response, next: NextFunction): void => {
     response.setHeader('X-Content-Type-Options', 'nosniff');
     response.setHeader('Referrer-Policy', 'no-referrer');
     response.setHeader('X-Frame-Options', 'DENY');
     response.setHeader('Permissions-Policy', HTTP_PERMISSIONS_POLICY);
     response.setHeader('Content-Security-Policy', HTTP_API_CSP);
-    if (production) {
-      response.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
-    }
+    // HSTS belongs to the ingress only after explicit domain approval (PROD-05).
     next();
   };
 }
@@ -48,9 +46,9 @@ export interface HttpSecurityOptions {
 /** Same middleware used by main.ts and isolated tests; origins are exact allowlist entries. */
 export function configureHttpSecurity(
   app: INestApplication,
-  options: HttpSecurityOptions = { corsOrigins: env.corsOrigins, production: env.isProduction },
+  options: HttpSecurityOptions = { corsOrigins: env.corsOrigins },
 ): void {
-  app.use(applySecurityHeaders(options.production ?? env.isProduction));
+  app.use(applySecurityHeaders());
   app.enableCors({
     origin: [...options.corsOrigins],
     methods: CORS_METHODS,
@@ -64,6 +62,6 @@ export function configureHttpSecurity(
 @Injectable()
 export class SecurityHeadersMiddleware implements NestMiddleware {
   use(request: Request, response: Response, next: NextFunction): void {
-    applySecurityHeaders(env.isProduction)(request, response, next);
+    applySecurityHeaders()(request, response, next);
   }
 }

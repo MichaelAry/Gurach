@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-test('sets and clears host-only Secure HttpOnly production cookie through HTTPS under enforced CSP', async ({ page, context }) => {
+test('sets and clears host-only Secure HttpOnly production cookie through HTTPS under enforced CSP without app HSTS', async ({ page, context }) => {
   await page.addInitScript(() => {
     const violations: unknown[] = []
     ;(window as unknown as { __cspViolations: unknown[] }).__cspViolations = violations
@@ -21,7 +21,8 @@ test('sets and clears host-only Secure HttpOnly production cookie through HTTPS 
   expect(headers['x-frame-options']).toBe('DENY')
   expect(headers['referrer-policy']).toBe('strict-origin-when-cross-origin')
   expect(headers['permissions-policy']).toContain('camera=()')
-  expect(headers['strict-transport-security']).toBe('max-age=31536000; includeSubDomains')
+  // HSTS belongs to an explicitly approved ingress domain, not the Next app.
+  expect(headers['strict-transport-security']).toBeUndefined()
   const nonce = /'nonce-([^']+)'/.exec(csp ?? '')?.[1]
   expect(nonce).toBeTruthy()
   const scriptNonce = await page.locator('script[nonce]').first().evaluate((element) => (element as HTMLScriptElement).nonce)

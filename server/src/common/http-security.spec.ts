@@ -24,7 +24,7 @@ describe('Nest HTTP security policy', () => {
   it('sets defensive headers and frame-ancestors on API and media responses', () => {
     const response = responseDouble();
     const next = vi.fn();
-    applySecurityHeaders(false)({} as never, response as never, next);
+    applySecurityHeaders()({} as never, response as never, next);
     expect(next).toHaveBeenCalledOnce();
     expect(response.headers.get('x-content-type-options')).toBe('nosniff');
     expect(response.headers.get('referrer-policy')).toBe('no-referrer');
@@ -38,8 +38,8 @@ describe('Nest HTTP security policy', () => {
     expect(response.headers.has('strict-transport-security')).toBe(false);
 
     const production = responseDouble();
-    applySecurityHeaders(true)({} as never, production as never, vi.fn());
-    expect(production.headers.get('strict-transport-security')).toBe('max-age=31536000; includeSubDomains');
+    applySecurityHeaders()({} as never, production as never, vi.fn());
+    expect(production.headers.has('strict-transport-security')).toBe(false);
   });
 });
 

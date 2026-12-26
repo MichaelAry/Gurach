@@ -15,6 +15,8 @@ test('serves enforced security headers and a nonce-compatible CSP without browse
   expect(apiHeaders['content-security-policy']).toContain("frame-ancestors 'none'")
   expect(apiHeaders['content-security-policy']).toContain("object-src 'none'")
   expect(apiHeaders['content-security-policy-report-only']).toBeUndefined()
+  expect(apiHeaders['strict-transport-security']).toBeUndefined()
+  expect(apiHeaders['content-security-policy']).not.toContain('upgrade-insecure-requests')
 
   await page.addInitScript(() => {
     const violations: unknown[] = []
@@ -40,6 +42,8 @@ test('serves enforced security headers and a nonce-compatible CSP without browse
   expect(headers['x-content-type-options']).toBe('nosniff')
   expect(headers['permissions-policy']).toBeTruthy()
   expect(headers['x-frame-options']).toBe('DENY')
+  expect(headers['strict-transport-security']).toBeUndefined()
+  expect(csp).not.toContain('upgrade-insecure-requests')
 
   const nonce = /'nonce-([^']+)'/.exec(csp ?? '')?.[1]
   expect(nonce).toBeTruthy()

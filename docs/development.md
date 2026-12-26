@@ -125,8 +125,9 @@ cp client/.env.example client/.env.local # опционально: адрес Ne
 
 | Переменная | Назначение                                | По умолчанию            |
 | ---------- | ----------------------------------------- | ----------------------- |
-| `API_URL`  | адрес Nest (server components и прокси `/api/*`) | `http://localhost:5000` |
-| `APP_ORIGIN` | точный origin браузера без завершающего `/`, для проверки мутаций | `http://localhost:3000` в dev; в production обязателен |
+| `API_URL`  | внутренний адрес Nest (server components и прокси `/api/*`); в CSP браузера не попадает | `http://localhost:5000` |
+| `APP_ORIGIN` | точный origin браузера без завершающего `/`, для проверки мутаций; его схема включает `upgrade-insecure-requests` только для HTTPS | `http://localhost:3000` в dev; в production обязателен |
+| `MEDIA_PUBLIC_URL` | опциональный публичный origin медиа на отдельном браузерном домене; внутренние имена сервисов отклоняются; `PUBLIC_URL` принимается как алиас | нет; same-origin/loopback |
 | `CSP_MODE` | `enforce` (по умолчанию) или `report-only` для поэтапного включения/отката CSP | `enforce` |
 | `CSP_REPORT_ONLY` | `true` — временный алиас для `report-only` | не задан |
 | `CACHE_EVENT_SECRET` | тот же приватный секрет, что у Nest; `_PREVIOUS` — ограниченное окно ротации | не задан |
@@ -151,7 +152,7 @@ cp client/.env.example client/.env.local # опционально: адрес Ne
 ротации, роли читателей и экстренный отзыв описаны в
 [секретах и ротации](implementation/secrets-rotation.md).
 
-Клиентский прокси `client/proxy.ts` выставляет `Content-Security-Policy` с nonce, `X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options`, `Permissions-Policy`, а в production — HSTS. Для общей ссылки `/playlists/shared/:token` дополнительно действуют `Referrer-Policy: no-referrer`, `Cache-Control: no-store` (BFF — `private, no-store`) и `X-Robots-Tag: noindex, nofollow, noarchive`. Перед применением новой CSP можно временно включить `CSP_MODE=report-only`; матрица прав и политик описана в [access-control-matrix.md](implementation/access-control-matrix.md).
+Клиентский прокси `client/proxy.ts` выставляет `Content-Security-Policy` с nonce, `X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options` и `Permissions-Policy`. CSP и `img-src`/`media-src`/`connect-src` строятся только по публичным медиа-адресам: `'self'` в TLS-режиме ingress, явному `MEDIA_PUBLIC_URL`/`PUBLIC_URL` или loopback-адресу/портам в direct-loopback режиме; внутренний `API_URL` вида `http://api:5000` в заголовок не попадает. `upgrade-insecure-requests` добавляется только при HTTPS `APP_ORIGIN`, поэтому HTTP localhost/fixture стенда не ломается. HSTS приложение не выставляет: его добавляет ingress только после явного включения и утверждения домена (`tls.hsts`, PROD-05). Для общей ссылки `/playlists/shared/:token` дополнительно действуют `Referrer-Policy: no-referrer`, `Cache-Control: no-store` (BFF — `private, no-store`) и `X-Robots-Tag: noindex, nofollow, noarchive`. Перед применением новой CSP можно временно включить `CSP_MODE=report-only`; матрица прав и политик описана в [access-control-matrix.md](implementation/access-control-matrix.md).
 
 Изменения `client/.env.local` применяются только после перезапуска `next dev`.
 

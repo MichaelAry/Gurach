@@ -406,7 +406,7 @@ describe('PROD-09 access matrix on isolated fixtures', () => {
     const connection = app.get<Connection>(getConnectionToken());
     const middleware = new MediaAccessMiddleware(connection);
     const mediaApp = express();
-    mediaApp.use(applySecurityHeaders(false));
+    mediaApp.use(applySecurityHeaders());
     mediaApp.use(middleware.use.bind(middleware));
     mediaApp.use('/static', express.static(env.staticDir, { cacheControl: false, etag: false, lastModified: false, index: false }));
 
