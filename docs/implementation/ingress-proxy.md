@@ -29,7 +29,13 @@ overlay `deploy/stand/compose.override.yml`.
   цепочки/имени (`rejectUnauthorized` нельзя отключить), mTLS — парой
   `clientCertFile`/`clientKeyFile`;
 - `routes`: упорядоченный allowlist. Первое совпадение пути решает маршрут;
-  методы проверяются по кандидатам, лимит тела задаётся на маршрут;
+  методы проверяются по кандидатам, лимит тела задаётся на маршрут. Для
+  proxy-маршрута задаётся либо один `upstream`, либо `backends` из 2..16
+  записей `{ upstream, weight }` (суммарный вес 1..1000, upstream без
+  повторов): выбор backend детерминирован по SHA-256 сессионной cookie
+  (`__Host-gurach_session`/`gurach_session`), а при её отсутствии — по
+  `x-gurach-request` или peer-адресу, поэтому сессия закрепляется за одним
+  backend при одинаковом порядке/весах маршрутов;
 - `limits`: соединения, одновременные запросы, размер заголовков, тайм-аут
   ответа upstream, тайм-аут запроса и graceful shutdown.
 
@@ -51,10 +57,17 @@ node scripts/ingress/serve.mjs --config deploy/ingress/stand.config.json
 
 `createIngressProxy(config, { logger })` из `scripts/ingress/proxy.mjs`
 возвращает `{ config, addresses, exposure, reloadCertificates(),
-certificateStatus(now), close() }`. `close()` перестаёт принимать новые
-соединения, ждёт активные запросы до `limits.shutdownTimeoutMs` и затем
-принудительно закрывает оставшиеся. `SIGHUP` в CLI перечитывает сертификаты
-без перезапуска; `SIGTERM`/`SIGINT` выполняют graceful shutdown.
+reloadConfig(config), certificateStatus(now), close() }`. `close()`
+перестаёт принимать новые соединения, ждёт активные запросы до
+`limits.shutdownTimeoutMs` и затем принудительно закрывает оставшиеся.
+`reloadConfig()` и `SIGHUP` в CLI перечитывают сертификаты и полный
+ingress-конфиг (upstreams/routes/internalPolicy) без перезапуска и без обрыва
+keep-alive соединений; менять listeners/TLS/edge-секрет/limits при reload
+запрещено, ошибка валидации или загрузки оставляет прежнюю конфигурацию,
+выведенные из работы upstream-агенты закрываются после окна ожидания.
+Успешные proxy-запросы пишут структурированное событие `ingress.request` с
+`requestId`, `method`, `route`, `upstream`, `status`, `durationMs` без
+query/cookie/секретов. `SIGTERM`/`SIGINT` выполняют graceful shutdown.
 
 Модуль можно встроить в PROD-22/16: указать upstreams на реальные Next/Nest
 (внутренние имена и порты), маршрут `/static/audio/` и `/static/picture/` на
@@ -196,7 +209,7 @@ PEM. `certificateStatus(now)` возвращает серийный номер, 
 node scripts/verify-ingress.mjs
 ```
 
-Результат: **10 passed, 0 failed**:
+Результат: **11 passed, 0 failed**:
 
 1. Валидация конфига, production fail-closed (HTTP upstream, insecure
    hosts/loopback, `.test` restriction, HSTS preload, unknown fields,
@@ -217,14 +230,19 @@ node scripts/verify-ingress.mjs
    с сохранением старого, автополлинг обновления.
 7. Внутренний HTTPS upstream: доверенная цепочка/имя и mTLS проходят;
    неверный CA, имя сервера или отсутствие клиентского сертификата дают `502`.
-8. Graceful close дожидается активного потокового запроса и закрывает порт.
-9. Совместимость с интерфейсом PROD-04: прямой `direct-loopback` стенд
-   распознаётся с перечнем необходимых изменений; адаптированные origin
-   проходят, генерируются loopback- и stand-network-конфиги, edge-секрет
-   совпадает с `GURACH_EDGE_PROXY_SECRET`, BFF-секрет остаётся отдельным,
-   CLI `--check`/`--generate-local-pki` и overlay соответствуют контракту.
-10. CLI `serve.mjs`: старт, безопасный JSON без секретов, `SIGHUP`-перезагрузка,
-    `SIGTERM` graceful shutdown.
+8. Weighted backends: валидация весов/дублей/суммы, выбор по bucket сессии,
+   закрепление, оба backend получают трафик, `ingress.request` содержит
+   upstream/route/status/durationMs без query/cookie; `reloadConfig` добавляет
+   и удаляет upstream/routes, отклоняет смену listeners/limits и сохраняет
+   прежние маршруты при ошибке.
+9. Graceful close дожидается активного потокового запроса и закрывает порт.
+10. Совместимость с интерфейсом PROD-04: прямой `direct-loopback` стенд
+    распознаётся с перечнем необходимых изменений; адаптированные origin
+    проходят, генерируются loopback- и stand-network-конфиги, edge-секрет
+    совпадает с `GURACH_EDGE_PROXY_SECRET`, BFF-секрет остаётся отдельным,
+    CLI `--check`/`--generate-local-pki` и overlay соответствуют контракту.
+11. CLI `serve.mjs`: старт, безопасный JSON без секретов, `SIGHUP`-перезагрузка
+    сертификатов и маршрутов, `SIGTERM` graceful shutdown.
 
 Дополнительно вручную проверен `docker compose config` с реальными
 `deploy/stand/compose.yml`, `compose.build.yml` из `58eec523` и нашим
@@ -233,7 +251,7 @@ node scripts/verify-ingress.mjs
 
 ### Проверка на реальном Docker-стенде (26.12.2026)
 
-Дополнительно к 10/10 проверкам `scripts/verify-ingress.mjs` выполнены
+Дополнительно к 11/11 проверкам `scripts/verify-ingress.mjs` выполнены
 `prod04d` (прямой режим) и `prod04t` (TLS opt-in) на Docker 28.5.1/Compose
 2.40.3 с инструментами из `/tmp/gurach-gur-01-checks.HZyREB/env.sh`:
 сборка уникальных образов, `up`, `verify` (105/105 и 138/138), повторный

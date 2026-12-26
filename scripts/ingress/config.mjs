@@ -227,7 +227,7 @@ export function validateIngressConfig(raw) {
   const routes = routesInput.map((entry, index) => {
     const name = `routes[${index}]`;
     const value = plainObject(entry, name);
-    onlyKeys(value, ['id', 'action', 'hosts', 'pathPrefix', 'methods', 'upstream', 'streaming', 'maxRequestBodyBytes', 'status'], name);
+    onlyKeys(value, ['id', 'action', 'hosts', 'pathPrefix', 'methods', 'upstream', 'backends', 'streaming', 'maxRequestBodyBytes', 'status'], name);
     const id = stringValue(value.id, `${name}.id`, { max: 64 });
     if (!/^[a-z0-9][a-z0-9-]*$/.test(id)) fail(`${name}.id is invalid`);
     if (routeIds.has(id)) fail(`Duplicate route id "${id}"`);
@@ -250,21 +250,49 @@ export function validateIngressConfig(raw) {
       if (methods.some((method) => !ROUTE_METHODS.has(method))) fail(`${name}.methods contains an unsupported method`);
     }
     if (action === 'reject') {
-      if (value.upstream !== undefined || value.streaming !== undefined || value.maxRequestBodyBytes !== undefined) {
-        fail(`${name} reject route cannot configure upstream, streaming or body limits`);
+      if (value.upstream !== undefined || value.backends !== undefined || value.streaming !== undefined || value.maxRequestBodyBytes !== undefined) {
+        fail(`${name} reject route cannot configure upstream, backends, streaming or body limits`);
       }
       const status = integerValue(value.status ?? 404, `${name}.status`, 400, 499);
       if (![403, 404, 410, 421, 425].includes(status)) fail(`${name}.status must be 403, 404, 410, 421 or 425`);
       return { id, action, hosts: [...new Set(hostList)], pathPrefix, methods, status };
     }
-    if (value.upstream === undefined) fail(`${name}.upstream is required for proxy routes`);
-    const upstream = stringValue(value.upstream, `${name}.upstream`);
-    if (!Object.hasOwn(upstreams, upstream)) fail(`${name}.upstream refers to unknown upstream "${upstream}"`);
+    const hasUpstream = value.upstream !== undefined;
+    const hasBackends = value.backends !== undefined;
+    if (hasUpstream === hasBackends) fail(`${name} must define exactly one of upstream or backends`);
+    let upstream = null;
+    let backends = null;
+    if (hasUpstream) {
+      upstream = stringValue(value.upstream, `${name}.upstream`);
+      if (!Object.hasOwn(upstreams, upstream)) fail(`${name}.upstream refers to unknown upstream "${upstream}"`);
+    } else {
+      if (!Array.isArray(value.backends) || value.backends.length < 2 || value.backends.length > 16) {
+        fail(`${name}.backends must contain 2 to 16 weighted upstreams`);
+      }
+      const seenBackends = new Set();
+      backends = value.backends.map((entry, backendIndex) => {
+        const backendName = `${name}.backends[${backendIndex}]`;
+        const inputBackend = plainObject(entry, backendName);
+        onlyKeys(inputBackend, ['upstream', 'weight'], backendName);
+        const backendUpstream = stringValue(inputBackend.upstream, `${backendName}.upstream`);
+        if (!Object.hasOwn(upstreams, backendUpstream)) fail(`${backendName}.upstream refers to unknown upstream "${backendUpstream}"`);
+        if (seenBackends.has(backendUpstream)) fail(`${name}.backends contains duplicate upstream "${backendUpstream}"`);
+        seenBackends.add(backendUpstream);
+        const weight = integerValue(inputBackend.weight, `${backendName}.weight`, 0, 1000);
+        return { upstream: backendUpstream, weight };
+      });
+      const totalWeight = backends.reduce((sum, item) => sum + item.weight, 0);
+      if (totalWeight < 1 || totalWeight > 1000) fail(`${name}.backends weights must total 1 to 1000`);
+    }
     if (value.methods === undefined) fail(`${name}.methods is required for proxy routes`);
     if (typeof value.streaming !== 'boolean') fail(`${name}.streaming must be a boolean`);
     const maxRequestBodyBytes = integerValue(value.maxRequestBodyBytes, `${name}.maxRequestBodyBytes`, 0, 1024 * 1024 * 1024);
     if (value.status !== undefined) fail(`${name}.status is valid only for reject routes`);
-    return { id, action, hosts: [...new Set(hostList)], pathPrefix, methods, upstream, streaming: value.streaming, maxRequestBodyBytes };
+    return {
+      id, action, hosts: [...new Set(hostList)], pathPrefix, methods,
+      ...(backends ? { backends } : { upstream }),
+      streaming: value.streaming, maxRequestBodyBytes,
+    };
   });
 
   const limitsInput = plainObject(input.limits, 'limits');

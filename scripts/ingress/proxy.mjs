@@ -2,7 +2,7 @@
 // standard modules; no host firewall, DNS or trust-store changes are made.
 import http from 'node:http';
 import https from 'node:https';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, readFileSync } from 'node:fs';
 import { Transform, pipeline } from 'node:stream';
 import { CertificateManager } from './certificates.mjs';
@@ -83,6 +83,22 @@ function parseRequestTarget(rawUrl) {
   return { pathname, rawTarget: rawUrl };
 }
 
+function selectUpstreamName(route, request) {
+  if (!Array.isArray(route.backends) || route.backends.length === 0) return route.upstream;
+  const totalWeight = route.backends.reduce((sum, item) => sum + item.weight, 0);
+  if (totalWeight < 1) return route.backends[0].upstream;
+  const cookie = String(request.headers.cookie ?? '');
+  const session = /(?:^|;\s*)(?:__Host-)?gurach_session=([^;]+)/.exec(cookie)?.[1];
+  const key = session || String(request.headers['x-gurach-request'] ?? '') || peerAddress(request.socket);
+  const digest = createHash('sha256').update(key).digest();
+  let bucket = digest.readUInt32BE(0) % totalWeight;
+  for (const backend of route.backends) {
+    if (bucket < backend.weight) return backend.upstream;
+    bucket -= backend.weight;
+  }
+  return route.backends[route.backends.length - 1].upstream;
+}
+
 function requestHasBody(request) {
   const length = request.headers['content-length'];
   const transfer = request.headers['transfer-encoding'];
@@ -108,8 +124,7 @@ export async function createIngressProxy(rawConfig, options = {}) {
     : null;
   const hosts = new Set(config.tls.certificates.map((entry) => entry.host));
   const agents = [];
-  const upstreams = new Map();
-  for (const [name, upstream] of Object.entries(config.upstreams)) {
+  const buildUpstream = (name, upstream) => {
     const requestOptions = {
       protocol: `${upstream.protocol}:`,
       hostname: upstream.host,
@@ -130,16 +145,25 @@ export async function createIngressProxy(rawConfig, options = {}) {
       maxSockets: config.limits.maxConcurrentRequests,
       maxFreeSockets: config.limits.maxConcurrentRequests,
     });
-    agents.push(agent);
-    upstreams.set(name, {
-      protocol: upstream.protocol,
-      request: upstream.protocol === 'https' ? https.request : http.request,
-      options: { ...requestOptions, agent },
-      host: upstream.host,
-      port: upstream.port,
-      serverName: upstream.serverName,
-      clientCertificate: Boolean(upstream.clientCertFile),
-    });
+    return {
+      agent,
+      entry: {
+        protocol: upstream.protocol,
+        request: upstream.protocol === 'https' ? https.request : http.request,
+        options: { ...requestOptions, agent },
+        host: upstream.host,
+        port: upstream.port,
+        serverName: upstream.serverName,
+        clientCertificate: Boolean(upstream.clientCertFile),
+        configKey: JSON.stringify(upstream),
+      },
+    };
+  };
+  let upstreams = new Map();
+  for (const [name, upstream] of Object.entries(config.upstreams)) {
+    const built = buildUpstream(name, upstream);
+    agents.push(built.agent);
+    upstreams.set(name, built.entry);
   }
 
   let activeRequests = 0;
@@ -276,7 +300,27 @@ export async function createIngressProxy(rawConfig, options = {}) {
     outgoingHeaders['x-gurach-edge-secret'] = edgeSecret;
     outgoingHeaders['x-request-id'] = requestId;
 
-    const upstream = upstreams.get(route.upstream);
+    const upstreamName = selectUpstreamName(route, request);
+    const upstream = upstreams.get(upstreamName);
+    if (!upstream) {
+      sendJson(response, secure, 502, 'BAD_GATEWAY', { connection: 'close' }, method);
+      logger.warn?.('ingress.upstream_missing', { requestId, route: route.id, upstream: upstreamName });
+      return;
+    }
+    const startedAt = process.hrtime.bigint();
+    let requestLogged = false;
+    const logProxiedRequest = (status) => {
+      if (requestLogged) return;
+      requestLogged = true;
+      logger.info?.('ingress.request', {
+        requestId,
+        method,
+        route: route.id,
+        upstream: upstreamName,
+        status,
+        durationMs: Number(((Number(process.hrtime.bigint() - startedAt)) / 1e6).toFixed(2)),
+      });
+    };
     let upstreamResponse = null;
     let upstreamRequest = null;
     let idleTimer = null;
@@ -357,7 +401,9 @@ export async function createIngressProxy(rawConfig, options = {}) {
       if (hstsHeader && secure) responseHeaders['strict-transport-security'] = hstsHeader;
       if (!responseHeaders['x-content-type-options']) responseHeaders['x-content-type-options'] = 'nosniff';
       if (!responseHeaders['x-request-id']) responseHeaders['x-request-id'] = requestId;
-      response.writeHead(incoming.statusCode ?? 502, responseHeaders);
+      const upstreamStatus = incoming.statusCode ?? 502;
+      response.writeHead(upstreamStatus, responseHeaders);
+      response.once('finish', () => logProxiedRequest(upstreamStatus));
       incoming.on('data', armTimer);
       incoming.on('end', clearTimer);
       incoming.on('error', clearTimer);
@@ -543,6 +589,49 @@ export async function createIngressProxy(rawConfig, options = {}) {
     addresses: { https: httpsAddress, http: httpAddress },
     exposure: describeExposure(config),
     reloadCertificates: () => certificates.reload(),
+    reloadConfig: (nextRawConfig) => {
+      const updated = validateIngressConfig(nextRawConfig);
+      for (const key of ['version', 'environment', 'listeners', 'tls', 'edgeSecretFile', 'limits']) {
+        if (JSON.stringify(updated[key]) !== JSON.stringify(config[key])) {
+          throw new IngressConfigError(`Ingress reload cannot change ${key}`);
+        }
+      }
+      const nextUpstreams = new Map();
+      const newAgents = [];
+      try {
+        for (const [name, upstream] of Object.entries(updated.upstreams)) {
+          const existing = upstreams.get(name);
+          if (existing && existing.configKey === JSON.stringify(upstream)) {
+            nextUpstreams.set(name, existing);
+            continue;
+          }
+          const built = buildUpstream(name, upstream);
+          newAgents.push(built.agent);
+          nextUpstreams.set(name, built.entry);
+        }
+      } catch (error) {
+        for (const agent of newAgents) agent.destroy();
+        throw error;
+      }
+      const retainedEntries = new Set(nextUpstreams.values());
+      const retiredAgents = [];
+      for (const entry of upstreams.values()) {
+        if (!retainedEntries.has(entry)) retiredAgents.push(entry.agent);
+      }
+      for (const agent of newAgents) agents.push(agent);
+      upstreams = nextUpstreams;
+      config.upstreams = updated.upstreams;
+      config.internalPolicy = updated.internalPolicy;
+      config.routes = updated.routes;
+      if (retiredAgents.length) {
+        const graceMs = Math.min(120_000, Math.max(config.limits.upstreamTimeoutMs, config.limits.requestTimeoutMs) + 1000);
+        const timer = setTimeout(() => {
+          for (const agent of retiredAgents) agent.destroy();
+        }, graceMs);
+        timer.unref?.();
+      }
+      return { ok: true, routes: config.routes.length, upstreams: upstreams.size };
+    },
     certificateStatus: (at) => certificates.status(at ?? now()),
     async close() {
       certificates.stopWatching();

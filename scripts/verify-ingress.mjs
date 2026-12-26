@@ -3,6 +3,7 @@
 // loopback ports, uses temporary synthetic certificates/secrets under 0700/0600,
 // never edits DNS/hosts/firewall/trust stores and never calls external services.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import http from 'node:http';
@@ -477,6 +478,32 @@ await test('config-validation-and-exposure', async () => {
   nonLoopbackStand.upstreams.next.host = '10.0.0.5';
   assert.throws(() => validateIngressConfig(nonLoopbackStand), /loopback/);
 
+  const weighted = baseConfig();
+  weighted.routes[weighted.routes.length - 1].backends = [
+    { upstream: 'next', weight: 75 }, { upstream: 'nest', weight: 25 },
+  ];
+  delete weighted.routes[weighted.routes.length - 1].upstream;
+  assert.equal(validateIngressConfig(weighted).routes.at(-1).backends.length, 2);
+  for (const mutate of [
+    (value) => { value.routes.at(-1).backends = [{ upstream: 'next', weight: 1 }]; },
+    (value) => { value.routes.at(-1).backends = [
+      { upstream: 'next', weight: 1 }, { upstream: 'next', weight: 1 },
+    ]; },
+    (value) => { value.routes.at(-1).backends = [
+      { upstream: 'next', weight: 0 }, { upstream: 'nest', weight: 0 },
+    ]; },
+    (value) => { value.routes.at(-1).backends = [
+      { upstream: 'next', weight: 600 }, { upstream: 'nest', weight: 401 },
+    ]; },
+    (value) => { value.routes.at(-1).backends = [
+      { upstream: 'next', weight: 50 }, { upstream: 'nest', weight: 50 },
+    ]; value.routes.at(-1).upstream = 'next'; },
+  ]) {
+    const invalid = structuredClone(weighted);
+    mutate(invalid);
+    assert.throws(() => validateIngressConfig(invalid), /backends|exactly one/);
+  }
+
   const realNameInStand = baseConfig();
   realNameInStand.tls.certificates[0].host = 'app.example.com';
   for (const route of realNameInStand.routes) route.hosts = ['app.example.com'];
@@ -922,6 +949,101 @@ await test('internal-upstream-tls-mtls-policy', async () => {
   }
   assert.ok(tlsUpstreamState.clientErrors > 0, 'mTLS failures did not reach upstream TLS rejection');
   return 'trusted upstream CA/name/mTLS accepted; wrong CA, wrong name and missing client certificate fail closed with 502';
+});
+
+await test('weighted-backends-and-config-reload', async () => {
+  const makeUpstream = (label) => http.createServer((request, response) => {
+    response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+    response.end(JSON.stringify({ backend: label, path: request.url }));
+  });
+  const servers = [makeUpstream('wa'), makeUpstream('wb'), makeUpstream('wc')];
+  const ports = [];
+  for (const server of servers) ports.push(await listen(server));
+  cleanupTasks.push(async () => { for (const server of servers) await closeServer(server); });
+
+  const weighted = baseConfig();
+  weighted.listeners.https.port = 0;
+  weighted.listeners.http.port = 0;
+  weighted.upstreams = {
+    next: { protocol: 'http', host: '127.0.0.1', port: nextPort },
+    nest: { protocol: 'http', host: '127.0.0.1', port: nestPort },
+    wa: { protocol: 'http', host: '127.0.0.1', port: ports[0] },
+    wb: { protocol: 'http', host: '127.0.0.1', port: ports[1] },
+  };
+  for (const route of weighted.routes) {
+    if (['bff', 'web'].includes(route.id)) {
+      delete route.upstream;
+      route.backends = [{ upstream: 'wa', weight: 50 }, { upstream: 'wb', weight: 50 }];
+    }
+  }
+  const weightedProxy = await createIngressProxy(weighted, { logger });
+  cleanupTasks.push(() => weightedProxy.close());
+  const port = weightedProxy.addresses.https.port;
+  const cookies = [];
+  for (let index = 0; cookies.length < 2 && index < 500; index += 1) {
+    const token = `weighted-session-${index}`;
+    const bucket = createHash('sha256').update(token).digest().readUInt32BE(0) % 100;
+    const side = bucket < 50 ? 'wa' : 'wb';
+    if (!cookies.some((item) => item.side !== side)) cookies.push({ token, side });
+    else if (!cookies.some((item) => item.token === token)) cookies.push({ token, side });
+  }
+  assert.equal(cookies.length, 2, 'could not find tokens on both weighted buckets');
+  assert.notEqual(cookies[0].side, cookies[1].side);
+  const seenSides = new Set();
+  for (const cookie of cookies) {
+    const requestId = `weighted-${cookie.side}-${Date.now()}`;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const response = await requestRaw({
+        port, ca: publicCa, path: '/api/echo?token=not-logged', headers: {
+          host: `${host}:${port}`,
+          cookie: `__Host-gurach_session=${cookie.token}`,
+          'x-request-id': requestId,
+        },
+      });
+      assert.equal(response.status, 200);
+      assert.equal(JSON.parse(response.text).backend, cookie.side === 'wa' ? 'wa' : 'wb');
+      seenSides.add(JSON.parse(response.text).backend);
+    }
+    const logged = logEvents.find((entry) => entry.event === 'ingress.request' && entry.fields.requestId === requestId);
+    assert.equal(logged?.fields.upstream, cookie.side);
+    assert.equal(logged?.fields.route, 'bff');
+    assert.equal(typeof logged?.fields.durationMs, 'number');
+  }
+  assert.deepEqual([...seenSides].sort(), ['wa', 'wb']);
+
+  const reloaded = structuredClone(weighted);
+  reloaded.upstreams.wc = { protocol: 'http', host: '127.0.0.1', port: ports[2] };
+  const reloadRoute = { id: 'reload-wc', action: 'proxy', hosts: [host], pathPrefix: '/api/reload/', methods: ['GET'], upstream: 'wc', streaming: true, maxRequestBodyBytes: 0 };
+  reloaded.routes.splice(reloaded.routes.findIndex((route) => route.id === 'bff'), 0, reloadRoute);
+  const reloadResult = weightedProxy.reloadConfig(reloaded);
+  assert.equal(reloadResult.ok, true);
+  assert.equal(reloadResult.upstreams, 5);
+  const viaReload = await requestRaw({ port, ca: publicCa, path: '/api/reload/test', headers: { host: `${host}:${port}` } });
+  assert.equal(viaReload.status, 200);
+  assert.equal(JSON.parse(viaReload.text).backend, 'wc');
+
+  const immutableChange = structuredClone(reloaded);
+  immutableChange.limits.maxConcurrentRequests += 1;
+  assert.throws(() => weightedProxy.reloadConfig(immutableChange), /cannot change limits/);
+  const missingUpstream = structuredClone(reloaded);
+  missingUpstream.upstreams.wc.host = '127.0.0.1';
+  missingUpstream.routes.find((route) => route.id === 'reload-wc').upstream = 'missing';
+  assert.throws(() => weightedProxy.reloadConfig(missingUpstream), /unknown upstream/);
+  const afterFailure = await requestRaw({ port, ca: publicCa, path: '/api/reload/test', headers: { host: `${host}:${port}` } });
+  assert.equal(afterFailure.status, 200, 'failed reload must keep previous routes');
+  assert.equal(JSON.parse(afterFailure.text).backend, 'wc');
+
+  const restored = weightedProxy.reloadConfig(weighted);
+  assert.equal(restored.ok, true);
+  assert.equal(restored.upstreams, 4);
+  const afterRestore = await requestRaw({ port, ca: publicCa, path: '/api/reload/test', headers: { host: `${host}:${port}` } });
+  assert.equal(afterRestore.status, 200);
+  assert.equal(JSON.parse(afterRestore.text).backend, 'wa');
+  const logsText = JSON.stringify(logEvents);
+  assert.ok(!logsText.includes('not-logged'), 'query leaked into weighted routing logs');
+  assert.ok(!logsText.includes('weighted-session-0'), 'session cookie leaked into weighted routing logs');
+  await weightedProxy.close();
+  return 'weighted backends route by session bucket, logs record upstream/latency, hot config reload adds/removes upstreams and rejects immutable changes';
 });
 
 await test('manual-and-manual-graceful-close', async () => {

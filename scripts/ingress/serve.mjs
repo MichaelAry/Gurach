@@ -40,10 +40,20 @@ try {
 
   process.on('SIGHUP', () => {
     const result = proxy.reloadCertificates();
+    let routes = { ok: false };
+    let routeError = null;
+    try {
+      const nextConfig = loadIngressConfig(configPath);
+      routes = proxy.reloadConfig(nextConfig);
+    } catch (error) {
+      routeError = error?.name === 'IngressConfigError' ? error.message : 'ROUTE_CONFIG_RELOAD_FAILED';
+    }
     log('ingress.reload_requested', {
-      ok: result.ok,
+      ok: result.ok && routes.ok,
       changed: result.changed,
-      error: result.ok ? null : result.error?.code ?? 'unknown',
+      routes: routes.ok,
+      ...(routes.ok ? { routeCount: routes.routes, upstreamCount: routes.upstreams } : {}),
+      error: result.ok ? routeError : result.error?.code ?? 'unknown',
     });
   });
   let closing = false;
