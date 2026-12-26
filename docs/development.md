@@ -435,6 +435,7 @@ npm test --prefix server && npm run typecheck --prefix server && npm run tools:c
 npm run contracts:check --prefix server
 API_URL=http://127.0.0.1:5000 npm run build --prefix client
 npm run test:isolated --prefix server
+node scripts/verify-ingress.mjs
 (cd client && npx playwright install --with-deps chromium)
 env -u API_URL CI=1 npm run test:e2e --prefix client
 env -u API_URL CI=1 npm run test:e2e:https --prefix client
@@ -496,4 +497,4 @@ plan/apply/verify с этим ID и соблюдайте ограничения 
 
 ## Изолированный стенд проверки
 
-Для воспроизводимой staging-проверки без локальных `.env` и рабочей базы используйте `node scripts/stand.mjs up --name <id>`; команда создаёт отдельный Docker-проект с loopback-портами, своими томами и ключами, затем доступны `verify`, `state`, `ready`, `stop`, `destroy` и `reset`. Интерфейс, проверки и ограничения описаны в [execution/staging-stand.md](execution/staging-stand.md).
+Для воспроизводимой staging-проверки без локальных `.env` и рабочей базы используйте `node scripts/stand.mjs up --name <id>`; команда создаёт отдельный Docker-проект с loopback-портами, своими томами, ключами и обязательным keyring PROD-07, затем доступны `verify`, `state`, `ready`, `stop`, `destroy` и `reset`. Для opt-in TLS-прокси PROD-05 используйте `--mode tls` (прямой loopback-режим остаётся по умолчанию); проверка прокси — `node scripts/verify-ingress.mjs`. Интерфейс, проверки и ограничения описаны в [execution/staging-stand.md](execution/staging-stand.md).

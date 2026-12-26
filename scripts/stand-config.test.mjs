@@ -90,3 +90,34 @@ test('rejects unsafe names and non-unique resources', async () => {
   assert.ok(validateStandEnv(renamed).some((e) => e.includes('GURACH_API_IMAGE')));
   assert.ok(validateStandEnv({ ...env, GURACH_STAND_NETWORK: 'default' }).some((e) => e.includes('GURACH_STAND_NETWORK')));
 });
+
+test('builds opt-in TLS mode with separate ingress ports and strict origins', async () => {
+  const ports = await allocateStandPorts([], true);
+  const env = createStandEnv(name, {
+    nodeVersion: '24.21.0', ...ports, mode: 'tls', ingressUid: 1001, ingressGid: 1001,
+  });
+  assert.deepEqual(validateStandEnv(env), []);
+  const origin = `https://app.${name}.gurach.test:${ports.httpsPort}`;
+  assert.equal(env.GURACH_STAND_MODE, 'tls');
+  assert.equal(env.GURACH_WEB_ORIGIN, origin);
+  assert.equal(env.GURACH_API_PUBLIC_URL, origin);
+  assert.equal(env.GURACH_CORS_ORIGINS, origin);
+  assert.equal(env.GURACH_INGRESS_PORT, String(ports.httpsPort));
+  assert.equal(env.GURACH_INGRESS_HTTP_PORT, String(ports.httpPort));
+  const state = publicStandState(name, env, {
+    stateDir: '/tmp/state', envFile: '/tmp/state/stand.env', stateFile: '/tmp/state/state.json',
+    ingressDir: '/tmp/ingress',
+  });
+  assert.equal(state.mode, 'tls');
+  assert.equal(state.ingress.publicHost, `app.${name}.gurach.test`);
+  assert.equal(state.ingress.httpsPort, ports.httpsPort);
+  assert.equal(state.urls.apiLive, 'http://api:5000/health/live');
+  assert.ok(validateStandEnv({ ...env, GURACH_CORS_ORIGINS: `http://127.0.0.1:${ports.webPort}` })
+    .some((e) => e.includes('GURACH_CORS_ORIGINS')));
+  assert.ok(validateStandEnv({ ...env, GURACH_INGRESS_PORT: env.GURACH_API_PORT })
+    .some((e) => e.includes('must differ')));
+  assert.ok(validateStandEnv({ ...env, GURACH_INGRESS_UID: '0' })
+    .some((e) => e.includes('GURACH_INGRESS_UID')));
+  assert.ok(validateStandEnv({ ...env, GURACH_INGRESS_PUBLIC_HOST: 'prod04.example.com' })
+    .some((e) => e.includes('.test')));
+});

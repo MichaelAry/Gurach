@@ -31,6 +31,10 @@ jobs:
         run: node scripts/verify-installers.mjs
       - name: Verify release gate and safe rollback stand
         run: node scripts/verify-release.mjs
+      - name: Verify stand config validation
+        run: node --test scripts/stand-config.test.mjs
+      - name: Verify ingress proxy in isolated local stand
+        run: node scripts/verify-ingress.mjs
       - name: Verify supply-chain policy
         run: |
           node scripts/supply-chain.mjs check

@@ -1,8 +1,9 @@
-import { chmod, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, chown, lstat, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import net from 'node:net';
+import https from 'node:https';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -18,6 +19,9 @@ import {
   validateStandEnv,
   volumeFor,
 } from './lib/stand-config.mjs';
+import { prepareStandIngressConfig } from './ingress/stand-adapter.mjs';
+import { validateIngressConfig } from './ingress/config.mjs';
+import { createLocalCa, issueCertificate } from './ingress/stand-pki.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const standsRoot = path.join(root, '.local', 'stand');
@@ -26,6 +30,11 @@ const composeBuildFile = path.join(root, 'deploy', 'stand', 'compose.build.yml')
 const composeOverrideFile = path.join(root, 'deploy', 'stand', 'compose.override.yml');
 const SECRET_KEY = /(PASSWORD|SECRET|MONGO_KEY|INITIAL_PASSWORD|FIELD_KEYRING)/;
 const MIGRATION_SERVICES = ['mongodb', 'setup', 'api', 'client'];
+const INGRESS_SERVICE = 'ingress';
+
+function servicesFor(stand) {
+  return stand?.state?.mode === 'tls' ? [...MIGRATION_SERVICES, INGRESS_SERVICE] : MIGRATION_SERVICES;
+}
 
 let activeSecrets = [];
 
@@ -87,7 +96,10 @@ function composeArgs(stand, args, { withBuild = false } = {}) {
     '-f', composeFile,
   ];
   if (withBuild) result.push('-f', composeBuildFile);
-  if (existsSync(composeOverrideFile)) result.push('-f', composeOverrideFile);
+  if (stand.state.mode === 'tls') {
+    if (!existsSync(composeOverrideFile)) fail('TLS mode requires deploy/stand/compose.override.yml');
+    result.push('-f', composeOverrideFile);
+  }
   result.push(...args);
   return result;
 }
@@ -102,6 +114,7 @@ function statePaths(name) {
     stateDir,
     envFile: path.join(stateDir, 'stand.env'),
     stateFile: path.join(stateDir, 'state.json'),
+    ingressDir: path.join(root, '.local', 'ingress', name),
   };
 }
 
@@ -125,9 +138,20 @@ async function loadStand(name) {
   const errors = validateStandEnv(env);
   if (errors.length) fail(`Stand configuration "${name}" is invalid: ${errors.join('; ')}`);
   const state = JSON.parse(stateText);
-  if (state.name !== name || state.id !== env.GURACH_STAND_ID ||
-      state.project !== env.GURACH_STAND_PROJECT || state.network !== env.GURACH_STAND_NETWORK) {
+  if (state.name !== name || state.id !== env.GURACH_STAND_ID || state.version !== 2 ||
+      state.mode !== env.GURACH_STAND_MODE || state.project !== env.GURACH_STAND_PROJECT ||
+      state.network !== env.GURACH_STAND_NETWORK) {
     fail(`Stand state for "${name}" does not match its configuration`);
+  }
+  if (state.mode === 'tls') {
+    if (!state.ingress || state.ingress.publicHost !== env.GURACH_INGRESS_PUBLIC_HOST ||
+        state.ingress.httpsPort !== Number(env.GURACH_INGRESS_PORT) ||
+        state.ingress.httpPort !== Number(env.GURACH_INGRESS_HTTP_PORT) ||
+        state.ingress.ingressDir !== paths.ingressDir || state.ingress.configFile !== path.join(paths.ingressDir, 'ingress.config.json')) {
+      fail(`TLS ingress state for "${name}" does not match its configuration`);
+    }
+  } else if (state.ingress) {
+    fail(`Direct stand state for "${name}" must not contain TLS ingress state`);
   }
   activeSecrets = Object.entries(env)
     .filter(([key]) => SECRET_KEY.test(key))
@@ -144,19 +168,26 @@ async function usedStandPorts() {
         const state = JSON.parse(await readFile(path.join(standsRoot, entry.name, 'state.json'), 'utf8'));
         if (Number.isInteger(state.ports?.api)) used.push(state.ports.api);
         if (Number.isInteger(state.ports?.web)) used.push(state.ports.web);
+        if (Number.isInteger(state.ingress?.httpsPort)) used.push(state.ingress.httpsPort);
+        if (Number.isInteger(state.ingress?.httpPort)) used.push(state.ingress.httpPort);
       } catch { /* ignore incomplete states */ }
     }
   } catch { /* no existing stands */ }
   return used;
 }
 
-async function createStand(name) {
+async function createStand(name, mode = 'direct') {
   if (!isValidStandName(name)) fail('Invalid stand name');
+  if (mode !== 'direct' && mode !== 'tls') fail('Stand mode must be direct or tls');
   const paths = statePaths(name);
   if (existsSync(paths.stateDir)) fail(`Stand "${name}" already exists`);
   const nodeVersion = (await readFile(path.join(root, '.node-version'), 'utf8')).trim();
-  const ports = await allocateStandPorts(await usedStandPorts());
-  const env = createStandEnv(name, { nodeVersion, ...ports });
+  const ports = await allocateStandPorts(await usedStandPorts(), mode === 'tls');
+  const hostUid = typeof process.getuid === 'function' ? process.getuid() : 1000;
+  const hostGid = typeof process.getgid === 'function' ? process.getgid() : 1000;
+  const ingressUid = hostUid === 0 ? 65532 : hostUid;
+  const ingressGid = hostGid === 0 ? 65532 : hostGid;
+  const env = createStandEnv(name, { nodeVersion, ...ports, mode, ingressUid, ingressGid });
   assertStandEnv(env);
   activeSecrets = Object.entries(env).filter(([key]) => SECRET_KEY.test(key)).map(([, value]) => value);
   await mkdir(standsRoot, { recursive: true, mode: 0o700 });
@@ -250,11 +281,11 @@ function assertOwnership(stand) {
   const containers = projectContainerIds(stand.state.project).map(inspectContainer);
   for (const container of containers) assertOwnedContainer(container, stand.state);
 
-  for (const service of MIGRATION_SERVICES) {
+  for (const service of servicesFor(stand)) {
     const expected = expectedContainerName(stand.state, service);
     const exact = inspectOptional('container', expected);
     if (exact) {
-      const expectedRole = { mongodb: 'database', setup: 'setup', api: 'api', client: 'web' }[service];
+      const expectedRole = { mongodb: 'database', setup: 'setup', api: 'api', client: 'web', ingress: 'ingress' }[service];
       assertOwnedContainer(exact, stand.state, expectedRole);
       if (labelsOf(exact)['com.docker.compose.service'] !== service) {
         fail(`Refusing to touch container ${expected}: expected compose service ${service}`);
@@ -316,10 +347,10 @@ function assertNewStandCollisions(stand) {
   }
   const network = inspectOptional('network', stand.state.network);
   if (network) assertStandLabels(network.Labels, stand.state, 'network', network.Name);
-  for (const service of MIGRATION_SERVICES) {
+  for (const service of servicesFor(stand)) {
     const existing = inspectOptional('container', expectedContainerName(stand.state, service));
     if (existing) {
-      const expectedRole = { mongodb: 'database', setup: 'setup', api: 'api', client: 'web' }[service];
+      const expectedRole = { mongodb: 'database', setup: 'setup', api: 'api', client: 'web', ingress: 'ingress' }[service];
       assertOwnedContainer(existing, stand.state, expectedRole);
       if (labelsOf(existing)['com.docker.compose.service'] !== service) {
         fail(`Refusing to touch container ${expectedContainerName(stand.state, service)}: unexpected service label`);
@@ -331,7 +362,10 @@ function assertNewStandCollisions(stand) {
 }
 
 async function assertPortsFree(stand) {
-  for (const [label, port] of [['API', stand.state.ports.api], ['web', stand.state.ports.web]]) {
+  const ports = stand.state.mode === 'tls'
+    ? [['HTTPS ingress', stand.state.ingress.httpsPort], ['HTTP ingress', stand.state.ingress.httpPort]]
+    : [['API', stand.state.ports.api], ['web', stand.state.ports.web]];
+  for (const [label, port] of ports) {
     const free = await new Promise((resolve) => {
       const server = net.createServer();
       server.once('error', () => resolve(false));
@@ -349,6 +383,132 @@ function containerMap(stand) {
     if (service) result[service] = container;
   }
   return result;
+}
+
+async function chownTree(target, uid, gid) {
+  const stats = await lstat(target);
+  await chown(target, uid, gid);
+  if (stats.isDirectory()) {
+    for (const entry of await readdir(target)) await chownTree(path.join(target, entry), uid, gid);
+  }
+}
+
+async function ensureIngressSetup(stand) {
+  if (stand.state.mode !== 'tls') return;
+  const ingress = stand.state.ingress;
+  if (!ingress || ingress.ingressDir !== path.join(root, '.local', 'ingress', stand.name)) {
+    fail('TLS ingress state directory is invalid');
+  }
+  let stats;
+  try {
+    stats = await lstat(ingress.ingressDir);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  if (stats) {
+    if (!stats.isDirectory() || stats.isSymbolicLink()) fail('Ingress state directory must be a real directory');
+    if ((stats.mode & 0o077) !== 0) await chmod(ingress.ingressDir, 0o700);
+  } else {
+    await mkdir(ingress.ingressDir, { recursive: true, mode: 0o700 });
+    await chmod(ingress.ingressDir, 0o700);
+  }
+  const pkiDir = path.join(ingress.ingressDir, 'pki');
+  const needed = [ingress.caCertFile, path.join(pkiDir, 'ca', 'ca.key'), ingress.certFile, ingress.keyFile];
+  const present = needed.every((file) => existsSync(file));
+  if (!present) {
+    await rm(pkiDir, { recursive: true, force: true });
+    const ca = createLocalCa(path.join(pkiDir, 'ca'), 'Gurach Local Stand Ingress CA');
+    issueCertificate(ca, { host: ingress.publicHost, outputDirectory: path.join(pkiDir, 'public-app') });
+  }
+  prepareStandIngressConfig({
+    state: stand.state,
+    env: stand.env,
+    publicHost: ingress.publicHost,
+    publicOrigin: stand.state.urls.webOrigin,
+    httpsPort: 18443,
+    httpPort: 18080,
+    mode: 'stand-network',
+    ingressDir: ingress.ingressDir,
+    certificates: [{ host: ingress.publicHost, certFile: ingress.certFile, keyFile: ingress.keyFile }],
+    configPathPrefix: '/run/ingress',
+  });
+  const uid = Number(stand.env.GURACH_INGRESS_UID);
+  const gid = Number(stand.env.GURACH_INGRESS_GID);
+  if (typeof process.getuid === 'function' && process.getuid() === 0) {
+    await chownTree(ingress.ingressDir, uid, gid);
+  }
+}
+
+function containerFetch(container, url, timeoutMs = 3000) {
+  const code = `fetch(${JSON.stringify(url)},{signal:AbortSignal.timeout(${Math.max(500, timeoutMs - 200)})}).then(async r=>{console.log(JSON.stringify({status:r.status,cache:r.headers.get('cache-control')||'',body:await r.text()}))}).catch(()=>process.exit(1))`;
+  const result = docker(['exec', container.Id, 'node', '-e', code], { allowFailure: true });
+  if (result.status !== 0) return { status: 0, headers: new Map(), text: '', cache: '' };
+  try {
+    const parsed = JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1));
+    return {
+      status: parsed.status,
+      cache: parsed.cache,
+      text: parsed.body,
+      headers: { get: (name) => name.toLowerCase() === 'cache-control' ? parsed.cache : null },
+    };
+  } catch {
+    return { status: 0, headers: new Map(), text: '', cache: '' };
+  }
+}
+
+async function httpsProbe(stand, pathname, { method = 'GET', headers = {}, body = null } = {}) {
+  const ingress = stand.state.ingress;
+  if (!ingress) return { status: 0, headers: new Map(), text: '' };
+  let ca;
+  try {
+    ca = await readFile(ingress.caCertFile);
+  } catch {
+    return { status: 0, headers: new Map(), text: '' };
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+    const request = https.request({
+      host: '127.0.0.1',
+      port: ingress.httpsPort,
+      method,
+      path: pathname,
+      ca,
+      servername: ingress.publicHost,
+      headers: {
+        host: `${ingress.publicHost}:${ingress.httpsPort}`,
+        accept: 'text/html,application/json',
+        ...headers,
+      },
+    }, (response) => {
+      const chunks = [];
+      let size = 0;
+      response.on('data', (chunk) => {
+        size += chunk.length;
+        if (size <= 2 * 1024 * 1024) chunks.push(chunk);
+      });
+      response.on('end', () => finish({
+        status: response.statusCode ?? 0,
+        headers: response.headers,
+        text: Buffer.concat(chunks).toString('utf8'),
+      }));
+      response.on('error', () => finish({ status: 0, headers: new Map(), text: '' }));
+    });
+    request.setTimeout(6000, () => request.destroy(new Error('timeout')));
+    request.on('error', () => finish({ status: 0, headers: new Map(), text: '' }));
+    if (body !== null) request.write(body);
+    request.end();
+  });
+}
+
+function headerValue(response, name) {
+  const value = response.headers?.[name.toLowerCase()] ?? response.headers?.get?.(name);
+  if (Array.isArray(value)) return value[0] ?? '';
+  return value ?? '';
 }
 
 async function ensureImages(stand, { build = false, rebuild = false } = {}) {
@@ -397,26 +557,33 @@ async function waitForReady(stand, timeoutMs = 150_000) {
       const logs = compose(stand, ['logs', '--no-color', '--tail', '80', 'setup'], { allowFailure: true }).stdout ?? '';
       fail(`Stand setup failed with exit code ${setup.State.ExitCode}:\n${redact(logs)}`);
     }
-    for (const service of ['mongodb', 'api', 'client']) {
+    for (const service of servicesFor(stand).filter((name) => name !== 'setup')) {
       const container = containers[service];
       if (container && container.State?.Status === 'exited' && container.State.ExitCode !== 0) {
         const logs = compose(stand, ['logs', '--no-color', '--tail', '80', service], { allowFailure: true }).stdout ?? '';
         fail(`Stand ${service} exited with code ${container.State.ExitCode}:\n${redact(logs)}`);
       }
     }
-    const probes = await Promise.all([
-      httpStatus(stand.state.urls.apiLive),
-      httpStatus(stand.state.urls.apiReady),
-      httpStatus(stand.state.urls.webLive),
-      httpStatus(stand.state.urls.webReady),
-    ]);
-    const statuses = probes.map((probe) => probe.status);
     const fresh = containerMap(stand);
     const health = ['mongodb', 'api', 'client'].map((service) => fresh[service]?.State?.Health?.Status ?? 'missing');
-    last = JSON.stringify({ statuses, health });
-    const servicesReady = ['mongodb', 'api', 'client'].every((service) =>
+    const healthy = ['mongodb', 'api', 'client'].every((service) =>
       fresh[service]?.State?.Running && fresh[service]?.State?.Health?.Status === 'healthy');
-    if (servicesReady && statuses.every((status) => status === 200)) return;
+    if (stand.state.mode === 'tls') {
+      const ingressRunning = Boolean(fresh.ingress?.State?.Running);
+      const publicHome = healthy && ingressRunning ? await httpsProbe(stand, '/') : { status: 0 };
+      last = JSON.stringify({ health, ingressRunning, publicHome: publicHome.status });
+      if (healthy && ingressRunning && publicHome.status === 200) return;
+    } else {
+      const probes = await Promise.all([
+        httpStatus(stand.state.urls.apiLive),
+        httpStatus(stand.state.urls.apiReady),
+        httpStatus(stand.state.urls.webLive),
+        httpStatus(stand.state.urls.webReady),
+      ]);
+      const statuses = probes.map((probe) => probe.status);
+      last = JSON.stringify({ statuses, health });
+      if (healthy && statuses.every((status) => status === 200)) return;
+    }
     await new Promise((resolve) => setTimeout(resolve, 1000));
   }
   fail(`Stand ${stand.name} did not become ready within ${Math.round(timeoutMs / 1000)}s (${last}). ${logsHint(stand)}`);
@@ -429,13 +596,14 @@ async function up(stand, options = {}) {
   assertOwnership(stand);
   assertNewStandCollisions(stand);
   await ensureImages(stand, options);
+  await ensureIngressSetup(stand);
   const existing = containerMap(stand);
   const running = ['mongodb', 'api', 'client'].some((service) => existing[service]?.State?.Running);
   if (!running) await assertPortsFree(stand);
   console.log(`[stand] starting ${stand.name} (${stand.state.project}) on ${stand.state.urls.webOrigin} -> ${stand.state.urls.apiPublic}`);
   const result = compose(stand, ['up', '-d'], { capture: false });
   if (result.status !== 0) {
-    for (const service of ['setup', 'api', 'client', 'mongodb']) {
+    for (const service of [...servicesFor(stand), 'setup'].filter((service, index, all) => all.indexOf(service) === index)) {
       const logs = compose(stand, ['logs', '--no-color', '--tail', '40', service], { allowFailure: true });
       const text = `${logs.stdout ?? ''}${logs.stderr ?? ''}`.trim();
       if (text) console.error(redact(`[stand] recent logs (${service}):\n${text}`));
@@ -467,16 +635,17 @@ async function verifyStand(stand) {
   } catch (error) {
     add('owned containers inspectable', false, error.message);
   }
-  const unexpectedContainers = Object.keys(containers).filter((service) => !MIGRATION_SERVICES.includes(service));
+  const expectedServices = servicesFor(stand);
+  const unexpectedContainers = Object.keys(containers).filter((service) => !expectedServices.includes(service));
   add('no unexpected containers in stand project', unexpectedContainers.length === 0, unexpectedContainers.join(',') || undefined);
-  for (const service of MIGRATION_SERVICES) {
+  for (const service of expectedServices) {
     set(`container ${service} present`, Boolean(containers[service]));
   }
-  if (!MIGRATION_SERVICES.every((service) => containers[service])) {
+  if (!expectedServices.every((service) => containers[service])) {
     return { ok: false, checks };
   }
 
-  const expectedRoles = { api: 'api', client: 'web', setup: 'setup', mongodb: 'database' };
+  const expectedRoles = { api: 'api', client: 'web', setup: 'setup', mongodb: 'database', ingress: 'ingress' };
   for (const [service, container] of Object.entries(containers)) {
     const host = container.HostConfig ?? {};
     const labels = labelsOf(container);
@@ -484,6 +653,8 @@ async function verifyStand(stand) {
     if (service === 'setup') {
       set(`${prefix} completed successfully`, container.State?.Status === 'exited' && container.State?.ExitCode === 0,
         `status=${container.State?.Status} exit=${container.State?.ExitCode}`);
+    } else if (service === 'ingress') {
+      set(`${prefix} running`, container.State?.Status === 'running');
     } else {
       set(`${prefix} running`, container.State?.Status === 'running');
       set(`${prefix} healthy`, container.State?.Health?.Status === 'healthy',
@@ -512,7 +683,11 @@ async function verifyStand(stand) {
     set(`${prefix} pids limited`, Number.isInteger(host.PidsLimit) && host.PidsLimit > 0, `pids=${host.PidsLimit}`);
 
     const tmpfs = host.Tmpfs ?? {};
-    const expectedTmpfs = service === 'client' ? ['/tmp', '/app/.next/cache'] : service === 'api' || service === 'setup' ? ['/tmp'] : ['/run', '/tmp'];
+    const expectedTmpfs = service === 'client'
+      ? ['/tmp', '/app/.next/cache']
+      : service === 'api' || service === 'setup' || service === 'ingress'
+        ? ['/tmp']
+        : ['/run', '/tmp'];
     set(`${prefix} bounded tmpfs`, expectedTmpfs.every((target) => {
       const options = tmpfs[target];
       return typeof options === 'string' && /(?:^|,)size=\d+[kmg](?:,|$)/i.test(options);
@@ -532,16 +707,29 @@ async function verifyStand(stand) {
       set(`${prefix} database volume mounted read-write`, databaseMount?.Type === 'volume' && databaseMount?.Name === stand.state.volumes.database && databaseMount?.RW === true);
       const binds = mounts.filter((mount) => mount.Type === 'bind');
       set(`${prefix} only expected read-only binds`, binds.length === 3 && binds.every((mount) => mount.RW === false));
+    } else if (service === 'ingress') {
+      const scriptsMount = mounts.find((mount) => mount.Destination === '/opt/ingress');
+      const stateMount = mounts.find((mount) => mount.Destination === '/run/ingress');
+      const expectedScripts = path.join(root, 'scripts', 'ingress');
+      const onlyExpected = mounts.length === 2 && mounts.every((mount) => mount.Type === 'bind' && mount.RW === false) &&
+        path.resolve(scriptsMount?.Source ?? '') === expectedScripts &&
+        path.resolve(stateMount?.Source ?? '') === stand.state.ingress.ingressDir;
+      set(`${prefix} only read-only ingress scripts and private state mounts`, onlyExpected,
+        mounts.map((mount) => `${mount.Type}:${mount.Destination}:${mount.RW ? 'rw' : 'ro'}`).join(','));
+      set(`${prefix} no media/database volumes`, !mounts.some((mount) => mount.Type === 'volume'));
     } else {
       set(`${prefix} no shared volumes`, mounts.length === 0, mounts.map((mount) => `${mount.Type}:${mount.Destination}`).join(',') || undefined);
     }
 
     const bindings = host.PortBindings ?? {};
+    const tls = stand.state.mode === 'tls';
     const expectedBindings = service === 'api'
-      ? { '5000/tcp': String(stand.state.ports.api) }
+      ? (tls ? {} : { '5000/tcp': String(stand.state.ports.api) })
       : service === 'client'
-        ? { '3000/tcp': String(stand.state.ports.web) }
-        : {};
+        ? (tls ? {} : { '3000/tcp': String(stand.state.ports.web) })
+        : service === 'ingress'
+          ? { '18443/tcp': String(stand.state.ingress.httpsPort), '18080/tcp': String(stand.state.ingress.httpPort) }
+          : {};
     const bindingSummary = Object.entries(bindings).flatMap(([key, values]) =>
       (values ?? []).map((entry) => `${key}=${entry.HostIp}:${entry.HostPort}`));
     const bindingsOk = Object.entries(expectedBindings).every(([key, port]) => {
@@ -567,11 +755,18 @@ async function verifyStand(stand) {
     add(`volume ${volumeName} owned by stand`, volume.Labels?.['gurach.stand.name'] === stand.name &&
       volume.Labels?.['gurach.stand.id'] === stand.state.id && volume.Labels?.['gurach.stand.managed'] === 'true');
   }
+  const standImages = {};
   for (const [imageName, role] of [[stand.env.GURACH_API_IMAGE, 'api'], [stand.env.GURACH_CLIENT_IMAGE, 'web']]) {
     const image = inspectOptional('image', imageName);
+    standImages[role] = image;
     const labels = image?.Config?.Labels ?? {};
     add(`image ${role} owned by stand`, Boolean(image) && labels[LABEL_NAME] === stand.name &&
       labels[LABEL_ID] === stand.state.id && labels[LABEL_MANAGED] === 'true' && labels[LABEL_ROLE] === role);
+  }
+  if (stand.state.mode === 'tls') {
+    const ingressContainer = containers.ingress;
+    add('ingress runs pinned stand web image', ingressContainer.Image === standImages.web?.Id &&
+      ingressContainer.Config?.Image === stand.env.GURACH_CLIENT_IMAGE);
   }
 
   const envMap = (container) => Object.fromEntries((container.Config?.Env ?? []).map((entry) => {
@@ -582,12 +777,20 @@ async function verifyStand(stand) {
   const clientEnv = envMap(containers.client);
   const mongoEnv = envMap(containers.mongodb);
   const setupEnv = envMap(containers.setup);
+  const ingressEnv = containers.ingress ? envMap(containers.ingress) : {};
 
   set('api configuration addresses match stand', apiEnv.PUBLIC_URL === stand.env.GURACH_API_PUBLIC_URL &&
     apiEnv.CORS_ORIGINS === stand.env.GURACH_CORS_ORIGINS && apiEnv.MEDIA_STAGING_DIR === '/data/staging' &&
     apiEnv.STATIC_DIR === '/data/static');
   set('web configuration addresses match stand', clientEnv.APP_ORIGIN === stand.env.GURACH_WEB_ORIGIN &&
     clientEnv.API_URL === stand.env.GURACH_API_INTERNAL_URL && clientEnv.EDGE_PROXY_SECRET === stand.env.GURACH_EDGE_PROXY_SECRET);
+  if (stand.state.mode === 'tls') {
+    const ingressValues = Object.values(ingressEnv);
+    const leaks = activeSecrets.filter((secret) => ingressValues.some((value) => value.includes(secret)));
+    set('ingress environment contains no application secrets', leaks.length === 0 && !ingressEnv.EDGE_PROXY_SECRET &&
+      !ingressEnv.BFF_PROXY_SECRET && !ingressEnv.CACHE_EVENT_SECRET && !ingressEnv.FIELD_ENCRYPTION_KEYRING_BASE64 &&
+      !ingressEnv.MONGODB_URI, leaks.length ? `${leaks.length} secret value(s) present` : undefined);
+  }
   const sharedSecretsMatch =
     apiEnv.CACHE_EVENT_SECRET === stand.env.GURACH_CACHE_SECRET &&
     clientEnv.CACHE_EVENT_SECRET === stand.env.GURACH_CACHE_SECRET &&
@@ -636,9 +839,12 @@ async function verifyStand(stand) {
     }
     return String(container.Config?.User ?? '');
   };
-  for (const service of ['mongodb', 'setup', 'api', 'client']) {
+  for (const service of servicesFor(stand)) {
     const user = processUser(service);
-    const nonRoot = service === 'mongodb' ? /^\d+$/.test(user) && Number(user) !== 0 : user !== '' && user !== 'root' && user !== '0';
+    const firstUser = String(user).split(':')[0];
+    const nonRoot = service === 'mongodb'
+      ? /^\d+$/.test(user) && Number(user) !== 0
+      : firstUser !== '' && firstUser !== 'root' && firstUser !== '0';
     set(`${service}: main process runs as non-root`, nonRoot, user || 'unknown');
   }
 
@@ -665,25 +871,139 @@ async function verifyStand(stand) {
       Number(lines.at(-1)) > 0 && Number(lines.at(-1)) <= 70_000, `${lines.at(-1)} KiB`);
   }
 
-  const probes = [
-    ['api live', stand.state.urls.apiLive],
-    ['api ready', stand.state.urls.apiReady],
-    ['web live', stand.state.urls.webLive],
-    ['web ready', stand.state.urls.webReady],
-  ];
-  for (const [label, url] of probes) {
-    const response = await httpStatus(url);
-    let payloadOk = false;
+  if (stand.state.mode === 'tls') {
+    const ingress = stand.state.ingress;
+    const ingressExec = docker(['exec', containers.ingress.Id, 'sh', '-c',
+      'id -u; test ! -w /app && echo app-readonly; test -w /tmp && echo tmp-writable; test -r /run/ingress/ingress.config.json && echo config-readable; test -r /run/ingress/edge.secret && echo secret-readable; df -Pk /tmp | awk \'NR==2{print $2}\''],
+    { allowFailure: true });
+    if (ingressExec.status !== 0) {
+      add('ingress runtime permissions checked', false, ingressExec.stderr?.trim() || 'exec failed');
+    } else {
+      const lines = ingressExec.stdout.trim().split(/\s+/);
+      const expectedUid = String(stand.env.GURACH_INGRESS_UID);
+      add('ingress: non-root uid and read-only application root',
+        lines[0] === expectedUid && lines[0] !== '0' && lines.includes('app-readonly'), `uid=${lines[0]}`);
+      add('ingress: reads private config/secret, bounded writable tmpfs',
+        lines.includes('config-readable') && lines.includes('secret-readable') && Number(lines.at(-1)) > 0 &&
+        Number(lines.at(-1)) <= 20_000, `${lines.at(-1)} KiB`);
+    }
+    const hostFiles = [
+      ['config', ingress.configFile, 0o177],
+      ['edge secret', ingress.edgeSecretFile, 0o177],
+      ['TLS private key', ingress.keyFile, 0o177],
+    ];
+    for (const [label, filePath, forbiddenBits] of hostFiles) {
+      let ok = false;
+      let detail;
+      try {
+        const stats = await lstat(filePath);
+        ok = stats.isFile() && !stats.isSymbolicLink() && (stats.mode & forbiddenBits) === 0 &&
+          (typeof process.getuid !== 'function' || stats.uid === process.getuid());
+        detail = `mode=${(stats.mode & 0o777).toString(8)}`;
+      } catch { detail = 'missing'; }
+      add(`ingress ${label} is a private regular file`, ok, detail);
+    }
+    let ingressConfig = null;
     try {
-      payloadOk = JSON.parse(response.text ?? '{}').status === 'ok';
-    } catch { /* handled below */ }
-    add(`${label} returns no-store ok JSON`, response.status === 200 && payloadOk &&
-      /\bno-store\b/i.test(response.headers?.get?.('cache-control') ?? ''), `status=${response.status}`);
+      ingressConfig = JSON.parse(await readFile(ingress.configFile, 'utf8'));
+    } catch { /* reported below */ }
+    let configValid = false;
+    try {
+      if (ingressConfig) {
+        validateIngressConfig(ingressConfig);
+        configValid = ingressConfig.environment === 'local-stand' &&
+          ingressConfig.listeners?.https?.host === '0.0.0.0' &&
+          ingressConfig.listeners?.https?.port === 18443 &&
+          ingressConfig.listeners?.http?.host === '0.0.0.0' &&
+          ingressConfig.listeners?.http?.port === 18080 &&
+          ingressConfig.edgeSecretFile === '/run/ingress/edge.secret' &&
+          ingressConfig.upstreams?.next?.host === 'client' && ingressConfig.upstreams?.next?.port === 3000 &&
+          ingressConfig.upstreams?.nest?.host === 'api' && ingressConfig.upstreams?.nest?.port === 5000;
+      }
+    } catch { /* invalid config */ }
+    add('ingress config valid with pinned internal upstreams and private secret file', configValid);
+    let edgeMatches = false;
+    try {
+      edgeMatches = (await readFile(ingress.edgeSecretFile, 'utf8')).trim() === stand.env.GURACH_EDGE_PROXY_SECRET;
+    } catch { /* missing */ }
+    add('ingress edge secret matches stand configuration', edgeMatches);
+    const configText = ingressConfig ? JSON.stringify(ingressConfig) : '';
+    const configLeaks = activeSecrets.filter((secret) => configText.includes(secret));
+    add('ingress config contains no secret values', configLeaks.length === 0, configLeaks.length ? `${configLeaks.length} leaked` : undefined);
+    const ingressLogs = docker(['logs', '--tail', '200', containers.ingress.Id], { allowFailure: true });
+    const logText = `${ingressLogs.stdout ?? ''}${ingressLogs.stderr ?? ''}`;
+    const logLeaks = activeSecrets.filter((secret) => logText.includes(secret));
+    add('ingress logs contain no stand secrets', logLeaks.length === 0, logLeaks.length ? `${logLeaks.length} leaked` : undefined);
+
+    const internalHealth = [
+      ['api live', containers.api, 'http://127.0.0.1:5000/health/live'],
+      ['api ready', containers.api, 'http://127.0.0.1:5000/health/ready'],
+      ['web live', containers.client, 'http://127.0.0.1:3000/health/live'],
+      ['web ready', containers.client, 'http://127.0.0.1:3000/health/ready'],
+    ];
+    for (const [label, container, url] of internalHealth) {
+      const response = containerFetch(container, url);
+      let payloadOk = false;
+      try { payloadOk = JSON.parse(response.text ?? '{}').status === 'ok'; } catch { /* handled below */ }
+      add(`${label} internal returns no-store ok JSON`, response.status === 200 && payloadOk &&
+        /\bno-store\b/i.test(response.cache ?? ''), `status=${response.status}`);
+    }
+    const httpsHome = await httpsProbe(stand, '/');
+    add('TLS ingress public home responds with HTML', httpsHome.status === 200 && /<html/i.test(httpsHome.text ?? ''),
+      `status=${httpsHome.status}`);
+    const httpsTracks = await httpsProbe(stand, '/api/tracks');
+    let tracksOk = false;
+    try { tracksOk = httpsTracks.status === 200 && Boolean(JSON.parse(httpsTracks.text)); } catch { /* handled */ }
+    add('TLS ingress public API tracks responds', tracksOk, `status=${httpsTracks.status}`);
+    const loginBody = JSON.stringify({ username: 'gurach', password: stand.env.GURACH_INITIAL_PASSWORD });
+    const login = await httpsProbe(stand, '/api/auth/login', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        origin: stand.state.urls.webOrigin,
+        'x-gurach-request': '1',
+        'content-length': String(Buffer.byteLength(loginBody)),
+      },
+      body: loginBody,
+    });
+    let loginOk = false;
+    try {
+      const payload = JSON.parse(login.text);
+      loginOk = login.status === 200 && payload?.user?.username === 'gurach' && payload?.user?.role === 'admin' &&
+        !Object.prototype.hasOwnProperty.call(payload, 'token') && !login.text.includes(stand.env.GURACH_INITIAL_PASSWORD);
+    } catch { /* handled */ }
+    const cookie = headerValue(login, 'set-cookie').split(';')[0] ?? '';
+    add('HTTPS ingress login succeeds without leaking token/password',
+      loginOk && /^__Host-gurach_session=/.test(cookie), `status=${login.status}`);
+    const me = await httpsProbe(stand, '/api/auth/me', { headers: { cookie } });
+    let meOk = false;
+    try { meOk = me.status === 200 && JSON.parse(me.text)?.user?.username === 'gurach'; } catch { /* handled */ }
+    add('HTTPS ingress session cookie accesses protected API', meOk, `status=${me.status}`);
+    const hiddenHealth = await httpsProbe(stand, '/health/ready');
+    add('TLS ingress hides internal health route', hiddenHealth.status === 404, `status=${hiddenHealth.status}`);
+    const hiddenInternal = await httpsProbe(stand, '/api/internal/cache-events');
+    add('TLS ingress hides internal cache callback', hiddenInternal.status === 404, `status=${hiddenInternal.status}`);
+  } else {
+    const probes = [
+      ['api live', stand.state.urls.apiLive],
+      ['api ready', stand.state.urls.apiReady],
+      ['web live', stand.state.urls.webLive],
+      ['web ready', stand.state.urls.webReady],
+    ];
+    for (const [label, url] of probes) {
+      const response = await httpStatus(url);
+      let payloadOk = false;
+      try {
+        payloadOk = JSON.parse(response.text ?? '{}').status === 'ok';
+      } catch { /* handled below */ }
+      add(`${label} returns no-store ok JSON`, response.status === 200 && payloadOk &&
+        /\bno-store\b/i.test(response.headers?.get?.('cache-control') ?? ''), `status=${response.status}`);
+    }
+    const apiTracks = await httpStatus(`${stand.state.urls.apiPublic}/tracks`);
+    add('api catalogue responds', apiTracks.status === 200, `status=${apiTracks.status}`);
+    const webHome = await httpStatus(`${stand.state.urls.webOrigin}/`);
+    add('web home responds with HTML', webHome.status === 200 && /<html/i.test(webHome.text ?? ''), `status=${webHome.status}`);
   }
-  const apiTracks = await httpStatus(`${stand.state.urls.apiPublic}/tracks`);
-  add('api catalogue responds', apiTracks.status === 200, `status=${apiTracks.status}`);
-  const webHome = await httpStatus(`${stand.state.urls.webOrigin}/`);
-  add('web home responds with HTML', webHome.status === 200 && /<html/i.test(webHome.text ?? ''), `status=${webHome.status}`);
 
   const migrationProbe = docker(['exec', containers.mongodb.Id, 'mongosh', '--quiet', '--eval', `
     const admin = db.getSiblingDB('admin');
@@ -735,6 +1055,7 @@ async function verifyStand(stand) {
     other.name !== stand.name && other.id !== stand.state.id && other.project !== stand.state.project &&
     other.network !== stand.state.network &&
     other.ports?.api !== stand.state.ports.api && other.ports?.web !== stand.state.ports.web &&
+    other.ingress?.httpsPort !== stand.state.ingress?.httpsPort && other.ingress?.httpPort !== stand.state.ingress?.httpPort &&
     other.volumes?.database !== stand.state.volumes.database && other.volumes?.media !== stand.state.volumes.media);
   add('ports, names, network, and volumes disjoint from other stands', disjoint);
 
@@ -765,17 +1086,45 @@ async function verifyCommand(stand, options) {
 }
 
 async function readyCommand(stand) {
-  const probes = [
-    ['api live', stand.state.urls.apiLive],
-    ['api ready', stand.state.urls.apiReady],
-    ['web live', stand.state.urls.webLive],
-    ['web ready', stand.state.urls.webReady],
-  ];
   let ok = true;
-  for (const [label, url] of probes) {
-    const response = await httpStatus(url);
-    if (response.status !== 200) ok = false;
-    console.log(`${label}: ${response.status || 'unreachable'} ${url}`);
+  if (stand.state.mode === 'tls') {
+    const containers = containerMap(stand);
+    for (const service of ['mongodb', 'api', 'client', 'ingress']) {
+      const container = containers[service];
+      const healthy = service === 'ingress'
+        ? Boolean(container?.State?.Running)
+        : Boolean(container?.State?.Running && container?.State?.Health?.Status === 'healthy');
+      if (!healthy) ok = false;
+      console.log(`${service}: ${healthy ? 'ready' : 'unavailable'}`);
+    }
+    const internal = [
+      ['api live', containers.api, 'http://127.0.0.1:5000/health/live'],
+      ['api ready', containers.api, 'http://127.0.0.1:5000/health/ready'],
+      ['web live', containers.client, 'http://127.0.0.1:3000/health/live'],
+      ['web ready', containers.client, 'http://127.0.0.1:3000/health/ready'],
+    ];
+    for (const [label, container, url] of internal) {
+      const response = container ? containerFetch(container, url) : { status: 0, text: '' };
+      let payloadOk = false;
+      try { payloadOk = JSON.parse(response.text ?? '{}').status === 'ok'; } catch { /* handled */ }
+      if (response.status !== 200 || !payloadOk) ok = false;
+      console.log(`${label}: ${response.status || 'unreachable'}`);
+    }
+    const publicHome = await httpsProbe(stand, '/');
+    if (publicHome.status !== 200) ok = false;
+    console.log(`https ingress home: ${publicHome.status || 'unreachable'} ${stand.state.urls.webOrigin}/`);
+  } else {
+    const probes = [
+      ['api live', stand.state.urls.apiLive],
+      ['api ready', stand.state.urls.apiReady],
+      ['web live', stand.state.urls.webLive],
+      ['web ready', stand.state.urls.webReady],
+    ];
+    for (const [label, url] of probes) {
+      const response = await httpStatus(url);
+      if (response.status !== 200) ok = false;
+      console.log(`${label}: ${response.status || 'unreachable'} ${url}`);
+    }
   }
   if (!ok) process.exitCode = 1;
   return ok;
@@ -784,7 +1133,7 @@ async function readyCommand(stand) {
 async function stopStand(stand) {
   assertOwnership(stand);
   const containers = containerMap(stand);
-  for (const service of ['client', 'api', 'mongodb', 'setup']) {
+  for (const service of ['ingress', 'client', 'api', 'mongodb', 'setup']) {
     const container = containers[service];
     if (!container) continue;
     if (container.State?.Status === 'running') {
@@ -821,16 +1170,27 @@ async function destroyCommand(stand) {
   }
   await stopStand(stand);
   compose(stand, ['down', '--remove-orphans', '--timeout', '30'], { capture: false });
-  for (const [volumeName, label] of Object.entries(stand.state.volumes)) {
+  for (const volumeName of Object.values(stand.state.volumes)) {
     const volume = inspectOptional('volume', volumeName);
     if (!volume) continue;
-    assertStandLabels(volume.Labels, stand.state, `volume ${label}`, volume.Name);
+    assertStandLabels(volume.Labels, stand.state, 'volume', volume.Name);
     docker(['volume', 'rm', volumeName], { capture: false });
   }
   for (const [imageName, role] of [[stand.env.GURACH_API_IMAGE, 'api'], [stand.env.GURACH_CLIENT_IMAGE, 'web']]) {
     const image = assertOwnedImage(imageName, stand.state, role);
     if (!image) continue;
     docker(['image', 'rm', imageName], { capture: false });
+  }
+  if (stand.state.mode === 'tls') {
+    const expectedIngress = path.join(root, '.local', 'ingress', stand.name);
+    if (stand.state.ingress?.ingressDir !== expectedIngress) fail('Refusing to remove an unexpected ingress state directory');
+    try {
+      const ingressStats = await lstat(expectedIngress);
+      if (!ingressStats.isDirectory() || ingressStats.isSymbolicLink()) fail('Refusing to remove an unexpected ingress state path');
+      await rm(expectedIngress, { recursive: true, force: true });
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
   }
   const allowedRoot = path.join(root, '.local', 'stand');
   if (path.dirname(stand.paths.stateDir) !== allowedRoot || path.basename(stand.paths.stateDir) !== stand.name) {
@@ -843,7 +1203,7 @@ async function destroyCommand(stand) {
 async function logsCommand(stand, options, service) {
   const args = ['logs', '--no-color', '--tail', String(options.tail)];
   if (service) {
-    if (!MIGRATION_SERVICES.includes(service)) fail(`Unknown service "${service}"`);
+    if (!servicesFor(stand).includes(service)) fail(`Unknown service "${service}"`);
     args.push(service);
   }
   const result = compose(stand, args, { allowFailure: true });
@@ -855,7 +1215,7 @@ async function logsCommand(stand, options, service) {
 async function statusCommand(stand, options) {
   assertOwnership(stand);
   const containers = containerMap(stand);
-  const summary = Object.fromEntries(MIGRATION_SERVICES.map((service) => {
+  const summary = Object.fromEntries(servicesFor(stand).map((service) => {
     const container = containers[service];
     return [service, container ? {
       id: container.Id.slice(0, 12),
@@ -872,7 +1232,7 @@ async function statusCommand(stand, options) {
   console.log(`web:   ${stand.state.urls.webOrigin}`);
   console.log(`api:   ${stand.state.urls.apiPublic}`);
   console.log(`state: ${path.relative(root, stand.paths.stateFile)}`);
-  for (const service of MIGRATION_SERVICES) {
+  for (const service of servicesFor(stand)) {
     const info = summary[service];
     console.log(`${service}: ${info ? `${info.status}${info.health ? `/${info.health}` : ''}` : 'missing'}`);
   }
@@ -882,7 +1242,7 @@ function usage() {
   console.log(`Usage: node scripts/stand.mjs <command> [options]
 
 Commands:
-  up        Create and start an isolated stand (builds unique local images if needed)
+  up        Create and start an isolated stand (default direct loopback; opt-in --mode tls)
   status    Show stand URLs, state file and container status
   state     Print public stand metadata JSON for other tooling
   ready     Check liveness and readiness endpoints
@@ -896,6 +1256,7 @@ Commands:
 
 Options:
   --name <id>       Unique stand name (default: generated staging-xxxxxxxx)
+  --mode <mode>     direct (default direct loopback) or tls (opt-in TLS ingress)
   --build           Build stand-unique images before starting
   --rebuild         Remove and rebuild stand-unique images
   --json            JSON output for status/state/verify
@@ -907,21 +1268,23 @@ Options:
 
 function parseCli(argv) {
   const [command, ...rest] = argv;
-  const options = { name: undefined, build: false, rebuild: false, json: false, tail: 100, envFile: undefined, positional: [] };
+  const options = { name: undefined, mode: undefined, build: false, rebuild: false, json: false, tail: 100, envFile: undefined, positional: [] };
   for (let index = 0; index < rest.length; index += 1) {
     const arg = rest[index];
-    if (arg === '--name' || arg === '--env-file' || arg === '--tail') {
+    if (arg === '--name' || arg === '--env-file' || arg === '--tail' || arg === '--mode') {
       const value = rest[index + 1];
       if (!value) fail(`${arg} requires a value`);
       index += 1;
       if (arg === '--name') options.name = value;
       else if (arg === '--env-file') options.envFile = path.resolve(value);
+      else if (arg === '--mode') options.mode = value;
       else {
         const tail = Number(value);
         if (!Number.isInteger(tail) || tail < 1 || tail > 5000) fail('--tail must be an integer between 1 and 5000');
         options.tail = tail;
       }
     } else if (arg.startsWith('--name=')) options.name = arg.slice('--name='.length);
+    else if (arg.startsWith('--mode=')) options.mode = arg.slice('--mode='.length);
     else if (arg.startsWith('--env-file=')) options.envFile = path.resolve(arg.slice('--env-file='.length));
     else if (arg.startsWith('--tail=')) {
       const tail = Number(arg.slice('--tail='.length));
@@ -959,6 +1322,7 @@ async function main() {
   }
 
   if (command === 'up' || command === 'reset') {
+    if (options.mode && !['direct', 'tls'].includes(options.mode)) fail('--mode must be direct or tls');
     if (command === 'reset') {
       if (!options.name) fail('reset requires --name to avoid deleting another stand');
       if (existsSync(statePaths(options.name).stateDir)) {
@@ -967,11 +1331,16 @@ async function main() {
     }
     let stand;
     if (options.name) {
-      stand = existsSync(statePaths(options.name).stateDir)
-        ? await loadStand(options.name)
-        : await createStand(options.name);
+      if (existsSync(statePaths(options.name).stateDir)) {
+        stand = await loadStand(options.name);
+        if (options.mode && options.mode !== stand.state.mode) {
+          fail(`Stand ${stand.name} is already in ${stand.state.mode} mode; use reset --mode ${options.mode} to recreate it`);
+        }
+      } else {
+        stand = await createStand(options.name, options.mode ?? 'direct');
+      }
     } else {
-      stand = await createStand(newStandName());
+      stand = await createStand(newStandName(), options.mode ?? 'direct');
     }
     await up(stand, { build: options.build || command === 'reset', rebuild: options.rebuild });
     return;

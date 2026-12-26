@@ -153,7 +153,7 @@ function validateResources(values, errors) {
 export function validateStandEnv(values) {
   const errors = [];
   const required = [
-    'GURACH_STAND_ID', 'GURACH_STAND_NAME', 'GURACH_STAND_PROJECT', 'GURACH_STAND_NETWORK',
+    'GURACH_STAND_ID', 'GURACH_STAND_MODE', 'GURACH_STAND_NAME', 'GURACH_STAND_PROJECT', 'GURACH_STAND_NETWORK',
     'GURACH_NODE_VERSION', 'GURACH_API_IMAGE', 'GURACH_CLIENT_IMAGE',
     'GURACH_API_PORT', 'GURACH_WEB_PORT', 'GURACH_API_PUBLIC_URL', 'GURACH_WEB_ORIGIN',
     'GURACH_CORS_ORIGINS', 'GURACH_API_INTERNAL_URL', 'GURACH_CACHE_EVENT_URL',
@@ -181,17 +181,47 @@ export function validateStandEnv(values) {
     errors.push('GURACH_NODE_VERSION must be a semantic version');
   }
 
+  const mode = values.GURACH_STAND_MODE;
+  if (mode && mode !== 'direct' && mode !== 'tls') errors.push('GURACH_STAND_MODE must be direct or tls');
   const apiPort = validatePort('GURACH_API_PORT', values.GURACH_API_PORT ?? '', errors);
   const webPort = validatePort('GURACH_WEB_PORT', values.GURACH_WEB_PORT ?? '', errors);
   if (apiPort !== null && webPort !== null && apiPort === webPort) errors.push('GURACH_API_PORT and GURACH_WEB_PORT must differ');
-  if (apiPort !== null && values.GURACH_API_PUBLIC_URL !== `http://127.0.0.1:${apiPort}`) {
-    errors.push('GURACH_API_PUBLIC_URL does not match GURACH_API_PORT');
-  }
-  if (webPort !== null && values.GURACH_WEB_ORIGIN !== `http://127.0.0.1:${webPort}`) {
-    errors.push('GURACH_WEB_ORIGIN does not match GURACH_WEB_PORT');
-  }
-  if (values.GURACH_WEB_ORIGIN && values.GURACH_CORS_ORIGINS !== values.GURACH_WEB_ORIGIN) {
-    errors.push('GURACH_CORS_ORIGINS must match GURACH_WEB_ORIGIN');
+  if (mode === 'direct') {
+    if (apiPort !== null && values.GURACH_API_PUBLIC_URL !== `http://127.0.0.1:${apiPort}`) {
+      errors.push('GURACH_API_PUBLIC_URL does not match GURACH_API_PORT in direct mode');
+    }
+    if (webPort !== null && values.GURACH_WEB_ORIGIN !== `http://127.0.0.1:${webPort}`) {
+      errors.push('GURACH_WEB_ORIGIN does not match GURACH_WEB_PORT in direct mode');
+    }
+    if (values.GURACH_WEB_ORIGIN && values.GURACH_CORS_ORIGINS !== values.GURACH_WEB_ORIGIN) {
+      errors.push('GURACH_CORS_ORIGINS must match GURACH_WEB_ORIGIN');
+    }
+  } else if (mode === 'tls') {
+    const host = values.GURACH_INGRESS_PUBLIC_HOST ?? '';
+    if (!/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(host) ||
+        !host.endsWith('.test') || host.length > 253) {
+      errors.push('GURACH_INGRESS_PUBLIC_HOST must be a lowercase .test hostname');
+    }
+    const httpsPort = validatePort('GURACH_INGRESS_PORT', values.GURACH_INGRESS_PORT ?? '', errors);
+    const httpPort = validatePort('GURACH_INGRESS_HTTP_PORT', values.GURACH_INGRESS_HTTP_PORT ?? '', errors);
+    if (httpsPort !== null && httpPort !== null && httpsPort === httpPort) {
+      errors.push('GURACH_INGRESS_PORT and GURACH_INGRESS_HTTP_PORT must differ');
+    }
+    for (const [label, ingressPort] of [['HTTPS', httpsPort], ['HTTP', httpPort]]) {
+      if (ingressPort !== null && [apiPort, webPort].includes(ingressPort)) {
+        errors.push(`${label === 'HTTPS' ? 'GURACH_INGRESS_PORT' : 'GURACH_INGRESS_HTTP_PORT'} must differ from GURACH_API_PORT and GURACH_WEB_PORT`);
+      }
+    }
+    const origin = host && httpsPort !== null ? `https://${host}:${httpsPort}` : null;
+    if (origin && values.GURACH_API_PUBLIC_URL !== origin) errors.push('GURACH_API_PUBLIC_URL must match the TLS ingress origin');
+    if (origin && values.GURACH_WEB_ORIGIN !== origin) errors.push('GURACH_WEB_ORIGIN must match the TLS ingress origin');
+    if (origin && values.GURACH_CORS_ORIGINS !== origin) errors.push('GURACH_CORS_ORIGINS must match the TLS ingress origin');
+    for (const key of ['GURACH_INGRESS_UID', 'GURACH_INGRESS_GID']) {
+      const raw = values[key] ?? '';
+      if (!/^\d+$/.test(raw) || Number(raw) < 1 || Number(raw) > 65535) {
+        errors.push(`${key} must be a non-root numeric id in 1..65535`);
+      }
+    }
   }
   if (values.GURACH_API_INTERNAL_URL !== 'http://api:5000') {
     errors.push('GURACH_API_INTERNAL_URL must point to the internal API service');
@@ -275,16 +305,19 @@ function randomPort() {
   });
 }
 
-export async function allocateStandPorts(taken = []) {
+export async function allocateStandPorts(taken = [], extraIngressPorts = false) {
   const used = new Set([...RESERVED_LOCAL_PORTS, ...taken]);
   const ports = [];
-  while (ports.length < 2) {
+  const count = extraIngressPorts ? 4 : 2;
+  while (ports.length < count) {
     const port = await randomPort();
     if (used.has(port)) continue;
     used.add(port);
     ports.push(port);
   }
-  return { apiPort: ports[0], webPort: ports[1] };
+  return extraIngressPorts
+    ? { apiPort: ports[0], webPort: ports[1], httpsPort: ports[2], httpPort: ports[3] }
+    : { apiPort: ports[0], webPort: ports[1] };
 }
 
 export function generateStandSecrets() {
@@ -306,9 +339,24 @@ export function generateStandSecrets() {
   };
 }
 
-export function createStandEnv(name, { nodeVersion, apiPort, webPort, overrides = {} } = {}) {
+export function createStandEnv(name, {
+  nodeVersion,
+  apiPort,
+  webPort,
+  mode = 'direct',
+  ingressHost = `app.${name}.gurach.test`,
+  httpsPort,
+  httpPort,
+  ingressUid = typeof process.getuid === 'function' ? process.getuid() : 1000,
+  ingressGid = typeof process.getgid === 'function' ? process.getgid() : 1000,
+  overrides = {},
+} = {}) {
   if (!STAND_NAME_PATTERN.test(name)) throw new Error('Invalid stand name');
+  if (mode !== 'direct' && mode !== 'tls') throw new Error('Stand mode must be direct or tls');
+  const publicOrigin = mode === 'tls' ? `https://${ingressHost}:${httpsPort}` : `http://127.0.0.1:${webPort}`;
+  const apiPublicUrl = mode === 'tls' ? publicOrigin : `http://127.0.0.1:${apiPort}`;
   const values = {
+    GURACH_STAND_MODE: mode,
     GURACH_STAND_NAME: name,
     GURACH_STAND_PROJECT: projectFor(name),
     GURACH_STAND_NETWORK: networkFor(name),
@@ -317,11 +365,18 @@ export function createStandEnv(name, { nodeVersion, apiPort, webPort, overrides 
     GURACH_CLIENT_IMAGE: imageFor(name, 'client'),
     GURACH_API_PORT: String(apiPort),
     GURACH_WEB_PORT: String(webPort),
-    GURACH_API_PUBLIC_URL: `http://127.0.0.1:${apiPort}`,
-    GURACH_WEB_ORIGIN: `http://127.0.0.1:${webPort}`,
-    GURACH_CORS_ORIGINS: `http://127.0.0.1:${webPort}`,
+    GURACH_API_PUBLIC_URL: apiPublicUrl,
+    GURACH_WEB_ORIGIN: publicOrigin,
+    GURACH_CORS_ORIGINS: publicOrigin,
     GURACH_API_INTERNAL_URL: 'http://api:5000',
     GURACH_CACHE_EVENT_URL: 'http://client:3000/api/internal/cache-events',
+    ...(mode === 'tls' ? {
+      GURACH_INGRESS_PUBLIC_HOST: ingressHost,
+      GURACH_INGRESS_PORT: String(httpsPort),
+      GURACH_INGRESS_HTTP_PORT: String(httpPort),
+      GURACH_INGRESS_UID: String(ingressUid),
+      GURACH_INGRESS_GID: String(ingressGid),
+    } : {}),
     ...generateStandSecrets(),
     GURACH_STAND_MONGO_CPUS: '1.0',
     GURACH_STAND_MONGO_MEM: '512m',
@@ -344,27 +399,58 @@ export function createStandEnv(name, { nodeVersion, apiPort, webPort, overrides 
 }
 
 export function publicStandState(name, env, paths) {
-  return {
+  const mode = env.GURACH_STAND_MODE ?? 'direct';
+  const tls = mode === 'tls';
+  const healthBase = (base, prefix) => `${base}/health/${prefix}`;
+  const urls = tls ? {
+    apiPublic: env.GURACH_API_PUBLIC_URL,
+    apiInternal: env.GURACH_API_INTERNAL_URL,
+    webOrigin: env.GURACH_WEB_ORIGIN,
+    cacheEvent: env.GURACH_CACHE_EVENT_URL,
+    // Health endpoints stay internal under TLS ingress; verify/ready probe them in containers.
+    apiLive: 'http://api:5000/health/live',
+    apiReady: 'http://api:5000/health/ready',
+    webLive: 'http://client:3000/health/live',
+    webReady: 'http://client:3000/health/ready',
+  } : {
+    apiPublic: env.GURACH_API_PUBLIC_URL,
+    apiInternal: env.GURACH_API_INTERNAL_URL,
+    webOrigin: env.GURACH_WEB_ORIGIN,
+    cacheEvent: env.GURACH_CACHE_EVENT_URL,
+    apiLive: healthBase(env.GURACH_API_PUBLIC_URL, 'live'),
+    apiReady: healthBase(env.GURACH_API_PUBLIC_URL, 'ready'),
+    webLive: healthBase(env.GURACH_WEB_ORIGIN, 'live'),
+    webReady: healthBase(env.GURACH_WEB_ORIGIN, 'ready'),
+  };
+  const state = {
     version: 2,
     id: env.GURACH_STAND_ID,
+    mode,
     name,
     project: env.GURACH_STAND_PROJECT,
     network: env.GURACH_STAND_NETWORK,
     ports: { api: Number(env.GURACH_API_PORT), web: Number(env.GURACH_WEB_PORT) },
-    urls: {
-      apiPublic: env.GURACH_API_PUBLIC_URL,
-      apiInternal: env.GURACH_API_INTERNAL_URL,
-      webOrigin: env.GURACH_WEB_ORIGIN,
-      cacheEvent: env.GURACH_CACHE_EVENT_URL,
-      apiLive: `${env.GURACH_API_PUBLIC_URL}/health/live`,
-      apiReady: `${env.GURACH_API_PUBLIC_URL}/health/ready`,
-      webLive: `${env.GURACH_WEB_ORIGIN}/health/live`,
-      webReady: `${env.GURACH_WEB_ORIGIN}/health/ready`,
-    },
+    urls,
     images: { api: env.GURACH_API_IMAGE, client: env.GURACH_CLIENT_IMAGE },
     volumes: { database: volumeFor(name, 'database'), media: volumeFor(name, 'media') },
     stateDir: paths.stateDir,
     envFile: paths.envFile,
     stateFile: paths.stateFile,
   };
+  if (tls) {
+    const ingressDir = paths.ingressDir;
+    state.ingress = {
+      publicHost: env.GURACH_INGRESS_PUBLIC_HOST,
+      publicOrigin: env.GURACH_WEB_ORIGIN,
+      httpsPort: Number(env.GURACH_INGRESS_PORT),
+      httpPort: Number(env.GURACH_INGRESS_HTTP_PORT),
+      ingressDir,
+      configFile: ingressDir ? `${ingressDir}/ingress.config.json` : null,
+      edgeSecretFile: ingressDir ? `${ingressDir}/edge.secret` : null,
+      caCertFile: ingressDir ? `${ingressDir}/pki/ca/ca.crt` : null,
+      certFile: ingressDir ? `${ingressDir}/pki/public-app/leaf.crt` : null,
+      keyFile: ingressDir ? `${ingressDir}/pki/public-app/leaf.key` : null,
+    };
+  }
+  return state;
 }
