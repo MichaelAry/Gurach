@@ -1,0 +1,2774 @@
+{
+  "profile": "prod-19-bounded-local-v1",
+  "generatedAt": "2026-12-26T10:34:10.248Z",
+  "runId": "baseline-before",
+  "host": {
+    "cpus": 16,
+    "totalMemMiB": 15952.2,
+    "freeMemMiB": 7463.6,
+    "loadAvgStart": [
+      31.8,
+      31.49,
+      21.36
+    ],
+    "node": "v24.21.0",
+    "loadAvgEnd": [
+      29.82,
+      30.51,
+      22.51
+    ],
+    "kernel": "6.6.87.2-microsoft-standard-WSL2"
+  },
+  "limits": {
+    "maxInflight": 100
+  },
+  "manifestCounts": {
+    "users": 500,
+    "tracks": 2000,
+    "comments": 5000,
+    "social_relations": 2272,
+    "accountfavorites": 2000,
+    "accountlistens": 12000,
+    "playlists": 100,
+    "queues": 100,
+    "notifications": 1000,
+    "trackreports": 300,
+    "artworkwearresets": 500,
+    "musicfindingentries": 500
+  },
+  "assets": {
+    "audioKeys": [
+      "00000000-0000-4000-8000-000000000001.mp3",
+      "00000000-0000-4000-8000-000000000002.mp3",
+      "00000000-0000-4000-8000-000000000003.mp3",
+      "00000000-0000-4000-8000-000000000004.mp3",
+      "00000000-0000-4000-8000-000000000005.mp3",
+      "00000000-0000-4000-8000-000000000006.mp3",
+      "00000000-0000-4000-8000-000000000007.mp3",
+      "00000000-0000-4000-8000-000000000008.mp3"
+    ],
+    "pictureKeys": [
+      "00000000-0000-4000-8000-000000000101.jpg",
+      "00000000-0000-4000-8000-000000000102.jpg",
+      "00000000-0000-4000-8000-000000000103.jpg",
+      "00000000-0000-4000-8000-000000000104.jpg",
+      "00000000-0000-4000-8000-000000000105.jpg",
+      "00000000-0000-4000-8000-000000000106.jpg"
+    ],
+    "audioBytes": 8062417,
+    "pictureBytes": 34636
+  },
+  "note": "Local isolated Nest+Next+Mongo replica set on a shared 16-vCPU/15.5GiB host; Node --max-old-space-size=512, Mongo capped 1.5 CPU/768MiB; process-local throttle raised to 1e6 for capacity isolation; no external network. Evidence fields omit host/process/container identifiers, credentials, tokens and machine paths.",
+  "login": {
+    "ms": 607.42,
+    "status": 200
+  },
+  "queue": {
+    "initialRevision": 1,
+    "entries": 100,
+    "finalRevision": 122
+  },
+  "stages": [
+    {
+      "name": "cold",
+      "note": "sequential 3 passes: first request per endpoint kept in coldFirstMs; rounds 2-3 reflect warm Mongo plan cache",
+      "coldFirstMs": {
+        "api_list": {
+          "ms": 3.45,
+          "status": 200,
+          "bytes": 5994
+        },
+        "api_search_common": {
+          "ms": 3.03,
+          "status": 200,
+          "bytes": 6094
+        },
+        "api_detail": {
+          "ms": 2.71,
+          "status": 200,
+          "bytes": 595
+        },
+        "api_random": {
+          "ms": 6.85,
+          "status": 200,
+          "bytes": 14785
+        },
+        "api_resolve": {
+          "ms": 2.81,
+          "status": 200,
+          "bytes": 2305
+        },
+        "api_comments": {
+          "ms": 4.14,
+          "status": 200,
+          "bytes": 502
+        },
+        "api_homeReleases": {
+          "ms": 3.64,
+          "status": 200,
+          "bytes": 6094
+        },
+        "api_homePopular": {
+          "ms": 47.12,
+          "status": 200,
+          "bytes": 1785
+        },
+        "api_unread": {
+          "ms": 248.35,
+          "status": 200,
+          "bytes": 13
+        },
+        "api_notifications": {
+          "ms": 20.78,
+          "status": 200,
+          "bytes": 4703
+        },
+        "api_activity": {
+          "ms": 713.91,
+          "status": 200,
+          "bytes": 9272
+        },
+        "api_discovery": {
+          "ms": 16.5,
+          "status": 200,
+          "bytes": 1803
+        },
+        "api_queueGet": {
+          "ms": 48.71,
+          "status": 200,
+          "bytes": 52277
+        },
+        "stream_range": {
+          "ms": 5.8,
+          "status": 206,
+          "bytes": 131072
+        }
+      },
+      "serverCpuPercent": 12.1,
+      "warmLatencyMs": {
+        "count": 28,
+        "p50": 6.48,
+        "p95": 824.6,
+        "p99": 1047.1,
+        "max": 1047.1,
+        "mean": 100.8
+      },
+      "durationMs": 3960,
+      "samples": 42,
+      "achievedRps": 10.61,
+      "ok": 42,
+      "errors": 0,
+      "networkErrors": 0,
+      "status5xx": 0,
+      "status429": 0,
+      "status4xx": 0,
+      "bytes": 715811,
+      "latencyMs": {
+        "count": 42,
+        "p50": 6.48,
+        "p95": 713.91,
+        "p99": 1047.1,
+        "max": 1047.1,
+        "mean": 94.05
+      },
+      "byGroup": {
+        "api": {
+          "count": 39,
+          "p50": 9.3,
+          "p95": 824.6,
+          "p99": 1047.1,
+          "max": 1047.1,
+          "mean": 100.84,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 322595,
+          "rps": 9.85
+        },
+        "stream": {
+          "count": 3,
+          "p50": 5.8,
+          "p95": 6.48,
+          "p99": 6.48,
+          "max": 6.48,
+          "mean": 5.78,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 393216,
+          "rps": 0.76
+        }
+      },
+      "byKind": {
+        "api_list": {
+          "count": 3,
+          "p50": 3.06,
+          "p95": 3.45,
+          "p99": 3.45,
+          "max": 3.45,
+          "mean": 3.17,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 17982
+        },
+        "api_search_common": {
+          "count": 3,
+          "p50": 3.03,
+          "p95": 5.51,
+          "p99": 5.51,
+          "max": 5.51,
+          "mean": 3.8,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 18278
+        },
+        "api_detail": {
+          "count": 3,
+          "p50": 2.71,
+          "p95": 3.11,
+          "p99": 3.11,
+          "max": 3.11,
+          "mean": 2.68,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 1787
+        },
+        "api_random": {
+          "count": 3,
+          "p50": 9.3,
+          "p95": 10.39,
+          "p99": 10.39,
+          "max": 10.39,
+          "mean": 8.85,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 44343
+        },
+        "api_resolve": {
+          "count": 3,
+          "p50": 2.89,
+          "p95": 3.52,
+          "p99": 3.52,
+          "max": 3.52,
+          "mean": 3.07,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 6918
+        },
+        "api_comments": {
+          "count": 3,
+          "p50": 4.14,
+          "p95": 4.78,
+          "p99": 4.78,
+          "max": 4.78,
+          "mean": 4.32,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 5446
+        },
+        "api_homeReleases": {
+          "count": 3,
+          "p50": 2.92,
+          "p95": 3.64,
+          "p99": 3.64,
+          "max": 3.64,
+          "mean": 3.03,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 18282
+        },
+        "api_homePopular": {
+          "count": 3,
+          "p50": 50.42,
+          "p95": 52.85,
+          "p99": 52.85,
+          "max": 52.85,
+          "mean": 50.13,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 5355
+        },
+        "api_unread": {
+          "count": 3,
+          "p50": 318.74,
+          "p95": 320.92,
+          "p99": 320.92,
+          "max": 320.92,
+          "mean": 296,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 39
+        },
+        "api_notifications": {
+          "count": 3,
+          "p50": 20.78,
+          "p95": 25.55,
+          "p99": 25.55,
+          "max": 25.55,
+          "mean": 21.36,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 14109
+        },
+        "api_activity": {
+          "count": 3,
+          "p50": 824.6,
+          "p95": 1047.1,
+          "p99": 1047.1,
+          "max": 1047.1,
+          "mean": 861.87,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 27816
+        },
+        "api_discovery": {
+          "count": 3,
+          "p50": 16.5,
+          "p95": 25.5,
+          "p99": 25.5,
+          "max": 25.5,
+          "mean": 18.79,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 5409
+        },
+        "api_queueGet": {
+          "count": 3,
+          "p50": 26.83,
+          "p95": 48.71,
+          "p99": 48.71,
+          "max": 48.71,
+          "mean": 33.85,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 156831
+        },
+        "stream_range": {
+          "count": 3,
+          "p50": 5.8,
+          "p95": 6.48,
+          "p99": 6.48,
+          "max": 6.48,
+          "mean": 5.78,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 393216
+        }
+      }
+    },
+    {
+      "name": "p1",
+      "planned": {
+        "durationSec": 20,
+        "apiRps": 20,
+        "streamRps": 5,
+        "simulatedStreams": 25,
+        "queueWriteRps": 1,
+        "listenRps": 5
+      },
+      "generatorDropped": 0,
+      "utilization": {
+        "serverCpuPercent": 24.4,
+        "serverRssMiB": 272.2,
+        "mongo": {
+          "before": {
+            "cpuPercent": "3.35%",
+            "memoryUsage": "298.6MiB / 768MiB",
+            "memoryPercent": "38.89%"
+          },
+          "mid": {
+            "cpuPercent": "6.62%",
+            "memoryUsage": "296MiB / 768MiB",
+            "memoryPercent": "38.54%"
+          },
+          "after": {
+            "cpuPercent": "1.88%",
+            "memoryUsage": "292.5MiB / 768MiB",
+            "memoryPercent": "38.09%"
+          }
+        }
+      },
+      "durationMs": 23207,
+      "samples": 620,
+      "achievedRps": 26.72,
+      "ok": 620,
+      "errors": 0,
+      "networkErrors": 0,
+      "status5xx": 0,
+      "status429": 0,
+      "status4xx": 0,
+      "bytes": 16816391,
+      "latencyMs": {
+        "count": 620,
+        "p50": 52.68,
+        "p95": 899.82,
+        "p99": 3163.72,
+        "max": 3700.22,
+        "mean": 200.88
+      },
+      "byGroup": {
+        "api": {
+          "count": 400,
+          "p50": 39.62,
+          "p95": 1455.35,
+          "p99": 3193.35,
+          "max": 3700.22,
+          "mean": 233.13,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 2662223,
+          "rps": 17.24
+        },
+        "stream": {
+          "count": 100,
+          "p50": 52.68,
+          "p95": 276.66,
+          "p99": 511.81,
+          "max": 512,
+          "mean": 83.41,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 13107200,
+          "rps": 4.31
+        },
+        "write": {
+          "count": 120,
+          "p50": 131.51,
+          "p95": 504.67,
+          "p99": 792.85,
+          "max": 844.21,
+          "mean": 191.27,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 1046968,
+          "rps": 5.17
+        }
+      },
+      "byKind": {
+        "api_list": {
+          "count": 104,
+          "p50": 37.63,
+          "p95": 144.15,
+          "p99": 210.76,
+          "max": 229.88,
+          "mean": 50.57,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 623402
+        },
+        "api_search": {
+          "count": 88,
+          "p50": 47.7,
+          "p95": 164.99,
+          "p99": 180.17,
+          "max": 180.17,
+          "mean": 65.21,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 433092
+        },
+        "stream_range": {
+          "count": 100,
+          "p50": 52.68,
+          "p95": 276.66,
+          "p99": 511.81,
+          "max": 512,
+          "mean": 83.41,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 13107200
+        },
+        "api_detail": {
+          "count": 64,
+          "p50": 5.25,
+          "p95": 74.14,
+          "p99": 162.34,
+          "max": 162.34,
+          "mean": 15.88,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 138933
+        },
+        "write_listen": {
+          "count": 100,
+          "p50": 91.5,
+          "p95": 504.67,
+          "p99": 660.59,
+          "max": 792.85,
+          "mean": 184.27,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 1416
+        },
+        "write_queue": {
+          "count": 20,
+          "p50": 164.44,
+          "p95": 491.35,
+          "p99": 844.21,
+          "max": 844.21,
+          "mean": 226.25,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 1045552
+        },
+        "api_random": {
+          "count": 16,
+          "p50": 11.65,
+          "p95": 24.03,
+          "p99": 24.03,
+          "max": 24.03,
+          "mean": 13.15,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 236436
+        },
+        "api_comments": {
+          "count": 32,
+          "p50": 5.24,
+          "p95": 27.12,
+          "p99": 42.45,
+          "max": 42.45,
+          "mean": 9.2,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 78224
+        },
+        "api_homeReleases": {
+          "count": 8,
+          "p50": 3.93,
+          "p95": 9.57,
+          "p99": 9.57,
+          "max": 9.57,
+          "mean": 5.48,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 48752
+        },
+        "api_homePopular": {
+          "count": 8,
+          "p50": 58.09,
+          "p95": 132.38,
+          "p99": 132.38,
+          "max": 132.38,
+          "mean": 76.52,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 14284
+        },
+        "api_notifications": {
+          "count": 16,
+          "p50": 97.06,
+          "p95": 379.44,
+          "p99": 379.44,
+          "max": 379.44,
+          "mean": 151.09,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 75248
+        },
+        "api_discovery": {
+          "count": 16,
+          "p50": 157.15,
+          "p95": 255.67,
+          "p99": 255.67,
+          "max": 255.67,
+          "mean": 169.66,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 28848
+        },
+        "api_queueGet": {
+          "count": 16,
+          "p50": 143.19,
+          "p95": 361.67,
+          "p99": 361.67,
+          "max": 361.67,
+          "mean": 160.37,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 836444
+        },
+        "api_unread": {
+          "count": 16,
+          "p50": 1267.13,
+          "p95": 2059.51,
+          "p99": 2059.51,
+          "max": 2059.51,
+          "mean": 1348.34,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 208
+        },
+        "api_activity": {
+          "count": 16,
+          "p50": 3105.48,
+          "p95": 3700.22,
+          "p99": 3700.22,
+          "max": 3700.22,
+          "mean": 3175.38,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 148352
+        }
+      }
+    },
+    {
+      "name": "p2",
+      "planned": {
+        "durationSec": 12,
+        "apiRps": 100,
+        "streamRps": 20,
+        "simulatedStreams": 100,
+        "queueWriteRps": 5,
+        "listenRps": 20
+      },
+      "generatorDropped": 823,
+      "utilization": {
+        "serverCpuPercent": 27.7,
+        "serverRssMiB": 299.7,
+        "mongo": {
+          "before": {
+            "cpuPercent": "1.92%",
+            "memoryUsage": "292.2MiB / 768MiB",
+            "memoryPercent": "38.05%"
+          },
+          "mid": {
+            "cpuPercent": "161.59%",
+            "memoryUsage": "295.9MiB / 768MiB",
+            "memoryPercent": "38.52%"
+          },
+          "after": {
+            "cpuPercent": "156.04%",
+            "memoryUsage": "294.4MiB / 768MiB",
+            "memoryPercent": "38.33%"
+          }
+        }
+      },
+      "durationMs": 29399,
+      "samples": 917,
+      "achievedRps": 31.19,
+      "ok": 861,
+      "errors": 56,
+      "networkErrors": 56,
+      "status5xx": 0,
+      "status429": 0,
+      "status4xx": 0,
+      "bytes": 22863304,
+      "latencyMs": {
+        "count": 917,
+        "p50": 464.05,
+        "p95": 5000.66,
+        "p99": 5009.4,
+        "max": 5076.61,
+        "mean": 1014.79
+      },
+      "byGroup": {
+        "api": {
+          "count": 654,
+          "p50": 341.21,
+          "p95": 5001.25,
+          "p99": 5012.13,
+          "max": 5076.61,
+          "mean": 943.83,
+          "errors": 56,
+          "networkErrors": 56,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 4726080,
+          "rps": 22.25
+        },
+        "stream": {
+          "count": 126,
+          "p50": 620.43,
+          "p95": 1075.35,
+          "p99": 1185.54,
+          "max": 1230.6,
+          "mean": 640.4,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 16515072,
+          "rps": 4.29
+        },
+        "write": {
+          "count": 137,
+          "p50": 1954.18,
+          "p95": 3080.21,
+          "p99": 3851.67,
+          "max": 4216.21,
+          "mean": 1697.89,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 1622152,
+          "rps": 4.66
+        }
+      },
+      "byKind": {
+        "api_list": {
+          "count": 146,
+          "p50": 252.78,
+          "p95": 484.95,
+          "p99": 608.36,
+          "max": 792.87,
+          "mean": 241.41,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 875270
+        },
+        "stream_range": {
+          "count": 126,
+          "p50": 620.43,
+          "p95": 1075.35,
+          "p99": 1185.54,
+          "max": 1230.6,
+          "mean": 640.4,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 16515072
+        },
+        "api_search": {
+          "count": 140,
+          "p50": 283.76,
+          "p95": 570.98,
+          "p99": 823.49,
+          "max": 1090.73,
+          "mean": 288.87,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 640820
+        },
+        "write_listen": {
+          "count": 106,
+          "p50": 2078.84,
+          "p95": 3225.13,
+          "p99": 3851.67,
+          "max": 4216.21,
+          "mean": 1940.09,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 1534
+        },
+        "api_detail": {
+          "count": 104,
+          "p50": 243.29,
+          "p95": 389.9,
+          "p99": 591.11,
+          "max": 1011.85,
+          "mean": 251.28,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 563229
+        },
+        "write_queue": {
+          "count": 31,
+          "p50": 680.55,
+          "p95": 2401.21,
+          "p99": 2450.64,
+          "max": 2450.64,
+          "mean": 869.71,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 1620618
+        },
+        "api_random": {
+          "count": 31,
+          "p50": 366.69,
+          "p95": 713.83,
+          "p99": 721.92,
+          "max": 721.92,
+          "mean": 410.24,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 458167
+        },
+        "api_comments": {
+          "count": 53,
+          "p50": 455.97,
+          "p95": 770.05,
+          "p99": 814.5,
+          "max": 814.5,
+          "mean": 481.23,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 123517
+        },
+        "api_homeReleases": {
+          "count": 12,
+          "p50": 264.94,
+          "p95": 587.69,
+          "p99": 587.69,
+          "max": 587.69,
+          "mean": 323.86,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 73128
+        },
+        "api_homePopular": {
+          "count": 10,
+          "p50": 856.44,
+          "p95": 1428.89,
+          "p99": 1428.89,
+          "max": 1428.89,
+          "mean": 950.7,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 17853
+        },
+        "api_notifications": {
+          "count": 28,
+          "p50": 1660.97,
+          "p95": 2492.13,
+          "p99": 2563.65,
+          "max": 2563.65,
+          "mean": 1730.05,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 131684
+        },
+        "api_unread": {
+          "count": 25,
+          "p50": 5000.99,
+          "p95": 5009.02,
+          "p99": 5012.13,
+          "max": 5012.13,
+          "mean": 4571.77,
+          "errors": 21,
+          "networkErrors": 21,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 52
+        },
+        "api_queueGet": {
+          "count": 34,
+          "p50": 1529.16,
+          "p95": 2387.13,
+          "p99": 2791.94,
+          "max": 2791.94,
+          "mean": 1591.77,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 1777452
+        },
+        "api_discovery": {
+          "count": 36,
+          "p50": 1954.76,
+          "p95": 2760.09,
+          "p99": 2805.74,
+          "max": 2805.74,
+          "mean": 1988.81,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 64908
+        },
+        "api_activity": {
+          "count": 35,
+          "p50": 5002.35,
+          "p95": 5063.39,
+          "p99": 5076.61,
+          "max": 5076.61,
+          "mean": 5010.7,
+          "errors": 35,
+          "networkErrors": 35,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 0
+        }
+      }
+    },
+    {
+      "name": "p3",
+      "planned": {
+        "durationSec": 8,
+        "apiRps": 200,
+        "streamRps": 40,
+        "simulatedStreams": 200,
+        "queueWriteRps": 10,
+        "listenRps": 40
+      },
+      "generatorDropped": 1695,
+      "utilization": {
+        "serverCpuPercent": 19.9,
+        "serverRssMiB": 296,
+        "mongo": {
+          "before": {
+            "cpuPercent": "162.26%",
+            "memoryUsage": "294.4MiB / 768MiB",
+            "memoryPercent": "38.34%"
+          },
+          "mid": {
+            "cpuPercent": "151.64%",
+            "memoryUsage": "300.2MiB / 768MiB",
+            "memoryPercent": "39.09%"
+          },
+          "after": {
+            "cpuPercent": "153.25%",
+            "memoryUsage": "302.3MiB / 768MiB",
+            "memoryPercent": "39.36%"
+          }
+        }
+      },
+      "durationMs": 24715,
+      "samples": 625,
+      "achievedRps": 25.29,
+      "ok": 583,
+      "errors": 42,
+      "networkErrors": 42,
+      "status5xx": 0,
+      "status429": 0,
+      "status4xx": 0,
+      "bytes": 16503011,
+      "latencyMs": {
+        "count": 625,
+        "p50": 370.53,
+        "p95": 5000.9,
+        "p99": 5026.52,
+        "max": 5026.69,
+        "mean": 978.74
+      },
+      "byGroup": {
+        "api": {
+          "count": 429,
+          "p50": 279.14,
+          "p95": 5001.32,
+          "p99": 5026.58,
+          "max": 5026.69,
+          "mean": 927.54,
+          "errors": 39,
+          "networkErrors": 39,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 2586377,
+          "rps": 17.36
+        },
+        "stream": {
+          "count": 95,
+          "p50": 402.11,
+          "p95": 644.84,
+          "p99": 4384.62,
+          "max": 4384.62,
+          "mean": 454.73,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 12451840,
+          "rps": 3.84
+        },
+        "write": {
+          "count": 101,
+          "p50": 1575.26,
+          "p95": 3524,
+          "p99": 5000.56,
+          "max": 5003.53,
+          "mean": 1689.09,
+          "errors": 3,
+          "networkErrors": 3,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 1464794,
+          "rps": 4.09
+        }
+      },
+      "byKind": {
+        "api_list": {
+          "count": 90,
+          "p50": 156.16,
+          "p95": 329.25,
+          "p99": 4277.53,
+          "max": 4277.53,
+          "mean": 213.55,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 539572
+        },
+        "api_detail": {
+          "count": 81,
+          "p50": 185.2,
+          "p95": 307.5,
+          "p99": 385.24,
+          "max": 385.24,
+          "mean": 204.88,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 349317
+        },
+        "api_search": {
+          "count": 85,
+          "p50": 270.6,
+          "p95": 731.23,
+          "p99": 4237.11,
+          "max": 4237.11,
+          "mean": 355.44,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 390577
+        },
+        "api_homeReleases": {
+          "count": 12,
+          "p50": 180,
+          "p95": 307.75,
+          "p99": 307.75,
+          "max": 307.75,
+          "mean": 187.97,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 73128
+        },
+        "api_comments": {
+          "count": 42,
+          "p50": 370.53,
+          "p95": 511.32,
+          "p99": 900.57,
+          "max": 900.57,
+          "mean": 359.39,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 91671
+        },
+        "api_random": {
+          "count": 9,
+          "p50": 508.78,
+          "p95": 886.09,
+          "p99": 886.09,
+          "max": 886.09,
+          "mean": 578.43,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 133000
+        },
+        "stream_range": {
+          "count": 95,
+          "p50": 402.11,
+          "p95": 644.84,
+          "p99": 4384.62,
+          "max": 4384.62,
+          "mean": 454.73,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 12451840
+        },
+        "api_queueGet": {
+          "count": 19,
+          "p50": 1102.37,
+          "p95": 5001.14,
+          "p99": 5001.14,
+          "max": 5001.14,
+          "mean": 1735.76,
+          "errors": 2,
+          "networkErrors": 2,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 888726
+        },
+        "api_discovery": {
+          "count": 37,
+          "p50": 1192.73,
+          "p95": 4891.4,
+          "p99": 5003.27,
+          "max": 5003.27,
+          "mean": 1656.5,
+          "errors": 1,
+          "networkErrors": 1,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 64908
+        },
+        "api_notifications": {
+          "count": 8,
+          "p50": 1723.57,
+          "p95": 2080.54,
+          "p99": 2080.54,
+          "max": 2080.54,
+          "mean": 1728.68,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 37624
+        },
+        "api_homePopular": {
+          "count": 10,
+          "p50": 1753.7,
+          "p95": 3665.74,
+          "p99": 3665.74,
+          "max": 3665.74,
+          "mean": 2091.51,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 17854
+        },
+        "write_listen": {
+          "count": 73,
+          "p50": 1786.41,
+          "p95": 4854.62,
+          "p99": 5003.53,
+          "max": 5003.53,
+          "mean": 2028.32,
+          "errors": 3,
+          "networkErrors": 3,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 1010
+        },
+        "write_queue": {
+          "count": 28,
+          "p50": 694.97,
+          "p95": 1785.56,
+          "p99": 2379.29,
+          "max": 2379.29,
+          "mean": 804.67,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 1463784
+        },
+        "api_unread": {
+          "count": 13,
+          "p50": 5002.82,
+          "p95": 5026.69,
+          "p99": 5026.69,
+          "max": 5026.69,
+          "mean": 5009.86,
+          "errors": 13,
+          "networkErrors": 13,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 0
+        },
+        "api_activity": {
+          "count": 23,
+          "p50": 5001.87,
+          "p95": 5026.6,
+          "p99": 5026.67,
+          "max": 5026.67,
+          "mean": 5008.18,
+          "errors": 23,
+          "networkErrors": 23,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 0
+        }
+      }
+    },
+    {
+      "name": "recovery",
+      "planned": {
+        "durationSec": 12,
+        "apiRps": 20,
+        "streamRps": 5,
+        "simulatedStreams": 25,
+        "queueWriteRps": 1,
+        "listenRps": 5
+      },
+      "generatorDropped": 0,
+      "utilization": {
+        "serverCpuPercent": 21.4,
+        "serverRssMiB": 294.7
+      },
+      "durationMs": 13862,
+      "samples": 372,
+      "achievedRps": 26.84,
+      "ok": 368,
+      "errors": 4,
+      "networkErrors": 4,
+      "status5xx": 0,
+      "status429": 0,
+      "status4xx": 0,
+      "bytes": 10123179,
+      "latencyMs": {
+        "count": 372,
+        "p50": 91.61,
+        "p95": 664.49,
+        "p99": 5000.58,
+        "max": 5009.11,
+        "mean": 301.56
+      },
+      "byGroup": {
+        "api": {
+          "count": 240,
+          "p50": 72.17,
+          "p95": 2538.14,
+          "p99": 5001.37,
+          "max": 5009.11,
+          "mean": 339.84,
+          "errors": 4,
+          "networkErrors": 4,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 1630654,
+          "rps": 17.31
+        },
+        "stream": {
+          "count": 60,
+          "p50": 67.9,
+          "p95": 178.42,
+          "p99": 268.86,
+          "max": 268.86,
+          "mean": 91.43,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 7864320,
+          "rps": 4.33
+        },
+        "write": {
+          "count": 72,
+          "p50": 337.11,
+          "p95": 645.3,
+          "p99": 854.19,
+          "max": 854.19,
+          "mean": 349.06,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 628205,
+          "rps": 5.19
+        }
+      },
+      "byKind": {
+        "api_list": {
+          "count": 78,
+          "p50": 41.43,
+          "p95": 108.03,
+          "p99": 158.6,
+          "max": 158.6,
+          "mean": 53.23,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 467714
+        },
+        "stream_range": {
+          "count": 60,
+          "p50": 67.9,
+          "p95": 178.42,
+          "p99": 268.86,
+          "max": 268.86,
+          "mean": 91.43,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 7864320
+        },
+        "write_listen": {
+          "count": 60,
+          "p50": 335.55,
+          "p95": 558.43,
+          "p99": 664.49,
+          "max": 664.49,
+          "mean": 333.25,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 869
+        },
+        "write_queue": {
+          "count": 12,
+          "p50": 351.36,
+          "p95": 854.19,
+          "p99": 854.19,
+          "max": 854.19,
+          "mean": 428.07,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 627336
+        },
+        "api_search": {
+          "count": 58,
+          "p50": 72.17,
+          "p95": 242.91,
+          "p99": 291.67,
+          "max": 291.67,
+          "mean": 95.35,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 250339
+        },
+        "api_detail": {
+          "count": 32,
+          "p50": 47.77,
+          "p95": 149.21,
+          "p99": 199,
+          "max": 199,
+          "mean": 58.99,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 219520
+        },
+        "api_random": {
+          "count": 8,
+          "p50": 77.45,
+          "p95": 311.55,
+          "p99": 311.55,
+          "max": 311.55,
+          "mean": 123.85,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 118222
+        },
+        "api_comments": {
+          "count": 16,
+          "p50": 41.32,
+          "p95": 103.79,
+          "p99": 103.79,
+          "max": 103.79,
+          "mean": 41.92,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 35871
+        },
+        "api_homeReleases": {
+          "count": 4,
+          "p50": 42.27,
+          "p95": 91.61,
+          "p99": 91.61,
+          "max": 91.61,
+          "mean": 45.51,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 24376
+        },
+        "api_homePopular": {
+          "count": 4,
+          "p50": 307.87,
+          "p95": 487.39,
+          "p99": 487.39,
+          "max": 487.39,
+          "mean": 352.07,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 7144
+        },
+        "api_notifications": {
+          "count": 8,
+          "p50": 266.2,
+          "p95": 478,
+          "p99": 478,
+          "max": 478,
+          "mean": 296.95,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 37624
+        },
+        "api_discovery": {
+          "count": 8,
+          "p50": 312.76,
+          "p95": 415.7,
+          "p99": 415.7,
+          "max": 415.7,
+          "mean": 321.34,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 14424
+        },
+        "api_queueGet": {
+          "count": 8,
+          "p50": 307.08,
+          "p95": 405.47,
+          "p99": 405.47,
+          "max": 405.47,
+          "mean": 312.55,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 418224
+        },
+        "api_unread": {
+          "count": 8,
+          "p50": 2538.14,
+          "p95": 3764,
+          "p99": 3764,
+          "max": 3764,
+          "mean": 2840.11,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 104
+        },
+        "api_activity": {
+          "count": 8,
+          "p50": 4291.45,
+          "p95": 5009.11,
+          "p99": 5009.11,
+          "max": 5009.11,
+          "mean": 4571.57,
+          "errors": 4,
+          "networkErrors": 4,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 37092
+        }
+      },
+      "buckets": [
+        {
+          "second": 0,
+          "count": 25,
+          "p95": 336.08,
+          "errors": 0
+        },
+        {
+          "second": 1,
+          "count": 29,
+          "p95": 459.83,
+          "errors": 0
+        },
+        {
+          "second": 2,
+          "count": 33,
+          "p95": 609.05,
+          "errors": 0
+        },
+        {
+          "second": 3,
+          "count": 32,
+          "p95": 458.1,
+          "errors": 0
+        },
+        {
+          "second": 4,
+          "count": 16,
+          "p95": 487.39,
+          "errors": 0
+        },
+        {
+          "second": 5,
+          "count": 39,
+          "p95": 443.44,
+          "errors": 0
+        },
+        {
+          "second": 6,
+          "count": 30,
+          "p95": 346.91,
+          "errors": 0
+        },
+        {
+          "second": 7,
+          "count": 36,
+          "p95": 3401.82,
+          "errors": 0
+        },
+        {
+          "second": 8,
+          "count": 30,
+          "p95": 255.34,
+          "errors": 0
+        },
+        {
+          "second": 9,
+          "count": 21,
+          "p95": 5001.65,
+          "errors": 4
+        },
+        {
+          "second": 10,
+          "count": 37,
+          "p95": 463.01,
+          "errors": 0
+        },
+        {
+          "second": 11,
+          "count": 33,
+          "p95": 2538.14,
+          "errors": 0
+        },
+        {
+          "second": 12,
+          "count": 7,
+          "p95": 454.81,
+          "errors": 0
+        },
+        {
+          "second": 13,
+          "count": 4,
+          "p95": 4291.45,
+          "errors": 0
+        }
+      ]
+    },
+    {
+      "name": "p4",
+      "planned": {
+        "durationSec": 30,
+        "apiRps": 20,
+        "streamRps": 5,
+        "simulatedStreams": 25,
+        "queueWriteRps": 1,
+        "listenRps": 5
+      },
+      "generatorDropped": 0,
+      "utilization": {
+        "serverCpuPercent": 21.6,
+        "serverRssMiB": 294.4,
+        "mongo": {
+          "before": {
+            "cpuPercent": "5.10%",
+            "memoryUsage": "303.1MiB / 768MiB",
+            "memoryPercent": "39.46%"
+          },
+          "mid": {
+            "cpuPercent": "159.91%",
+            "memoryUsage": "303.4MiB / 768MiB",
+            "memoryPercent": "39.50%"
+          },
+          "after": {
+            "cpuPercent": "1.81%",
+            "memoryUsage": "304.8MiB / 768MiB",
+            "memoryPercent": "39.68%"
+          }
+        }
+      },
+      "durationMs": 33258,
+      "samples": 930,
+      "achievedRps": 27.96,
+      "ok": 930,
+      "errors": 0,
+      "networkErrors": 0,
+      "status5xx": 0,
+      "status429": 0,
+      "status4xx": 0,
+      "bytes": 25579151,
+      "latencyMs": {
+        "count": 930,
+        "p50": 48.73,
+        "p95": 912.85,
+        "p99": 3725.63,
+        "max": 3968.84,
+        "mean": 217.31
+      },
+      "byGroup": {
+        "api": {
+          "count": 600,
+          "p50": 33.91,
+          "p95": 1804.26,
+          "p99": 3783.83,
+          "max": 3968.84,
+          "mean": 262.49,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 4347817,
+          "rps": 18.04
+        },
+        "stream": {
+          "count": 150,
+          "p50": 57.48,
+          "p95": 119.42,
+          "p99": 159.93,
+          "max": 171.25,
+          "mean": 60.12,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 19660800,
+          "rps": 4.51
+        },
+        "write": {
+          "count": 180,
+          "p50": 153.48,
+          "p95": 458.08,
+          "p99": 666.7,
+          "max": 752.98,
+          "mean": 197.7,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 1570534,
+          "rps": 5.41
+        }
+      },
+      "byKind": {
+        "api_list": {
+          "count": 156,
+          "p50": 35.49,
+          "p95": 97.42,
+          "p99": 117.08,
+          "max": 117.72,
+          "mean": 38.6,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 935532
+        },
+        "api_search": {
+          "count": 132,
+          "p50": 29.15,
+          "p95": 95.81,
+          "p99": 102.67,
+          "max": 223.35,
+          "mean": 36.99,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 580033
+        },
+        "stream_range": {
+          "count": 150,
+          "p50": 57.48,
+          "p95": 119.42,
+          "p99": 159.93,
+          "max": 171.25,
+          "mean": 60.12,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 19660800
+        },
+        "write_listen": {
+          "count": 150,
+          "p50": 147.42,
+          "p95": 434.54,
+          "p99": 659.73,
+          "max": 666.7,
+          "mean": 182.64,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 2171
+        },
+        "write_queue": {
+          "count": 30,
+          "p50": 231.36,
+          "p95": 548.23,
+          "p99": 752.98,
+          "max": 752.98,
+          "mean": 273.02,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 1568363
+        },
+        "api_detail": {
+          "count": 96,
+          "p50": 9.06,
+          "p95": 50.68,
+          "p99": 96.55,
+          "max": 96.55,
+          "mean": 18.1,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 658224
+        },
+        "api_random": {
+          "count": 24,
+          "p50": 22.38,
+          "p95": 56.65,
+          "p99": 99,
+          "max": 99,
+          "mean": 28.51,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 354670
+        },
+        "api_comments": {
+          "count": 48,
+          "p50": 6.52,
+          "p95": 16.95,
+          "p99": 23.47,
+          "max": 23.47,
+          "mean": 8.4,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 91098
+        },
+        "api_homeReleases": {
+          "count": 12,
+          "p50": 6.37,
+          "p95": 12.05,
+          "p99": 12.05,
+          "max": 12.05,
+          "mean": 6.95,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 73128
+        },
+        "api_homePopular": {
+          "count": 12,
+          "p50": 89.1,
+          "p95": 180.77,
+          "p99": 180.77,
+          "max": 180.77,
+          "mean": 97.04,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 21432
+        },
+        "api_notifications": {
+          "count": 24,
+          "p50": 127.46,
+          "p95": 238.54,
+          "p99": 297.1,
+          "max": 297.1,
+          "mean": 134.56,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 112872
+        },
+        "api_discovery": {
+          "count": 24,
+          "p50": 270.38,
+          "p95": 412.92,
+          "p99": 514.15,
+          "max": 514.15,
+          "mean": 279.67,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 43272
+        },
+        "api_queueGet": {
+          "count": 24,
+          "p50": 275.46,
+          "p95": 351.5,
+          "p99": 399.78,
+          "max": 399.78,
+          "mean": 271.52,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 1254692
+        },
+        "api_unread": {
+          "count": 24,
+          "p50": 1560.31,
+          "p95": 2021.63,
+          "p99": 2088.03,
+          "max": 2088.03,
+          "mean": 1588.06,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 312
+        },
+        "api_activity": {
+          "count": 24,
+          "p50": 3642.8,
+          "p95": 3893.9,
+          "p99": 3968.84,
+          "max": 3968.84,
+          "mean": 3664.4,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 222552
+        }
+      }
+    },
+    {
+      "name": "sat_25",
+      "planned": {
+        "durationSec": 4,
+        "apiRps": 25,
+        "streamRps": 0,
+        "simulatedStreams": 0,
+        "queueWriteRps": 0,
+        "listenRps": 0
+      },
+      "generatorDropped": 0,
+      "utilization": {
+        "serverCpuPercent": 6.9,
+        "serverRssMiB": 294.4
+      },
+      "durationMs": 7541,
+      "samples": 100,
+      "achievedRps": 13.26,
+      "ok": 100,
+      "errors": 0,
+      "networkErrors": 0,
+      "status5xx": 0,
+      "status429": 0,
+      "status4xx": 0,
+      "bytes": 727033,
+      "latencyMs": {
+        "count": 100,
+        "p50": 8.61,
+        "p95": 1631.21,
+        "p99": 3844.41,
+        "max": 3974.11,
+        "mean": 255.31
+      },
+      "byGroup": {
+        "api": {
+          "count": 100,
+          "p50": 8.61,
+          "p95": 1631.21,
+          "p99": 3844.41,
+          "max": 3974.11,
+          "mean": 255.31,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 727033,
+          "rps": 13.26
+        }
+      },
+      "byKind": {
+        "api_list": {
+          "count": 26,
+          "p50": 4.69,
+          "p95": 14.15,
+          "p99": 37.13,
+          "max": 37.13,
+          "mean": 6.91,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 155922
+        },
+        "api_search": {
+          "count": 22,
+          "p50": 7.35,
+          "p95": 17.95,
+          "p99": 19.29,
+          "max": 19.29,
+          "mean": 9.31,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 97682
+        },
+        "api_detail": {
+          "count": 16,
+          "p50": 5.58,
+          "p95": 82.26,
+          "p99": 82.26,
+          "max": 82.26,
+          "mean": 13.29,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 109737
+        },
+        "api_random": {
+          "count": 4,
+          "p50": 12.4,
+          "p95": 13.27,
+          "p99": 13.27,
+          "max": 13.27,
+          "mean": 12.55,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 59123
+        },
+        "api_comments": {
+          "count": 8,
+          "p50": 6.39,
+          "p95": 39.39,
+          "p99": 39.39,
+          "max": 39.39,
+          "mean": 12.16,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 16523
+        },
+        "api_homeReleases": {
+          "count": 2,
+          "p50": 5.11,
+          "p95": 27.22,
+          "p99": 27.22,
+          "max": 27.22,
+          "mean": 16.16,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 12188
+        },
+        "api_homePopular": {
+          "count": 2,
+          "p50": 78.17,
+          "p95": 90.68,
+          "p99": 90.68,
+          "max": 90.68,
+          "mean": 84.43,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 3574
+        },
+        "api_notifications": {
+          "count": 4,
+          "p50": 304.31,
+          "p95": 373.81,
+          "p99": 373.81,
+          "max": 373.81,
+          "mean": 326.81,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 18812
+        },
+        "api_discovery": {
+          "count": 4,
+          "p50": 316.11,
+          "p95": 358.12,
+          "p99": 358.12,
+          "max": 358.12,
+          "mean": 331.29,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 7212
+        },
+        "api_queueGet": {
+          "count": 4,
+          "p50": 171.93,
+          "p95": 227.01,
+          "p99": 227.01,
+          "max": 227.01,
+          "mean": 195.15,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 209116
+        },
+        "api_unread": {
+          "count": 4,
+          "p50": 1589.33,
+          "p95": 1900,
+          "p99": 1900,
+          "max": 1900,
+          "mean": 1512.12,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 52
+        },
+        "api_activity": {
+          "count": 4,
+          "p50": 3764.06,
+          "p95": 3974.11,
+          "p99": 3974.11,
+          "max": 3974.11,
+          "mean": 3780.87,
+          "errors": 0,
+          "networkErrors": 0,
+          "status5xx": 0,
+          "status429": 0,
+          "status4xx": 0,
+          "bytes": 37092
+        }
+      }
+    },
+    {
+      "name": "uploads",
+      "durationMs": 11173,
+      "background": [
+        {
+          "status": 202,
+          "responseMs": 539,
+          "poll": {
+            "observed": [
+              "queued",
+              "processing",
+              "published"
+            ],
+            "processingAtMs": 1492,
+            "final": {
+              "status": "published",
+              "atMs": 3697,
+              "errorCode": null
+            }
+          }
+        },
+        {
+          "status": 202,
+          "responseMs": 540,
+          "poll": {
+            "observed": [
+              "processing",
+              "published"
+            ],
+            "processingAtMs": 3708,
+            "final": {
+              "status": "published",
+              "atMs": 8895,
+              "errorCode": null
+            }
+          }
+        }
+      ],
+      "sync": {
+        "status": 201,
+        "responseMs": 2278,
+        "error": null
+      }
+    }
+  ],
+  "browser": {
+    "generatedAt": "2026-12-26T10:31:28.879Z",
+    "pages": [
+      {
+        "label": "home-desktop",
+        "status": 200,
+        "cold": {
+          "ttfbMs": 20.200000002980232,
+          "domContentLoadedMs": 274.20000000298023,
+          "loadMs": 346.20000000298023,
+          "lcpMs": 280,
+          "cls": 0.04920005144032921,
+          "longTaskCount": 2,
+          "longTaskMs": 170,
+          "jsRequests": 23,
+          "jsTransferBytes": 333993,
+          "jsDecodedBytes": 1032588,
+          "imageRequests": 6,
+          "imageTransferBytes": 0,
+          "totalTransferBytes": 482893,
+          "resourceCount": 47,
+          "domNodes": 415,
+          "totalMs": 851,
+          "status": 200
+        },
+        "warm": {
+          "ttfbMs": 33.30000000447035,
+          "domContentLoadedMs": 168.60000000149012,
+          "loadMs": 272,
+          "lcpMs": 232,
+          "cls": 0.020722427983539092,
+          "longTaskCount": 0,
+          "longTaskMs": 0,
+          "jsRequests": 28,
+          "jsTransferBytes": 373818,
+          "jsDecodedBytes": 1142477,
+          "imageRequests": 6,
+          "imageTransferBytes": 0,
+          "totalTransferBytes": 533343,
+          "resourceCount": 54,
+          "domNodes": 415,
+          "totalMs": 823
+        },
+        "pageErrors": [],
+        "failedRequests": []
+      },
+      {
+        "label": "catalogue-desktop",
+        "status": 200,
+        "cold": {
+          "ttfbMs": 17.5,
+          "domContentLoadedMs": 472,
+          "loadMs": 666.2999999970198,
+          "lcpMs": 728,
+          "cls": 0.0002851851851851852,
+          "longTaskCount": 2,
+          "longTaskMs": 222,
+          "jsRequests": 33,
+          "jsTransferBytes": 407207,
+          "jsDecodedBytes": 1234817,
+          "imageRequests": 6,
+          "imageTransferBytes": 0,
+          "totalTransferBytes": 585386,
+          "resourceCount": 60,
+          "domNodes": 547,
+          "totalMs": 1172,
+          "status": 200
+        },
+        "warm": {
+          "ttfbMs": 6.5,
+          "domContentLoadedMs": 103.09999999403954,
+          "loadMs": 156.79999999701977,
+          "lcpMs": 120,
+          "cls": 0.0002851851851851852,
+          "longTaskCount": 1,
+          "longTaskMs": 91,
+          "jsRequests": 33,
+          "jsTransferBytes": 407207,
+          "jsDecodedBytes": 1234817,
+          "imageRequests": 6,
+          "imageTransferBytes": 0,
+          "totalTransferBytes": 573337,
+          "resourceCount": 62,
+          "domNodes": 545,
+          "totalMs": 664
+        },
+        "search": {
+          "query": "Synthetic Track 05",
+          "fillToResponseMs": 377,
+          "firstResultId": "620000000000000000000500",
+          "fillToRenderedMs": 432
+        },
+        "play": {
+          "label": "first-audio",
+          "clickToPlayingMs": 433,
+          "rangeRequestCount": 1,
+          "rangeBytes": 721650,
+          "audioRequests": [
+            {
+              "status": 206,
+              "bytes": 721650,
+              "range": "bytes=0-",
+              "fromServiceWorker": true
+            }
+          ]
+        },
+        "pageErrors": [],
+        "failedRequests": []
+      },
+      {
+        "label": "track-detail-desktop",
+        "status": 200,
+        "cold": {
+          "ttfbMs": 19.899999998509884,
+          "domContentLoadedMs": 189.59999999403954,
+          "loadMs": 284.69999999552965,
+          "lcpMs": 224,
+          "cls": 0.0002851851851851852,
+          "longTaskCount": 3,
+          "longTaskMs": 198,
+          "jsRequests": 33,
+          "jsTransferBytes": 407207,
+          "jsDecodedBytes": 1234817,
+          "imageRequests": 1,
+          "imageTransferBytes": 0,
+          "totalTransferBytes": 596263,
+          "resourceCount": 56,
+          "domNodes": 351,
+          "totalMs": 793,
+          "status": 200
+        },
+        "warm": null,
+        "pageErrors": [],
+        "failedRequests": []
+      },
+      {
+        "label": "catalogue-mobile",
+        "status": 200,
+        "cold": {
+          "ttfbMs": 7.100000001490116,
+          "domContentLoadedMs": 183.80000000447035,
+          "loadMs": 363.3999999985099,
+          "lcpMs": 224,
+          "cls": 0.04682492099666017,
+          "longTaskCount": 2,
+          "longTaskMs": 216,
+          "jsRequests": 30,
+          "jsTransferBytes": 379415,
+          "jsDecodedBytes": 1156605,
+          "imageRequests": 6,
+          "imageTransferBytes": 0,
+          "totalTransferBytes": 549594,
+          "resourceCount": 54,
+          "domNodes": 542,
+          "totalMs": 866,
+          "status": 200
+        },
+        "warm": null,
+        "pageErrors": [],
+        "failedRequests": []
+      }
+    ]
+  },
+  "explainBefore": [
+    {
+      "name": "track-search-common",
+      "returned": 21,
+      "executionTimeMillis": 2,
+      "docsExamined": 21,
+      "keysExamined": 21,
+      "indexes": [
+        "track_lifecycle_id"
+      ],
+      "stages": [
+        "LIMIT",
+        "PROJECTION_SIMPLE",
+        "FETCH",
+        "IXSCAN"
+      ],
+      "blockingSort": false,
+      "sort": null,
+      "rejectedPlans": 1
+    },
+    {
+      "name": "track-search-medium",
+      "returned": 21,
+      "executionTimeMillis": 7,
+      "docsExamined": 521,
+      "keysExamined": 521,
+      "indexes": [
+        "track_lifecycle_id"
+      ],
+      "stages": [
+        "LIMIT",
+        "PROJECTION_SIMPLE",
+        "FETCH",
+        "IXSCAN"
+      ],
+      "blockingSort": false,
+      "sort": null,
+      "rejectedPlans": 1
+    },
+    {
+      "name": "track-search-rare",
+      "returned": 21,
+      "executionTimeMillis": 7,
+      "docsExamined": 1111,
+      "keysExamined": 1111,
+      "indexes": [
+        "track_lifecycle_id"
+      ],
+      "stages": [
+        "LIMIT",
+        "PROJECTION_SIMPLE",
+        "FETCH",
+        "IXSCAN"
+      ],
+      "blockingSort": false,
+      "sort": null,
+      "rejectedPlans": 1
+    },
+    {
+      "name": "track-search-absent",
+      "returned": 0,
+      "executionTimeMillis": 15,
+      "docsExamined": 2000,
+      "keysExamined": 2000,
+      "indexes": [
+        "track_lifecycle_id"
+      ],
+      "stages": [
+        "LIMIT",
+        "PROJECTION_SIMPLE",
+        "FETCH",
+        "IXSCAN"
+      ],
+      "blockingSort": false,
+      "sort": null,
+      "rejectedPlans": 1
+    },
+    {
+      "name": "track-search-name-filter",
+      "returned": 21,
+      "executionTimeMillis": 2,
+      "docsExamined": 521,
+      "keysExamined": 521,
+      "indexes": [
+        "track_lifecycle_id"
+      ],
+      "stages": [
+        "LIMIT",
+        "PROJECTION_SIMPLE",
+        "FETCH",
+        "IXSCAN"
+      ],
+      "blockingSort": false,
+      "sort": null,
+      "rejectedPlans": 1
+    },
+    {
+      "name": "user-search-medium",
+      "returned": 10,
+      "executionTimeMillis": 0,
+      "docsExamined": 10,
+      "keysExamined": 11,
+      "indexes": [
+        "user_username_page"
+      ],
+      "stages": [
+        "LIMIT",
+        "PROJECTION_SIMPLE",
+        "FETCH",
+        "IXSCAN"
+      ],
+      "blockingSort": false,
+      "sort": null,
+      "rejectedPlans": 2
+    },
+    {
+      "name": "user-search-common",
+      "returned": 21,
+      "executionTimeMillis": 0,
+      "docsExamined": 21,
+      "keysExamined": 21,
+      "indexes": [
+        "user_username_page"
+      ],
+      "stages": [
+        "LIMIT",
+        "PROJECTION_SIMPLE",
+        "FETCH",
+        "IXSCAN"
+      ],
+      "blockingSort": false,
+      "sort": null,
+      "rejectedPlans": 2
+    },
+    {
+      "name": "user-search-absent",
+      "returned": 0,
+      "executionTimeMillis": 0,
+      "docsExamined": 0,
+      "keysExamined": 1,
+      "indexes": [
+        "user_username_page"
+      ],
+      "stages": [
+        "LIMIT",
+        "PROJECTION_SIMPLE",
+        "FETCH",
+        "IXSCAN"
+      ],
+      "blockingSort": false,
+      "sort": null,
+      "rejectedPlans": 2
+    },
+    {
+      "name": "random-tracks",
+      "returned": 50,
+      "executionTimeMillis": 7,
+      "docsExamined": 2000,
+      "keysExamined": 2000,
+      "indexes": [
+        "track_lifecycle_id"
+      ],
+      "stages": [
+        "PROJECTION_SIMPLE",
+        "FETCH",
+        "IXSCAN",
+        "$cursor",
+        "$sample",
+        "$project"
+      ],
+      "blockingSort": false,
+      "sort": null,
+      "rejectedPlans": 2
+    },
+    {
+      "name": "home-releases",
+      "returned": 21,
+      "executionTimeMillis": 0,
+      "docsExamined": 21,
+      "keysExamined": 21,
+      "indexes": [
+        "track_lifecycle_id"
+      ],
+      "stages": [
+        "LIMIT",
+        "PROJECTION_SIMPLE",
+        "FETCH",
+        "IXSCAN"
+      ],
+      "blockingSort": false,
+      "sort": null,
+      "rejectedPlans": 2
+    },
+    {
+      "name": "home-popular",
+      "returned": 6,
+      "executionTimeMillis": 41,
+      "docsExamined": 1939,
+      "keysExamined": 13939,
+      "indexes": [
+        "_id_",
+        "listen_week_tracks"
+      ],
+      "stages": [
+        "EQ_LOOKUP",
+        "GROUP",
+        "PROJECTION_COVERED",
+        "IXSCAN",
+        "$cursor",
+        "$match",
+        "$sort"
+      ],
+      "blockingSort": true,
+      "sort": null,
+      "rejectedPlans": 0
+    },
+    {
+      "name": "home-discovery",
+      "returned": 6,
+      "executionTimeMillis": 3,
+      "docsExamined": 6,
+      "keysExamined": 6,
+      "indexes": [
+        "track_lifecycle_id"
+      ],
+      "stages": [
+        "LIMIT",
+        "PROJECTION_SIMPLE",
+        "FETCH",
+        "IXSCAN"
+      ],
+      "blockingSort": false,
+      "sort": null,
+      "rejectedPlans": 3
+    },
+    {
+      "name": "home-activity",
+      "returned": 21,
+      "executionTimeMillis": 812,
+      "docsExamined": 3320,
+      "keysExamined": 3321,
+      "indexes": [
+        "comment_author_activity"
+      ],
+      "stages": [
+        "PROJECTION_DEFAULT",
+        "FETCH",
+        "IXSCAN",
+        "$cursor",
+        "$unionWith",
+        "$lookup",
+        "$sort"
+      ],
+      "blockingSort": true,
+      "sort": null,
+      "rejectedPlans": 0
+    },
+    {
+      "name": "notifications-unread-count",
+      "returned": 1,
+      "executionTimeMillis": 337,
+      "docsExamined": 500,
+      "keysExamined": 500,
+      "indexes": [
+        "notification_unread"
+      ],
+      "stages": [
+        "PROJECTION_SIMPLE",
+        "FETCH",
+        "IXSCAN",
+        "$cursor",
+        "$lookup",
+        "$match",
+        "$set",
+        "$project",
+        "$group"
+      ],
+      "blockingSort": false,
+      "sort": null,
+      "rejectedPlans": 1
+    },
+    {
+      "name": "notifications-list",
+      "returned": 21,
+      "executionTimeMillis": 19,
+      "docsExamined": 101,
+      "keysExamined": 101,
+      "indexes": [
+        "notification_inbox"
+      ],
+      "stages": [
+        "FETCH",
+        "IXSCAN",
+        "$cursor",
+        "$lookup",
+        "$match",
+        "$set",
+        "$project",
+        "$limit"
+      ],
+      "blockingSort": false,
+      "sort": null,
+      "rejectedPlans": 1
+    }
+  ],
+  "postRunStorage": {
+    "staticBytesAfterUploads": 8829929,
+    "stagingBytesAfterUploads": 1105941,
+    "mongo": {
+      "dataSize": 8342509,
+      "storageSize": 10031104,
+      "indexSize": 20041728,
+      "objects": 26807,
+      "collections": 20
+    },
+    "logs": {
+      "serverBytes": 13000,
+      "nextBytes": 177
+    }
+  },
+  "evidenceSanitized": true
+}
