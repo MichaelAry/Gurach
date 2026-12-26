@@ -2,6 +2,7 @@ import { TrackReadService } from './track-read.service.js';
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { FileModule } from '../file/file.module.js';
+import { AuthModule } from '../auth/auth.module.js';
 import { Track, TrackSchema } from './schemas/track.schema.js';
 import { TRACK_API_CONTROLLERS } from '../contracts/api-controller.registry.js';
 import { TrackService } from './track.service.js';
@@ -19,6 +20,7 @@ import { CacheEvent, CacheEventSchema } from '../maintenance/schemas/cache-event
 @Module({
   imports: [
     FileModule,
+    AuthModule,
     MongooseModule.forFeature([
       { name: Track.name, schema: TrackSchema },
       { name: MediaOperation.name, schema: MediaOperationSchema },

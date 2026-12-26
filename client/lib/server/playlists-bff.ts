@@ -9,7 +9,7 @@ export async function playlistProxy(request: Request, path: string, shared = fal
   let body: string | undefined
   if (request.method !== 'GET') {
     const rejected = checkBrowserMutation(request)
-    if (rejected) return rejected
+    if (rejected) { rejected.headers.set('Cache-Control', 'private, no-store'); return rejected }
     try { body = JSON.stringify(await readBoundedJson(request)) }
     catch (error) { return socialInvalid('Invalid playlist body', error instanceof RangeError ? 413 : 400) }
   }

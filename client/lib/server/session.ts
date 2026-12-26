@@ -10,7 +10,9 @@ export async function sessionToken(): Promise<string | undefined> {
   return value && /^[A-Za-z0-9_-]{43}$/.test(value) ? value : undefined
 }
 export async function proxySessionBackend(path: string, init?: BackendRequestInit): Promise<Response> {
-  return proxyBackend(path, init, await sessionToken())
+  const response = await proxyBackend(path, init, await sessionToken())
+  response.headers.set('Cache-Control', 'private, no-store')
+  return response
 }
 /** Request-scoped lookup; never put this inside a shared cache. */
 export async function getViewerSession() {

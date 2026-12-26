@@ -1,19 +1,37 @@
-ARG NODE_VERSION
-FROM node:${NODE_VERSION}-bookworm-slim AS build
+ARG NODE_IMAGE=node:24.21.0-bookworm-slim@sha256:d6aa754f16b3197301076f047b5def2f02ea1dbbc2ca920407d46d7ec7f87b20
+ARG SOURCE_REVISION=unknown
+
+FROM ${NODE_IMAGE} AS build
 WORKDIR /app
 COPY server/package*.json ./
 RUN npm ci
 COPY server/ ./
-RUN npm run build && npm prune --omit=dev
+RUN npm run build && npm prune --omit=dev \
+    && node --input-type=module -e "import sharp from 'sharp'; if (!sharp.versions?.sharp) process.exit(1)"
 
-FROM node:${NODE_VERSION}-bookworm-slim
+FROM ${NODE_IMAGE}
+ARG NODE_IMAGE
+ARG SOURCE_REVISION
+ARG GURACH_RELEASE_ID=local
+LABEL org.opencontainers.image.source="https://github.com/MichaelAry/Gurach" \
+      org.opencontainers.image.revision="${SOURCE_REVISION}" \
+      org.gurach.base-image="${NODE_IMAGE}" \
+      gurach.release.id="${GURACH_RELEASE_ID}"
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg libchromaprint-tools util-linux ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
+    && ffmpeg -version >/dev/null \
+    && ffprobe -version >/dev/null \
+    && fpcalc -version >/dev/null \
+    && prlimit --version >/dev/null \
+    && for binary in ffmpeg ffprobe fpcalc prlimit; do \
+         ! ldd "$(command -v "$binary")" | grep -q 'not found'; \
+       done \
     && install -d -o node -g node /data /data/static /data/staging
 WORKDIR /app
 COPY --from=build /app/package.json ./
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 ENV NODE_ENV=production
+RUN printf '%s\n' "${GURACH_RELEASE_ID}" > /app/release-id && chown node:node /app/release-id
 USER node
 CMD ["node", "dist/main.js"]

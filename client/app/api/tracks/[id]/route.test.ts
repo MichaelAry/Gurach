@@ -49,7 +49,7 @@ it.each([401, 403])('preserves the server deletion denial %s', async (status) =>
   vi.mocked(fetch).mockResolvedValueOnce(Response.json({ error: { code: status === 401 ? 'UNAUTHORIZED' : 'FORBIDDEN' } }, { status }))
   const response = await DELETE(new Request(`http://localhost/api/tracks/${id}`, { method: 'DELETE', headers: trusted }) as NextRequest, context)
   expect(response.status).toBe(status)
-  expect(response.headers.get('cache-control')).toBe('no-store')
+  expect(response.headers.get('cache-control')).toBe('private, no-store')
   expect((await response.json()).error.code).toBe(status === 401 ? 'UNAUTHORIZED' : 'FORBIDDEN')
   const forwardedToken = new Headers(vi.mocked(fetch).mock.calls[0][1]?.headers).get('authorization')
   expect(forwardedToken).toBe(status === 401 ? null : `Bearer ${token}`)

@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,6 +17,8 @@ const rootUser = 'gurach_test_root';
 const rootPassword = randomBytes(36).toString('base64url');
 const appUser = 'gurach_test_app';
 const appPassword = randomBytes(36).toString('base64url');
+const migratorUser = 'gurach_test_migrator';
+const migratorPassword = randomBytes(36).toString('base64url');
 let tempRoot;
 let created = false;
 let startAttempted = false;
@@ -132,6 +134,8 @@ try {
     MONGO_INITDB_DATABASE: databaseName,
     MONGO_APP_USERNAME: appUser,
     MONGO_APP_PASSWORD: appPassword,
+    MONGO_MIGRATOR_USERNAME: migratorUser,
+    MONGO_MIGRATOR_PASSWORD: migratorPassword,
     MONGO_APP_DATABASE: databaseName,
   };
   await writeFile(envFile, `${Object.entries(env).map(([k, v]) => `${k}=${v}`).join('\n')}\n`, { flag: 'wx', mode: 0o600 });
@@ -191,6 +195,10 @@ try {
   uri.searchParams.set('authSource', databaseName);
   uri.searchParams.set('replicaSet', 'rs0');
   uri.searchParams.set('directConnection', 'true');
+  const migratorUri = new URL(`mongodb://${encodeURIComponent(migratorUser)}:${encodeURIComponent(migratorPassword)}@127.0.0.1:${port}/${databaseName}`);
+  migratorUri.searchParams.set('authSource', databaseName);
+  migratorUri.searchParams.set('replicaSet', 'rs0');
+  migratorUri.searchParams.set('directConnection', 'true');
   const rootUri = new URL(`mongodb://${encodeURIComponent(rootUser)}:${encodeURIComponent(rootPassword)}@127.0.0.1:${port}/${databaseName}`);
   rootUri.searchParams.set('authSource', 'admin');
   rootUri.searchParams.set('replicaSet', 'rs0');
@@ -199,12 +207,49 @@ try {
   internalRootUri.hostname = 'localhost';
   internalRootUri.port = '27017';
   const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  const migrationEnv = {
+    ...process.env,
+    NODE_ENV: 'development',
+    MONGODB_URI: uri.toString(),
+    MIGRATOR_MONGODB_URI: migratorUri.toString(),
+    GURACH_MIGRATOR_USER: migratorUser,
+    STATIC_DIR: path.join(tempRoot, 'static'),
+    MEDIA_STAGING_DIR: path.join(tempRoot, 'staging'),
+  };
+  await rm(migrationEnv.STATIC_DIR, { recursive: true, force: true });
+  await mkdir(migrationEnv.STATIC_DIR, { recursive: true, mode: 0o700 });
+  await mkdir(migrationEnv.MEDIA_STAGING_DIR, { recursive: true, mode: 0o700 });
+  const toolsBuild = spawnSync(npm, ['run', 'tools:build'], {
+    cwd: serverDir, env: migrationEnv, encoding: 'utf8', timeout: 60_000,
+  });
+  if (toolsBuild.error || toolsBuild.status !== 0) {
+    throw new Error('Migration tool build failed for isolated test database');
+  }
+  const migrations = spawnSync(process.execPath, [
+    path.join(serverDir, '.tools/src/scripts/migrate.js'), 'db:initialize',
+    '--database', databaseName, '--apply',
+  ], { cwd: serverDir, env: migrationEnv, encoding: 'utf8', timeout: 120_000 });
+  if (migrations.error || migrations.status !== 0) {
+    const safe = `${migrations.stdout ?? ''}\n${migrations.stderr ?? ''}`
+      .replaceAll(appPassword, '[REDACTED]').replaceAll(migratorPassword, '[REDACTED]')
+      .replaceAll(rootPassword, '[REDACTED]');
+    throw new Error(`Database initialization failed: ${safe.slice(-1000)}`);
+  }
+  let migrationResult;
+  try { migrationResult = JSON.parse(migrations.stdout); } catch {
+    throw new Error('Database initialization returned an unexpected report');
+  }
+  const initializedCount = (migrationResult.applied?.length ?? 0) + (migrationResult.verified?.length ?? 0);
+  if (initializedCount !== 14) throw new Error(`Expected 14 initialized migrations, got ${initializedCount}`);
+  console.log(`[mongo] migrations ${initializedCount}/14 and runtime/migrator roles ready`);
   const integration = spawnSync(npm, ['run', 'test:integration'], {
     cwd: serverDir,
     stdio: 'inherit',
     env: {
       ...process.env,
       MONGODB_URI: uri.toString(),
+      MIGRATOR_MONGODB_URI: migratorUri.toString(),
+      GURACH_MIGRATOR_USER: migratorUser,
       MONGO_TEST_CONTAINER: containerName,
       MONGO_TEST_ROOT_URI: rootUri.toString(),
       MONGO_TEST_INTERNAL_ROOT_URI: internalRootUri.toString(),

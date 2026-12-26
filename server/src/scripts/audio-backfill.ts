@@ -1,7 +1,7 @@
 import { constants, createReadStream } from 'node:fs';
 import { lstat, mkdir, open, realpath } from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createInterface } from 'node:readline';
 import { MongoClient, MongoError } from 'mongodb';
 import { env } from '../common/env.js';
@@ -58,6 +58,14 @@ async function privateReports(destination: string) {
     const spool = await open(spoolPath, flags, 0o600);
     return { report, spool, spoolPath };
   } catch (error) { await report.close(); throw error; }
+}
+
+export function collisionReasons(current: AudioFingerprints, prior: AudioFingerprints): string[] {
+  const reasons: string[] = [];
+  if (current.fileSha256 === prior.fileSha256) reasons.push('file_sha256');
+  if (current.pcmSha256 === prior.pcmSha256) reasons.push('decoded_audio_sha256');
+  if (!reasons.length && similarAudio(current.audioFingerprint, prior.audioFingerprint)) reasons.push('chromaprint');
+  return reasons;
 }
 
 type Snapshot = { id: string; prints: AudioFingerprints };
@@ -125,11 +133,8 @@ async function main() {
           // Disk spool bounds memory even for a large catalogue and includes rows
           // that cannot be backfilled due to an exact collision. Dry-run writes no DB data.
           for await (const prior of snapshots(spoolPath)) {
-            const reasons: string[] = [];
-            if (prints.fileSha256 === prior.prints.fileSha256) reasons.push('file_sha256');
-            if (prints.pcmSha256 === prior.prints.pcmSha256) reasons.push('decoded_audio_sha256');
-            if (reasons.length) exactCollision = true;
-            else if (similarAudio(prints.audioFingerprint, prior.prints.audioFingerprint)) reasons.push('chromaprint');
+            const reasons = collisionReasons(prints, prior.prints);
+            if (reasons.some((reason) => reason !== 'chromaprint')) exactCollision = true;
             if (reasons.length) { counts.collisions += 1; await record({ outcome: 'collision', trackIds: [prior.id, id], reasons }); }
           }
           await spool.write(`${JSON.stringify({ id, prints })}\n`);
@@ -159,8 +164,11 @@ async function main() {
   } finally { await client.close(); }
 }
 
-void main().catch(() => {
-  // Raw Mongo errors may contain credentials, paths or document values.
-  process.stderr.write('Audio backfill failed. Check CLI options, isolated target, indexes, private report permissions and local tools; see the private report for completed rows.\n');
-  process.exitCode = 1;
-});
+const invokedScript = process.argv[1] ? pathToFileURL(path.resolve(process.argv[1])).href : '';
+if (import.meta.url === invokedScript) {
+  void main().catch(() => {
+    // Raw Mongo errors may contain credentials, paths or document values.
+    process.stderr.write('Audio backfill failed. Check CLI options, isolated target, indexes, private report permissions and local tools; see the private report for completed rows.\n');
+    process.exitCode = 1;
+  });
+}

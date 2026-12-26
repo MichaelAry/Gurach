@@ -4,7 +4,7 @@ import { proxySessionBackend, sessionCookieName, sessionCookieOptions } from '@/
 
 export async function POST(request: Request) {
   const rejected = checkBrowserMutation(request)
-  if (rejected) return rejected
+  if (rejected) { rejected.headers.set('Cache-Control', 'private, no-store'); return rejected }
   const response = await proxySessionBackend('/auth/logout', { method: 'POST', signal: request.signal })
   // Keep the cookie on failure so the user can retry server-side revocation.
   if (!response.ok && response.status !== 401) return response

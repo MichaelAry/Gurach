@@ -7,8 +7,8 @@ import {
 } from '../src/scripts/lib/migration-runner.js';
 import type { MigrationState, MigrationJournalRecord } from '../src/scripts/lib/migration-journal.js';
 
-const mongoUri = process.env.MONGODB_URI;
-if (!mongoUri) throw new Error('MONGODB_URI is required for migration integration tests');
+const mongoUri = process.env.MIGRATOR_MONGODB_URI ?? process.env.MONGODB_URI;
+if (!mongoUri) throw new Error('MIGRATOR_MONGODB_URI or MONGODB_URI is required for migration integration tests');
 const databaseName = new URL(mongoUri).pathname.slice(1);
 assertIsolatedTestDatabase(databaseName);
 

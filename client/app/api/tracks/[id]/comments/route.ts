@@ -1,7 +1,7 @@
 import { checkBrowserMutation } from '@/lib/server/csrf'
 import { proxySessionBackend } from '@/lib/server/session'
 import { connection, type NextRequest } from 'next/server'
-import { apiErrorResponse } from '@/lib/server/api-error-response'
+import { apiErrorResponse, privateApiErrorResponse } from '@/lib/server/api-error-response'
 import { proxyBackend } from '@/lib/server/backend'
 
 interface RouteContext {
@@ -31,17 +31,17 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
 
 export async function POST(request: NextRequest, { params }: RouteContext) {
   const rejected = checkBrowserMutation(request)
-  if (rejected) return rejected
+  if (rejected) { rejected.headers.set('Cache-Control', 'private, no-store'); return rejected }
   await connection()
   const { id } = await params
   let value: unknown
   try {
     value = await request.json()
   } catch {
-    return apiErrorResponse(400, 'VALIDATION_ERROR', 'Request body must be valid JSON', request.headers.get('x-request-id'))
+    return privateApiErrorResponse(400, 'VALIDATION_ERROR', 'Request body must be valid JSON', request.headers.get('x-request-id'))
   }
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return apiErrorResponse(400, 'VALIDATION_ERROR', 'Request body must be an object', request.headers.get('x-request-id'))
+    return privateApiErrorResponse(400, 'VALIDATION_ERROR', 'Request body must be an object', request.headers.get('x-request-id'))
   }
   const source = value as Record<string, unknown>
   const body = Object.fromEntries(ALLOWED_BODY

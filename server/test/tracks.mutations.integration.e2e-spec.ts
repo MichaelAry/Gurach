@@ -29,7 +29,6 @@ describe('Track mutation transactions', () => {
     tracks = module.get(getModelToken(Track.name));
     events = module.get(getModelToken(CacheEvent.name));
     operations = module.get(getModelToken(MediaOperation.name));
-    await tracks.createIndexes();
   });
 
   beforeEach(async () => {

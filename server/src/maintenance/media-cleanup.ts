@@ -121,7 +121,7 @@ export class MediaCleanup {
           leaseToken: operation.leaseToken,
         },
         {
-          $set: { state: 'done', nextAttemptAt: new Date() },
+          $set: { state: 'done', nextAttemptAt: new Date(), completedAt: new Date() },
           $unset: { leaseOwner: '', leaseToken: '', leaseUntil: '' },
         },
         { session },

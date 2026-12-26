@@ -1,6 +1,6 @@
 import type { Actor } from '../auth/session.service.js';
-import { Public, CurrentActor } from '../auth/session.guard.js';
-import { Body, Controller, Delete, Get, Param, Post, Query } from '@nestjs/common';
+import { Public, CurrentActor, type ActorRequest } from '../auth/session.guard.js';
+import { Body, Controller, Delete, Get, Param, Post, Query, Req } from '@nestjs/common';
 import { ApiBody, ApiCreatedResponse, ApiOkResponse, ApiParam, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { CommentPage, CommentResponse } from '../contracts/track.contract.js';
 import { ApiStandardErrors } from '../contracts/api-response.decorators.js';
@@ -45,6 +45,15 @@ export class CommentController {
   @ApiParam({ name: 'commentId', schema: { type: 'string', pattern: '^[a-fA-F0-9]{24}$' } })
   @ApiOkResponse({ type: CommentResponse })
   @ApiStandardErrors({ authenticated: true, notFound: true })
-  delete(@Param('commentId') commentId: string, @CurrentActor() actor: Actor) { return this.comments.delete(commentId, actor); }
+  delete(@Param('commentId') commentId: string, @CurrentActor() actor: Actor, @Req() request: ActorRequest) {
+    const header = request.headers['x-request-id'];
+    const requestId = typeof header === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(header) ? header : undefined;
+    return this.comments.delete(commentId, actor, {
+      requestId,
+      confirmationToken: request.headers['x-gurach-confirm'],
+      sessionToken: request.sessionToken,
+      enforceAdminConfirmation: true,
+    });
+  }
 
 }

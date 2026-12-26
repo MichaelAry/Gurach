@@ -32,6 +32,8 @@ const commentsByTrack = new Map([
 ]);
 let failFirstNextCommentPage = true;
 const sessions = new Map();
+const mfaChallenges = new Map();
+const fixtureTotpSecret = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
 const uploadJobs = new Map();
 const accountFavorites = new Map();
 const accountQueues = new Map();
@@ -59,8 +61,9 @@ const server = createServer((request, response) => {
   const url = new URL(request.url ?? '/', `http://127.0.0.1:${port}`);
   response.setHeader('Access-Control-Allow-Origin', '*');
   response.setHeader('Access-Control-Expose-Headers', 'Content-Range, Accept-Ranges');
-  const fixtureUser = { id: '000000000000000000000001', username: 'fixture_user', displayName: 'Пользователь теста', role: 'user' };
+  const fixtureUser = { id: '000000000000000000000001', username: 'fixture_user', displayName: 'Пользователь теста', role: 'user', mfaEnabled: false };
   const secondUser = { ...fixtureUser, id: '000000000000000000000002', username: 'fixture_other', displayName: 'Другой пользователь' };
+  const mfaUser = { ...fixtureUser, id: '000000000000000000000003', username: 'fixture_mfa', displayName: 'Пользователь с MFA', role: 'admin', mfaEnabled: true };
   const token = request.headers.authorization?.replace(/^Bearer /, '');
   // Fixed sessions support direct-cookie upload tests; browser logins get isolated state.
   const rawSessionUser = token === 'a'.repeat(43) ? fixtureUser : token === 'b'.repeat(43) ? secondUser : sessions.get(token) ?? null;
@@ -286,13 +289,40 @@ const server = createServer((request, response) => {
     request.on('end', () => {
       const value = JSON.parse(body);
       const favoritesId = /^fav_([a-f\d]{24})$/.exec(value.username)?.[1];
-      if ((!favoritesId && !['fixture_user', 'fixture_other'].includes(value.username)) || value.password !== 'fixture password long') {
+      if ((!favoritesId && !['fixture_user', 'fixture_other', 'fixture_mfa'].includes(value.username)) || value.password !== 'fixture password long') {
         response.writeHead(401, { 'content-type': 'application/json' });
         response.end(JSON.stringify({ error: { code: 'UNAUTHORIZED', message: 'Invalid credentials', requestId: 'fixture' } }));
         return;
       }
+      if (value.username === 'fixture_mfa') {
+        const challengeToken = randomBytes(32).toString('base64url');
+        mfaChallenges.set(challengeToken, { ...mfaUser });
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ mfaRequired: true, challengeToken, expiresAt: new Date(Date.now() + 300000).toISOString() }));
+        return;
+      }
       const token = randomBytes(32).toString('base64url');
-      const user = favoritesId ? { ...fixtureUser, id: favoritesId, username: value.username } : value.username === 'fixture_user' ? fixtureUser : secondUser;
+      const user = favoritesId ? { ...fixtureUser, id: favoritesId, username: value.username } : { ...(value.username === 'fixture_user' ? fixtureUser : secondUser), mfaEnabled: false };
+      sessions.set(token, user);
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ token, user, expiresAt: new Date(Date.now() + 600000).toISOString() }));
+    });
+    return;
+  }
+  if (url.pathname === '/auth/mfa/verify' && request.method === 'POST') {
+    let body = '';
+    request.on('data', (chunk) => { body += chunk; });
+    request.on('end', () => {
+      let value;
+      try { value = JSON.parse(body); } catch { response.writeHead(400); response.end(); return; }
+      const user = mfaChallenges.get(value.challengeToken);
+      if (!user || !['123456', 'RECOVERY-FIXTURE'].includes(String(value.code).trim().toUpperCase())) {
+        response.writeHead(401, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ error: { code: 'UNAUTHORIZED', message: 'Invalid verification code', requestId: 'fixture' } }));
+        return;
+      }
+      mfaChallenges.delete(value.challengeToken);
+      const token = randomBytes(32).toString('base64url');
       sessions.set(token, user);
       response.writeHead(200, { 'content-type': 'application/json' });
       response.end(JSON.stringify({ token, user, expiresAt: new Date(Date.now() + 600000).toISOString() }));
@@ -304,7 +334,78 @@ const server = createServer((request, response) => {
     response.end(JSON.stringify(sessionUser ? { user: sessionUser, expiresAt: new Date(Date.now() + 600000).toISOString() } : { error: { code: 'UNAUTHORIZED', message: 'Invalid session', requestId: 'fixture' } }));
     return;
   }
-  if (url.pathname === '/auth/logout') { response.writeHead(204); response.end(); return; }
+  if (url.pathname === '/auth/logout' || url.pathname === '/auth/logout-all') {
+    if (token && sessions.has(token)) sessions.delete(token);
+    response.writeHead(204); response.end(); return;
+  }
+  if (url.pathname === '/auth/sessions' && request.method === 'GET') {
+    if (!sessionUser) { response.writeHead(401); response.end(); return; }
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ sessions: [{ id: '0000000000000000000000aa', createdAt: new Date(Date.now() - 60000).toISOString(), expiresAt: new Date(Date.now() + 600000).toISOString(), current: true }] }));
+    return;
+  }
+  if (/^\/auth\/sessions\/[a-f\d]{24}$/i.test(url.pathname) && request.method === 'DELETE') {
+    if (!sessionUser) { response.writeHead(401); response.end(); return; }
+    response.writeHead(204); response.end(); return;
+  }
+  if (url.pathname === '/auth/confirm' && request.method === 'POST') {
+    if (!sessionUser) { response.writeHead(401); response.end(); return; }
+    let body = '';
+    request.on('data', (chunk) => { body += chunk; });
+    request.on('end', () => {
+      let value;
+      try { value = JSON.parse(body); } catch { response.writeHead(400); response.end(); return; }
+      if (sessionUser.role !== 'admin' || !sessionUser.mfaEnabled || value.password !== 'fixture password long'
+        || !['123456', 'RECOVERY-FIXTURE'].includes(String(value.code ?? '').trim().toUpperCase())) {
+        response.writeHead(401, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ error: { code: 'UNAUTHORIZED', message: 'Invalid confirmation', requestId: 'fixture' } }));
+        return;
+      }
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ confirmationToken: 'c'.repeat(43), expiresAt: new Date(Date.now() + 300000).toISOString() }));
+    });
+    return;
+  }
+  if (url.pathname === '/auth/mfa/setup' && request.method === 'POST') {
+    if (!sessionUser) { response.writeHead(401); response.end(); return; }
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ secret: fixtureTotpSecret, otpauthUri: `otpauth://totp/Gurach:fixture?secret=${fixtureTotpSecret}&issuer=Gurach`, expiresAt: new Date(Date.now() + 600000).toISOString() }));
+    return;
+  }
+  if (url.pathname === '/auth/mfa/enable' && request.method === 'POST') {
+    if (!sessionUser) { response.writeHead(401); response.end(); return; }
+    const stored = token ? sessions.get(token) : null;
+    if (stored) stored.mfaEnabled = true;
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ mfaEnabled: true, recoveryCodes: Array.from({ length: 10 }, (_, index) => `ABCD-EF01-2345-${String(index).padStart(4, '0')}`) }));
+    return;
+  }
+  if (url.pathname === '/auth/mfa/recovery-codes' && request.method === 'POST') {
+    if (!sessionUser) { response.writeHead(401); response.end(); return; }
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ recoveryCodes: Array.from({ length: 10 }, (_, index) => `FFFF-EEEE-0000-${String(index).padStart(4, '0')}`) }));
+    return;
+  }
+  if (url.pathname === '/auth/mfa/disable' && request.method === 'POST') {
+    if (!sessionUser) { response.writeHead(401); response.end(); return; }
+    const stored = token ? sessions.get(token) : null;
+    if (stored) stored.mfaEnabled = false;
+    response.writeHead(204); response.end(); return;
+  }
+  if (url.pathname === '/auth/password' && request.method === 'POST') {
+    if (!sessionUser) { response.writeHead(401); response.end(); return; }
+    response.writeHead(204); response.end(); return;
+  }
+  if (url.pathname.startsWith('/auth/recovery/') && request.method === 'POST') {
+    if (url.pathname === '/auth/recovery/request') {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ message: 'If eligible, instructions will be sent to the confirmed channel.' }));
+    } else if (url.pathname === '/auth/recovery/channel') {
+      if (!sessionUser) { response.writeHead(401); response.end(); return; }
+      response.writeHead(204); response.end();
+    } else { response.writeHead(204); response.end(); }
+    return;
+  }
   if (url.pathname === '/health') {
     response.writeHead(200, { 'content-type': 'application/json' });
     response.end('{"status":"ok"}');
@@ -412,6 +513,18 @@ const server = createServer((request, response) => {
     });
     response.writeHead(200, { 'content-type': 'application/json' });
     response.end(body);
+    return;
+  }
+  const moderationMatch = /^\/tracks\/([a-f\d]{24})\/unpublish$/i.exec(url.pathname);
+  if (moderationMatch && request.method === 'POST') {
+    if (!sessionUser) { response.writeHead(401); response.end(); return; }
+    if (sessionUser.role !== 'admin' || !sessionUser.mfaEnabled) { response.writeHead(403); response.end(); return; }
+    if (request.headers['x-gurach-confirm'] !== 'c'.repeat(43)) { response.writeHead(403, { 'content-type': 'application/json' }); response.end(JSON.stringify({ error: { code: 'FORBIDDEN', message: 'Fresh confirmation required', requestId: 'fixture' } })); return; }
+    void readJson(request).then((body) => {
+      if (!body || typeof body.reason !== 'string' || !body.reason.trim()) { response.writeHead(400); response.end(); return; }
+      response.writeHead(202, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ _id: moderationMatch[1], operationId: randomUUID(), status: 'accepted' }));
+    }).catch(() => { response.writeHead(400); response.end(); });
     return;
   }
   const trackMatch = /^\/tracks\/([a-f\d]{24})$/i.exec(url.pathname);

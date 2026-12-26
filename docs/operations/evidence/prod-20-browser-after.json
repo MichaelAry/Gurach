@@ -1,0 +1,193 @@
+{
+  "generatedAt": "2026-12-26T10:53:49.226Z",
+  "pages": [
+    {
+      "label": "home-desktop",
+      "pathname": "/",
+      "status": 200,
+      "cold": {
+        "ttfbMs": 20.399999998509884,
+        "domContentLoadedMs": 201.5,
+        "loadMs": 278.1000000014901,
+        "lcpMs": 212,
+        "cls": 0.04516931785300926,
+        "longTaskCount": 0,
+        "longTaskMs": 0,
+        "jsRequests": 34,
+        "jsTransferBytes": 419031,
+        "jsDecodedBytes": 1269206,
+        "imageRequests": 6,
+        "imageTransferBytes": 0,
+        "totalTransferBytes": 598867,
+        "resourceCount": 65,
+        "domNodes": 422,
+        "totalMs": 781,
+        "status": 200
+      },
+      "warm": {
+        "ttfbMs": 7.700000002980232,
+        "domContentLoadedMs": 128.5,
+        "loadMs": 168.89999999850988,
+        "lcpMs": 148,
+        "cls": 0.020722427983539092,
+        "longTaskCount": 0,
+        "longTaskMs": 0,
+        "jsRequests": 34,
+        "jsTransferBytes": 419031,
+        "jsDecodedBytes": 1269206,
+        "imageRequests": 6,
+        "imageTransferBytes": 0,
+        "totalTransferBytes": 585157,
+        "resourceCount": 64,
+        "domNodes": 420,
+        "totalMs": 677
+      },
+      "pageErrors": [],
+      "failedRequests": [],
+      "abortedRequests": [
+        "GET http://127.0.0.1:5200/api/tracks/random net::ERR_ABORTED",
+        "GET http://127.0.0.1:5200/api/auth/me net::ERR_ABORTED",
+        "GET http://127.0.0.1:5200/api/auth/me net::ERR_ABORTED"
+      ]
+    },
+    {
+      "label": "catalogue-desktop",
+      "pathname": "/tracks",
+      "status": 200,
+      "cold": {
+        "ttfbMs": 6,
+        "domContentLoadedMs": 182.70000000298023,
+        "loadMs": 279.8999999985099,
+        "lcpMs": 192,
+        "cls": 0.028762808641975307,
+        "longTaskCount": 2,
+        "longTaskMs": 187,
+        "jsRequests": 33,
+        "jsTransferBytes": 407207,
+        "jsDecodedBytes": 1234817,
+        "imageRequests": 6,
+        "imageTransferBytes": 0,
+        "totalTransferBytes": 585397,
+        "resourceCount": 60,
+        "domNodes": 547,
+        "totalMs": 783,
+        "status": 200
+      },
+      "warm": {
+        "ttfbMs": 7.5,
+        "domContentLoadedMs": 169.10000000149012,
+        "loadMs": 267.1000000014901,
+        "lcpMs": 188,
+        "cls": 0.0002851851851851852,
+        "longTaskCount": 1,
+        "longTaskMs": 141,
+        "jsRequests": 33,
+        "jsTransferBytes": 407207,
+        "jsDecodedBytes": 1234817,
+        "imageRequests": 6,
+        "imageTransferBytes": 0,
+        "totalTransferBytes": 572693,
+        "resourceCount": 61,
+        "domNodes": 545,
+        "totalMs": 781
+      },
+      "pageErrors": [],
+      "failedRequests": [],
+      "abortedRequests": [
+        "GET http://127.0.0.1:5200/api/auth/me net::ERR_ABORTED",
+        "GET http://127.0.0.1:5200/api/auth/me net::ERR_ABORTED"
+      ],
+      "search": {
+        "query": "Synthetic Track 05",
+        "fillToResponseMs": 387,
+        "firstResultId": "620000000000000000000500",
+        "fillToRenderedMs": 451
+      },
+      "play": {
+        "label": "first-audio",
+        "clickToPlayingMs": 350,
+        "rangeRequestCount": 1,
+        "rangeBytes": 721650,
+        "audioRequests": [
+          {
+            "status": 206,
+            "bytes": 721650,
+            "range": "bytes=0-",
+            "fromServiceWorker": true
+          }
+        ],
+        "waveform": {
+          "readyMs": 1128,
+          "requests": [
+            {
+              "status": 200,
+              "bytes": 721650,
+              "range": null
+            }
+          ],
+          "requestCount": 1,
+          "bytes": 721650
+        }
+      }
+    },
+    {
+      "label": "track-detail-desktop",
+      "pathname": "/tracks/620000000000000000001950",
+      "status": 200,
+      "cold": {
+        "ttfbMs": 10.799999997019768,
+        "domContentLoadedMs": 197.89999999850988,
+        "loadMs": 355.29999999701977,
+        "lcpMs": 584,
+        "cls": 0.028762808641975307,
+        "longTaskCount": 3,
+        "longTaskMs": 197,
+        "jsRequests": 27,
+        "jsTransferBytes": 355035,
+        "jsDecodedBytes": 1089080,
+        "imageRequests": 1,
+        "imageTransferBytes": 0,
+        "totalTransferBytes": 515375,
+        "resourceCount": 46,
+        "domNodes": 348,
+        "totalMs": 861,
+        "status": 200
+      },
+      "warm": null,
+      "pageErrors": [],
+      "failedRequests": [],
+      "abortedRequests": [
+        "GET http://127.0.0.1:5200/api/tracks/random net::ERR_ABORTED"
+      ]
+    },
+    {
+      "label": "catalogue-mobile",
+      "pathname": "/tracks",
+      "status": 200,
+      "cold": {
+        "ttfbMs": 13.700000002980232,
+        "domContentLoadedMs": 211.80000000447035,
+        "loadMs": 331.80000000447035,
+        "lcpMs": 220,
+        "cls": 0.04682492099666017,
+        "longTaskCount": 2,
+        "longTaskMs": 212,
+        "jsRequests": 30,
+        "jsTransferBytes": 379415,
+        "jsDecodedBytes": 1156605,
+        "imageRequests": 6,
+        "imageTransferBytes": 0,
+        "totalTransferBytes": 549582,
+        "resourceCount": 54,
+        "domNodes": 542,
+        "totalMs": 842,
+        "status": 200
+      },
+      "warm": null,
+      "pageErrors": [],
+      "failedRequests": [],
+      "abortedRequests": []
+    }
+  ],
+  "evidenceSanitized": true
+}

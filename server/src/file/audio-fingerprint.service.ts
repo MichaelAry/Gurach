@@ -6,11 +6,11 @@ import { open } from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { env } from '../common/env.js';
-import { assertMediaSize } from './file-policy.js';
+import { assertMediaSize, FILE_POLICY } from './file-policy.js';
 
 export const AUDIO_FINGERPRINT_VERSION = 'pcm-f64le-native-v1';
 export const CHROMAPRINT_VERSION = 'chromaprint-2-11025-per-channel-v1';
-const MAX_SECONDS = 3600;
+const MAX_SECONDS = FILE_POLICY.maxAudioDurationSeconds;
 const MAX_CHANNELS = 8;
 const MAX_PCM_BYTES = MAX_SECONDS * 192000 * MAX_CHANNELS * 8;
 const MAX_JSON_BYTES = 4 * 1024 * 1024;
@@ -35,7 +35,8 @@ export interface AudioFingerprints {
  * >=30 seconds and >=95% coverage of BOTH recordings, and compare every channel.
  */
 export function similarAudio(a: AudioFingerprint, b: AudioFingerprint): boolean {
-  if (a.chromaprintVersion !== CHROMAPRINT_VERSION || b.chromaprintVersion !== a.chromaprintVersion
+  if (a.version !== AUDIO_FINGERPRINT_VERSION || b.version !== a.version
+    || a.chromaprintVersion !== CHROMAPRINT_VERSION || b.chromaprintVersion !== a.chromaprintVersion
     || a.channels !== b.channels || a.layout !== b.layout
     || Math.min(a.duration, b.duration) < 30
     || Math.abs(a.duration - b.duration) > Math.min(2, Math.max(a.duration, b.duration) * 0.01)

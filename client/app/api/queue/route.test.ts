@@ -15,8 +15,12 @@ it('retains conflict status and drops forged queue owner fields', async () => {
   expect(JSON.parse(proxySessionBackend.mock.calls[0][1].body)).toEqual({ expectedRevision: 1, mutationId: 'id', entries: [] })
 })
 it('checks CSRF and size before forwarding a write', async () => {
-  expect((await PUT(new Request('http://localhost/api/queue', { method: 'PUT', body: '{}' }))).status).toBe(403)
-  expect((await PUT(new Request('http://localhost/api/queue', { method: 'PUT', headers, body: 'x'.repeat(65537) }))).status).toBe(413)
+  const denied = await PUT(new Request('http://localhost/api/queue', { method: 'PUT', body: '{}' }))
+  expect(denied.status).toBe(403)
+  expect(denied.headers.get('cache-control')).toBe('private, no-store')
+  const oversized = await PUT(new Request('http://localhost/api/queue', { method: 'PUT', headers, body: 'x'.repeat(65537) }))
+  expect(oversized.status).toBe(413)
+  expect(oversized.headers.get('cache-control')).toBe('private, no-store')
   expect(proxySessionBackend).not.toHaveBeenCalled()
 })
 it('serves private queue reads and validates guest resolver boundaries without session forwarding', async () => {

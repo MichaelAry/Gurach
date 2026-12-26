@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { MAX_CATALOG_BYTES } from '../contracts/catalog-metadata.js';
 import {
   allowedExtension,
   assertMediaSize,
@@ -28,6 +29,14 @@ describe('media policy', () => {
     expect(() => assertMediaSize('audio', 0)).toThrow();
     expect(() => assertMediaSize('audio', FILE_POLICY.maxAudioBytes + 1)).toThrow();
     expect(() => assertMediaSize('picture', FILE_POLICY.maxCoverBytes + 1)).toThrow();
+  });
+
+  it('covers file limits, bounded fields and multipart overhead inside the upload ceiling', () => {
+    const maxFields = FILE_POLICY.maxLyricsChars + MAX_CATALOG_BYTES
+      + FILE_POLICY.maxTitleChars + FILE_POLICY.maxArtistChars + FILE_POLICY.maxDurationChars;
+    expect(FILE_POLICY.maxAudioBytes + FILE_POLICY.maxCoverBytes + maxFields + FILE_POLICY.maxMultipartOverheadBytes)
+      .toBeLessThanOrEqual(FILE_POLICY.maxUploadBodyBytes);
+    expect(FILE_POLICY.maxAudioDurationSeconds).toBe(3600);
   });
 
   it('bounds accepted multipart fields and rejects unexpected or repeated values', () => {

@@ -1,6 +1,6 @@
 services:
   mongodb:
-    image: mongo@sha256:5d7043a4ffe02b9ed1b6e0bab057546981af5ca0a79107e9c461e49bc44c0a7b
+    image: mongo@sha256:0f64db83d5926400d1cbcbaf35fbf2b0dfa6a4eaa71e04a26481a38cd803b27b
     container_name: gurach-dev-mongodb
     restart: unless-stopped
     entrypoint: ["/bin/bash", "/opt/mongo-entrypoint.sh"]

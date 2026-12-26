@@ -17,7 +17,6 @@ import type {
   PlaylistLink,
   PlaylistView,
 } from '../src/playlists/playlists.contract.js';
-import { socialRelationsMigration } from '../src/scripts/migrations/007-social-relations.js';
 
 assertIsolatedTestDatabase(new URL(process.env.MONGODB_URI!).pathname.slice(1));
 
@@ -60,7 +59,6 @@ beforeAll(async () => {
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
   await app.init();
   db = app.get<{ db: Db }>(getConnectionToken()).db;
-  await socialRelationsMigration.finalize?.(db);
 });
 
 beforeEach(async () => {

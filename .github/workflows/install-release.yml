@@ -1,46 +1,140 @@
 name: Gurach installer release
+
 on:
   push:
     tags: ['v*']
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
-  release:
+  # >>> PROD-25 release gate block (merge separately from PROD-02 steps) >>>
+  release-gate:
+    name: Release gate for exact SHA and protected confirmation
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      release_sha: ${{ steps.gate.outputs.release_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+      - name: Verify tag, exact SHA, successful CI and protected confirmation
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: ${{ github.sha }}
+          RELEASE_APPROVAL_SHA: ${{ secrets.RELEASE_APPROVAL_SHA }}
+          RELEASE_DECISION_JSON: ${{ secrets.RELEASE_DECISION_JSON }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          test "$(git rev-parse "${GITHUB_REF}^{commit}")" = "$TARGET_SHA"
+          printf '%s' "$RELEASE_DECISION_JSON" > "$RUNNER_TEMP/release-decision.json"
+          node scripts/release-gate.mjs \
+            --scope workflow \
+            --sha "$TARGET_SHA" \
+            --ref "$GITHUB_REF" \
+            --verify-git-ref \
+            --environment release \
+            --approval-sha "$RELEASE_APPROVAL_SHA" \
+            --decision-file "$RUNNER_TEMP/release-decision.json" \
+            --ci-repo "$GITHUB_REPOSITORY" \
+            --ci-token "$GH_TOKEN" \
+            --require-installer
+          echo "release_sha=$TARGET_SHA" >> "$GITHUB_OUTPUT"
+      - name: Verify release gate left tracked files unchanged
+        run: git diff --exit-code
+  # <<< PROD-25 release gate block <<<
+
+  release:
+    needs: release-gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      artifact-metadata: write
+      attestations: write
+      contents: write
+      id-token: write
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+      - name: Validate release tag and supply-chain policy
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          if ! printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'; then
+            echo "Release tags must match v<major>.<minor>.<patch> with an optional suffix." >&2
+            exit 1
+          fi
+          node scripts/supply-chain.mjs check
+          node --test scripts/supply-chain.test.mjs
       - name: Validate installer syntax
         run: |
           sh -n install.sh
+          sh -n deploy/check-image-refs.sh
+          node --check scripts/verify-installers.mjs
           pwsh -NoProfile -Command '
             $errors = $null
             $null = [System.Management.Automation.Language.Parser]::ParseFile(
               (Join-Path (Get-Location) "install.ps1"), [ref]$null, [ref]$errors)
             if ($errors) { $errors; exit 1 }
           '
+      - name: Verify installers and release gate fixtures before publishing
+        run: |
+          node scripts/verify-installers.mjs
+          node scripts/verify-release.mjs
       - name: Build and start from source
+        env:
+          GURACH_SOURCE_REVISION: ${{ github.sha }}
         run: sh install.sh
       - name: Push and package tested images
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          umask 077
           registry="ghcr.io/${GITHUB_REPOSITORY,,}"
           export DOCKER_CONFIG="$(mktemp -d)"
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          mkdir -p package/deploy package/docker/mongo
+          mkdir -p package/deploy package/docker/mongo package/sbom release
           for service in api client; do
             image="$registry-$service:$GITHUB_REF_NAME"
             docker tag "gurach-$service:local" "$image"
             docker push "$image"
             reference=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image" | awk -v repo="$registry-$service" 'index($0, repo "@sha256:") == 1 { print; exit }')
             test -n "$reference"
-            printf 'GURACH_%s_IMAGE=%s\n' "${service^^}" "$reference" >> package/deploy/images.env
+            digest=${reference##*@}
+            key_service=${service^^}
+            printf 'GURACH_%s_IMAGE=%s\n' "$key_service" "$reference" >> package/deploy/images.env
+            {
+              printf 'GURACH_%s_REF=%s\n' "$key_service" "$reference"
+              printf 'GURACH_%s_NAME=%s\n' "$key_service" "$registry-$service"
+              printf 'GURACH_%s_DIGEST=%s\n' "$key_service" "$digest"
+            } >> "$GITHUB_ENV"
           done
+          mongo_image=$(sed -n 's/^GURACH_MONGO_IMAGE=//p' deploy/base-images.env)
+          printf 'GURACH_MONGO_IMAGE=%s\n' "$mongo_image" >> package/deploy/images.env
           docker logout ghcr.io
           while IFS='=' read -r key reference; do
             docker manifest inspect "$reference" >/dev/null || {
@@ -48,15 +142,104 @@ jobs:
               exit 1
             }
           done < package/deploy/images.env
+      - name: Generate CycloneDX SBOMs and release manifest
+        run: |
+          set -euo pipefail
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          node scripts/supply-chain.mjs sbom --component api \
+            --image "${GURACH_API_NAME}:${GITHUB_REF_NAME}" \
+            --expected-ref "$GURACH_API_REF" \
+            --output release/Gurach-sbom-api.cdx.json
+          node scripts/supply-chain.mjs sbom --component client \
+            --image "${GURACH_CLIENT_NAME}:${GITHUB_REF_NAME}" \
+            --expected-ref "$GURACH_CLIENT_REF" \
+            --output release/Gurach-sbom-client.cdx.json
+          node scripts/supply-chain.mjs manifest \
+            --images-env package/deploy/images.env \
+            --sbom-api release/Gurach-sbom-api.cdx.json \
+            --sbom-client release/Gurach-sbom-client.cdx.json \
+            --revision "$GITHUB_SHA" \
+            --output package/deploy/release-manifest.json
+          node scripts/supply-chain.mjs verify-release \
+            --images-env package/deploy/images.env \
+            --manifest package/deploy/release-manifest.json \
+            --sbom-dir release
+          cp release/Gurach-sbom-api.cdx.json release/Gurach-sbom-client.cdx.json package/sbom/
+      - name: Attest image provenance and SBOMs
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.GURACH_API_NAME }}
+          subject-digest: ${{ env.GURACH_API_DIGEST }}
+          push-to-registry: true
+      - name: Attest image provenance (client)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.GURACH_CLIENT_NAME }}
+          subject-digest: ${{ env.GURACH_CLIENT_DIGEST }}
+          push-to-registry: true
+      - name: Attest API SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.GURACH_API_NAME }}
+          subject-digest: ${{ env.GURACH_API_DIGEST }}
+          sbom-path: release/Gurach-sbom-api.cdx.json
+          push-to-registry: true
+      - name: Attest client SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.GURACH_CLIENT_NAME }}
+          subject-digest: ${{ env.GURACH_CLIENT_DIGEST }}
+          sbom-path: release/Gurach-sbom-client.cdx.json
+          push-to-registry: true
+      - name: Verify image attestations before packaging
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          for ref in "$GURACH_API_REF" "$GURACH_CLIENT_REF"; do
+            gh attestation verify "oci://$ref" --repo "$GITHUB_REPOSITORY"
+            gh attestation verify "oci://$ref" --repo "$GITHUB_REPOSITORY" \
+              --predicate-type https://cyclonedx.org/bom
+          done
+      - name: Package installer with verified images
+        run: |
+          set -euo pipefail
           cp install.sh install.cmd install.ps1 package/
-          cp deploy/compose.yml deploy/mongo-ready.js deploy/setup.mjs package/deploy/
+          cp deploy/compose.yml deploy/mongo-ready.js deploy/setup.mjs \
+             deploy/base-images.env deploy/check-image-refs.sh \
+             package/deploy/
           cp docker/mongo/entrypoint.sh docker/mongo/01-create-app-user.js package/docker/mongo/
+          node scripts/supply-chain.mjs verify-package --root . --dir package
           (cd package && zip -qr ../Gurach-installer.zip .)
           tar -czf Gurach-installer.tar.gz -C package .
-          sha256sum Gurach-installer.zip Gurach-installer.tar.gz > Gurach-installer.sha256
-          assets=(Gurach-installer.zip Gurach-installer.tar.gz Gurach-installer.sha256)
+          sha256sum Gurach-installer.zip Gurach-installer.tar.gz \
+            release/Gurach-sbom-api.cdx.json release/Gurach-sbom-client.cdx.json \
+            > Gurach-installer.sha256
+          sh deploy/check-image-refs.sh package/deploy/images.env \
+            package/deploy/compose.yml package/deploy/release-manifest.json
+      - name: Attest release artifacts
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            Gurach-installer.zip
+            Gurach-installer.tar.gz
+            Gurach-installer.sha256
+            release/Gurach-sbom-api.cdx.json
+            release/Gurach-sbom-client.cdx.json
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          assets=(
+            Gurach-installer.zip
+            Gurach-installer.tar.gz
+            Gurach-installer.sha256
+            release/Gurach-sbom-api.cdx.json
+            release/Gurach-sbom-client.cdx.json
+          )
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" "${assets[@]}"
+            gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
           else
             gh release create "$GITHUB_REF_NAME" "${assets[@]}" --verify-tag --generate-notes
           fi

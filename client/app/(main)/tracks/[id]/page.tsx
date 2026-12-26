@@ -15,6 +15,7 @@ import { FindingHeading, FindingProvenance, MusicFinding } from '@/features/musi
 import '@/features/music-findings/music-finding.css'
 import { QueueTrackActions } from '@/features/queue/components/QueueTrackActions'
 import { ParasiteDock } from '@/features/interface-parasite/ParasiteHabitat'
+import { TrackModeration } from '@/features/tracks/components/TrackModeration'
 
 interface TrackPageProps {
   params: Promise<{ id: string }>
@@ -110,6 +111,7 @@ export default async function TrackPage({ params }: TrackPageProps) {
       </article>
       <ParasiteDock place="track" />
       <MusicFinding track={track} caseNumber={caseNumber} />
+      <TrackModeration trackId={track._id} trackName={track.name} />
 
       <Box sx={{
         display: 'grid',

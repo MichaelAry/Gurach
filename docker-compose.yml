@@ -1,6 +1,6 @@
 services:
   mongodb:
-    image: mongo:latest
+    image: mongo@sha256:0f64db83d5926400d1cbcbaf35fbf2b0dfa6a4eaa71e04a26481a38cd803b27b
     container_name: ${MONGO_CONTAINER_NAME:-my-app-mongodb}
     restart: unless-stopped
     ports:

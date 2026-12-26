@@ -12,6 +12,8 @@ export class Session {
   expiresAt: Date;
   @Prop({ type: Date, default: null })
   revokedAt: Date | null;
+  @Prop({ type: String, enum: ['user', 'admin'] })
+  role?: 'user' | 'admin';
 }
 export const SessionSchema = SchemaFactory.createForClass(Session);
 SessionSchema.index({ tokenHash: 1 }, { unique: true, name: 'session_token_hash_unique' });

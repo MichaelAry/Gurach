@@ -1,0 +1,13 @@
+name: Gurach CodeQL configuration
+
+paths-ignore:
+  - 'docs/**'
+  - 'client/tests/**'
+  - 'client/scripts/**'
+  - 'server/test/**'
+  - '**/node_modules/**'
+  - '**/.next*/**'
+  - '**/dist/**'
+  - '**/coverage/**'
+  - '**/playwright-report/**'
+  - '**/test-results*/**'

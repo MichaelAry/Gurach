@@ -16,6 +16,17 @@ const actors = ['user', 'user', 'admin'].map((role) => ({ id: new ObjectId(), ro
 const trackId = new ObjectId();
 const legacyId = new ObjectId();
 let commentId: string;
+async function adminConfirmation(): Promise<{ 'x-gurach-confirm': string }> {
+  const token = randomBytes(32).toString('base64url');
+  await db.collection('auth_confirmations').insertOne({
+    tokenHash: createHash('sha256').update(token).digest('hex'),
+    userId: actors[2].id,
+    sessionTokenHash: createHash('sha256').update(actors[2].token).digest('hex'),
+    role: 'admin',
+    expiresAt: new Date(Date.now() + 60000),
+  });
+  return { 'x-gurach-confirm': token };
+}
 beforeAll(async () => {
   app = (await Test.createTestingModule({ imports: [AppModule] }).compile()).createNestApplication();
   app.useGlobalFilters(new ApiErrorFilter());
@@ -23,16 +34,17 @@ beforeAll(async () => {
   await app.init();
   db = app.get(getConnectionToken()).db;
   for (const actor of actors) {
-    await db.collection('users').insertOne({ _id: actor.id, username: `permission_${String(actor.id)}`, displayName: 'Trusted identity', role: actor.role, disabled: false });
+    await db.collection('users').insertOne({ _id: actor.id, username: `permission_${String(actor.id)}`, displayName: 'Trusted identity', role: actor.role, disabled: false, mfaEnabled: actor.role === 'admin' });
     await db.collection('sessions').insertOne({ userId: actor.id, tokenHash: createHash('sha256').update(actor.token).digest('hex'), expiresAt: new Date(Date.now() + 600000), revokedAt: null });
   }
   await db.collection('tracks').insertMany([
     { _id: trackId, name: 'owned', lifecycle: 'active', ownerId: actors[0].id, audio: 'fixture.mp3' },
     { _id: legacyId, name: 'legacy', lifecycle: 'active' },
   ]);
-  await db.collection('queues').createIndex({ userId: 1 }, { unique: true, name: 'queue_user_unique' });
 });
 afterAll(async () => {
+  await db.collection('auth_confirmations').deleteMany({ userId: { $in: actors.map((a) => a.id) } });
+  await db.collection('adminaudit').deleteMany({ actorId: { $in: actors.map((a) => String(a.id)) } });
   await db.collection('queues').deleteMany({ userId: { $in: actors.map((a) => a.id) } });
   await db.collection('users').deleteMany({ _id: { $in: actors.map((a) => a.id) } });
   await db.collection('sessions').deleteMany({ userId: { $in: actors.map((a) => a.id) } });
@@ -59,10 +71,16 @@ it.each([-1, 0, 1, 2])('checks public reads/listen and comment mutations for act
   }
   await call('post', `/tracks/${String(trackId)}/listen`).expect(201);
   const created = await call('post', `/tracks/${String(trackId)}/comments`).send({ text: 'Matrix comment' }).expect(index < 0 ? 401 : 201);
-  if (index >= 0) await call('delete', `/comments/${created.body._id}`).expect(200);
+  if (index >= 0) {
+    if (index === 2) await request(app.getHttpServer()).delete(`/comments/${created.body._id}`).set(await adminConfirmation()).auth(actors[index].token, { type: 'bearer' }).expect(200);
+    else await call('delete', `/comments/${created.body._id}`).expect(200);
+  }
   const legacy = new ObjectId();
   await db.collection('comments').insertOne({ _id: legacy, track_id: trackId, text: 'Legacy matrix', username: 'Legacy' });
-  try { await call('delete', `/comments/${String(legacy)}`).expect(index < 0 ? 401 : index === 2 ? 200 : 403); }
+  try {
+    if (index === 2) await request(app.getHttpServer()).delete(`/comments/${String(legacy)}`).set(await adminConfirmation()).auth(actors[index].token, { type: 'bearer' }).expect(200);
+    else await call('delete', `/comments/${String(legacy)}`).expect(index < 0 ? 401 : 403);
+  }
   finally { await db.collection('comments').deleteOne({ _id: legacy }); }
 });
 it('derives comment identity and denies a different user even when that user owns the track', async () => {
@@ -179,8 +197,9 @@ it('resolves a guest batch without reading deleted metadata or incrementing list
 it('denies foreign and legacy track deletion while allowing admin deletion', async () => {
   await request(app.getHttpServer()).delete(`/tracks/${String(trackId)}`).auth(actors[1].token, { type: 'bearer' }).expect(403);
   await request(app.getHttpServer()).delete(`/tracks/${String(legacyId)}`).auth(actors[0].token, { type: 'bearer' }).expect(403);
-  await request(app.getHttpServer()).delete(`/tracks/${String(legacyId)}`).auth(actors[2].token, { type: 'bearer' }).expect(202);
-  await request(app.getHttpServer()).delete(`/tracks/${String(trackId)}`).auth(actors[0].token, { type: 'bearer' }).expect(202);
+  await request(app.getHttpServer()).delete(`/tracks/${String(legacyId)}`).auth(actors[2].token, { type: 'bearer' }).expect(403);
+  await request(app.getHttpServer()).delete(`/tracks/${String(legacyId)}`).set(await adminConfirmation()).auth(actors[2].token, { type: 'bearer' }).expect(202);
+  await request(app.getHttpServer()).delete(`/tracks/${String(trackId)}`).set(await adminConfirmation()).auth(actors[2].token, { type: 'bearer' }).expect(202);
 });
 
 it.each([-1, 0, 1, 2])('allows track deletion only to its owner or an admin: actor %s', async (index) => {
@@ -191,6 +210,7 @@ it.each([-1, 0, 1, 2])('allows track deletion only to its owner or an admin: act
       .set('x-user-id', String(actors[0].id))
       .set('x-user-role', 'admin')
       .send({ ownerId: String(actors[1].id), userId: String(actors[0].id), role: 'admin' });
+    if (index === 2) pending.set(await adminConfirmation());
     if (index >= 0) pending.auth(actors[index].token, { type: 'bearer' });
     const allowed = index === 0 || index === 2;
     const response = await pending.expect(allowed ? 202 : index < 0 ? 401 : 403);
@@ -204,7 +224,9 @@ it.each([-1, 0, 1, 2])('allows track deletion only to its owner or an admin: act
     if (allowed) {
       // Repeated deletion cannot bypass permissions or create another cleanup job.
       await request(app.getHttpServer()).delete(`/tracks/${String(id)}`).auth(actors[1].token, { type: 'bearer' }).expect(403);
-      const repeated = await request(app.getHttpServer()).delete(`/tracks/${String(id)}`).auth(actors[index].token, { type: 'bearer' }).expect(202);
+      const repeated = index === 2
+        ? await request(app.getHttpServer()).delete(`/tracks/${String(id)}`).set(await adminConfirmation()).auth(actors[index].token, { type: 'bearer' }).expect(202)
+        : await request(app.getHttpServer()).delete(`/tracks/${String(id)}`).auth(actors[index].token, { type: 'bearer' }).expect(202);
       expect(repeated.body.operationId).toBe(response.body.operationId);
       expect(await db.collection('mediaoperations').countDocuments({ trackId: id })).toBe(1);
       await request(app.getHttpServer()).get(`/tracks/${String(id)}`).expect(404);

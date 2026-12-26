@@ -1,16 +1,14 @@
 import 'server-only'
 import { checkBrowserMutation } from './csrf'
 import { readBoundedJson } from './bounded-json'
-import { apiErrorResponse } from './api-error-response'
+import { privateApiErrorResponse } from './api-error-response'
 import { proxySessionBackend } from './session'
 
 export const socialObjectId = /^[a-f\d]{24}$/i
 export const socialRequestId = /^[a-f\d]{8}-[a-f\d]{4}-4[a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/i
 export const socialUsername = /^[a-z0-9_]{3,32}$/i
 export function socialInvalid(message = 'Invalid parameters', status: 400 | 413 = 400) {
-  const response = apiErrorResponse(status, status === 413 ? 'PAYLOAD_TOO_LARGE' : 'VALIDATION_ERROR', message)
-  response.headers.set('Cache-Control', 'private, no-store')
-  return response
+  return privateApiErrorResponse(status, status === 413 ? 'PAYLOAD_TOO_LARGE' : 'VALIDATION_ERROR', message)
 }
 export async function socialProxy(request: Request, path: string, options: { list?: boolean; search?: boolean; requests?: boolean; revision?: boolean; body?: boolean } = {}) {
   if (request.method !== 'GET') {

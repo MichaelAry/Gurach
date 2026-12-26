@@ -32,6 +32,8 @@ prlimit --version
 
 # 1. Рекомендуемая локальная БД (приватные креды создаются один раз)
 node scripts/dev-db.mjs up
+# Явная идемпотентная инициализация пустой dev-базы всеми миграциями:
+node scripts/dev-db.mjs init
 
 # 2. Бэкенд (Nest) — отдельный терминал
 cd server
@@ -94,12 +96,17 @@ cp client/.env.example client/.env.local # опционально: адрес Ne
 | `HOST`                  | интерфейс, который слушает Nest                        | `localhost` (`0.0.0.0` в prod) |
 | `PORT`                  | порт Nest                                              | `5000`                    |
 | `PUBLIC_URL`            | публичный адрес API для ссылок на `static/...`         | `http://localhost:5000`   |
-| `CORS_ORIGINS`          | whitelist браузерных запросов через запятую             | `http://localhost:3000`   |
+| `CORS_ORIGINS`          | точные HTTP(S)-origin браузерных запросов через запятую; без `*`, путей и credentials | `http://localhost:3000`   |
 | `MONGODB_URI`           | полная строка подключения (приоритетная)               | для dev topology берётся из `.local/mongo/app.env` |
 | `MONGODB_HOST`          | хост MongoDB (если нет `MONGODB_URI`)                   | `localhost`               |
 | `MONGODB_PORT`          | порт MongoDB                                           | `27017`                   |
 | `MONGODB_DATABASE`      | имя базы                                               | `nest`                    |
 | `MONGODB_USER`, `MONGODB_PASSWORD`, `MONGODB_AUTH_SOURCE` | креды (опционально)     | —                         |
+| `MONGODB_APP_NAME`      | имя приложения драйвера                                 | `gurach-api`              |
+| `MONGODB_MAX_POOL_SIZE` / `MONGODB_MIN_POOL_SIZE` | пул соединений на процесс API              | `20` / `0`                |
+| `MONGODB_SERVER_SELECTION_TIMEOUT_MS` | ожидание writable primary при выборах      | `10000`                   |
+| `MONGODB_CONNECT_TIMEOUT_MS` / `MONGODB_SOCKET_TIMEOUT_MS` | тайм-ауты соединения и сокета  | `10000` / `30000`         |
+| `MONGODB_W_TIMEOUT_MS` / `MONGODB_WRITE_CONCERN` | wtimeout и `majority`/`1` (в prod только majority) | `10000` / `majority` |
 | `STATIC_DIR`            | каталог статики, относительно `server/`                 | `static`                  |
 | `MEDIA_STAGING_DIR`     | закрытый каталог приема файлов, вне `STATIC_DIR`        | `.local/media-staging`    |
 | `FFPROBE_PATH`          | путь к `ffprobe` из пакета FFmpeg                         | `ffprobe`                 |
@@ -108,13 +115,16 @@ cp client/.env.example client/.env.local # опционально: адрес Ne
 | `MEDIA_PRLIMIT_PATH`    | Linux util-linux для лимитов процессов                   | `prlimit`                 |
 | `UPLOAD_MAX_MB`         | максимальный размер одного загружаемого файла, МБ      | `50`                      |
 | `MAINTENANCE_POLL_INTERVAL_MS` | интервал worker очистки медиа и доставки cache events, мс | `5000` |
-| `CACHE_EVENT_URL` | фиксированный callback Next для инвалидации кеша | не задан; локально `http://localhost:3000/api/internal/cache-events` |
-| `CACHE_EVENT_SECRET` | общий с Next секрет, 32–256 случайных URL-safe символов | не задан |
+| `CACHE_EVENT_URLS` | список фиксированных callback Next через запятую, по одному на каждую реплику; `CACHE_EVENT_URL` остаётся одиночным legacy-алиасом (задавать оба нельзя) | не задан; локально `http://localhost:3000/api/internal/cache-events` |
+| `CACHE_EVENT_SECRET` | общий с Next секрет, 32–256 случайных URL-safe символов; `_PREVIOUS` — ограниченное окно ротации | не задан |
 | `THROTTLE_TTL_MS`       | окно rate limit, мс                                    | `60000`                   |
 | `THROTTLE_LIMIT`        | лимит запросов за окно по аккаунту или адресу                     | `100`                     |
 | `THROTTLE_LISTEN_LIMIT` | лимит на `POST /tracks/:id/listen` за окно             | `10`                      |
+| `THROTTLE_STORAGE`      | общий счётчик лимитов: `mongo` (по умолчанию, общий для реплик) или `memory` (локальный режим без общего хранилища) | `mongo`                   |
 
 Дополнительные переменные для [регистрации и лимитов](implementation/controlled-registration.md) включают `PUBLIC_REGISTRATION_ENABLED` (по умолчанию `false` в обоих приложениях), `RECOVERY_DELIVERY_URL` и `RECOVERY_DELIVERY_SECRET`, `ACCOUNT_QUOTA_MB` (1024) и `ACCOUNT_QUOTA_TRACKS` (1000). При доверенном входном прокси настройте `BFF_PROXY_SECRET` на Nest и Next, а отдельный `EDGE_PROXY_SECRET` на Next и прокси.
+
+Для шифрования личных полей (`users.recoveryEmail`, `recoverytokens.email`, `musicfindingentries.note`) задайте приватный keyring `FIELD_ENCRYPTION_KEYRING_FILE` (абсолютный обычный файл `0600`, без symlink; формат и ротация — в [матрице шифрования](implementation/data-encryption-matrix.md)); локальный установщик передаёт `FIELD_ENCRYPTION_KEYRING_BASE64`. В production один из этих параметров обязателен. Ключи и команда миграции описаны в [data-encryption-matrix.md](implementation/data-encryption-matrix.md).
 
 Для [метаданных](design/track-metadata-autofill.md) Nest читает `MUSICBRAINZ_USER_AGENT` и опциональный `LASTFM_API_KEY`. Для дополнительных каталогов сервер поддерживает `THEAUDIODB_API_KEY` и `DISCOGS_TOKEN`. Ключи остаются на сервере.
 
@@ -122,14 +132,34 @@ cp client/.env.example client/.env.local # опционально: адрес Ne
 
 | Переменная | Назначение                                | По умолчанию            |
 | ---------- | ----------------------------------------- | ----------------------- |
-| `API_URL`  | адрес Nest (server components и прокси `/api/*`) | `http://localhost:5000` |
-| `APP_ORIGIN` | точный origin браузера без завершающего `/`, для проверки мутаций | `http://localhost:3000` в dev; в production обязателен |
-| `CACHE_EVENT_SECRET` | тот же приватный секрет, что у Nest | не задан |
+| `API_URL`  | внутренний адрес Nest (server components и прокси `/api/*`); в CSP браузера не попадает | `http://localhost:5000` |
+| `APP_ORIGIN` | точный origin браузера без завершающего `/`, для проверки мутаций; его схема включает `upgrade-insecure-requests` только для HTTPS | `http://localhost:3000` в dev; в production обязателен |
+| `MEDIA_PUBLIC_URL` | опциональный публичный origin медиа на отдельном браузерном домене; внутренние имена сервисов отклоняются; `PUBLIC_URL` принимается как алиас | нет; same-origin/loopback |
+| `CSP_MODE` | `enforce` (по умолчанию) или `report-only` для поэтапного включения/отката CSP | `enforce` |
+| `CSP_REPORT_ONLY` | `true` — временный алиас для `report-only` | не задан |
+| `CACHE_EVENT_SECRET` | тот же приватный секрет, что у Nest; `_PREVIOUS` — ограниченное окно ротации | не задан |
+| `DEPLOYMENT_ID` | необязательный идентификатор одного выпуска; одинаковый на всех репликах сборки для защиты от расхождения версий | не задан |
 
-Для доставки cache events задайте в Nest одновременно `CACHE_EVENT_URL` и
-`CACHE_EVENT_SECRET`, а в Next — тот же секрет. В development эта связка
-опциональна; без неё доставка событий инвалидации кеша не настроена.
+Для доставки cache events задайте в Nest `CACHE_EVENT_URLS` (или одиночный
+`CACHE_EVENT_URL`) и `CACHE_EVENT_SECRET`, а в каждой реплике Next — тот же
+секрет и публичный путь `/api/internal/cache-events` в списке Nest. Событие
+доставляется каждой реплике отдельно; ошибка ответа одной реплики не помечает
+событие доставленным. В production список обязателен. При нескольких репликах
+перечислите все их внутренние адреса через запятую и перезапустите Nest при
+изменении состава; удалённые из списка адреса больше не задерживают очередь.
 Эти переменные используются на сервере Next, префикс `NEXT_PUBLIC_` не нужен.
+Подробности, порядок ротации и ограничения — в [согласовании кешей](implementation/cache-consistency.md).
+
+Общие секреты (`CACHE_EVENT_SECRET`, `BFF_PROXY_SECRET`,
+`RECOVERY_DELIVERY_SECRET`, `EDGE_PROXY_SECRET`) можно задавать как переменной
+`NAME`, так и приватным файлом `NAME_FILE` с правами `0600`, принадлежащим
+пользователю сервиса (symlink и доступ group/other отклоняются). Для
+ограниченного окна ротации используйте `NAME_PREVIOUS` или
+`NAME_PREVIOUS_FILE`; текущий секрет обязателен, третьей версии нет. Порядок
+ротации, роли читателей и экстренный отзыв описаны в
+[секретах и ротации](implementation/secrets-rotation.md).
+
+Клиентский прокси `client/proxy.ts` выставляет `Content-Security-Policy` с nonce, `X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options` и `Permissions-Policy`. CSP и `img-src`/`media-src`/`connect-src` строятся только по публичным медиа-адресам: `'self'` в TLS-режиме ingress, явному `MEDIA_PUBLIC_URL`/`PUBLIC_URL` или loopback-адресу/портам в direct-loopback режиме; внутренний `API_URL` вида `http://api:5000` в заголовок не попадает. `upgrade-insecure-requests` добавляется только при HTTPS `APP_ORIGIN`, поэтому HTTP localhost/fixture стенда не ломается. HSTS приложение не выставляет: его добавляет ingress только после явного включения и утверждения домена (`tls.hsts`, PROD-05). Для общей ссылки `/playlists/shared/:token` дополнительно действуют `Referrer-Policy: no-referrer`, `Cache-Control: no-store` (BFF — `private, no-store`) и `X-Robots-Tag: noindex, nofollow, noarchive`. Перед применением новой CSP можно временно включить `CSP_MODE=report-only`; матрица прав и политик описана в [access-control-matrix.md](implementation/access-control-matrix.md).
 
 Изменения `client/.env.local` применяются только после перезапуска `next dev`.
 
@@ -171,10 +201,22 @@ backup`; архив сохраняется с правами пользоват�
 при нестандартном расположении задайте абсолютные пути к инструментам. `STATIC_DIR`
 содержит публикуемые `audio/` и `picture/`, а `MEDIA_STAGING_DIR` содержит
 временные загрузки и сохраняемые приватные оригиналы вне публичного mount с правами только владельца.
-`scripts/dev-db.mjs backup` архивирует MongoDB, но не медиафайлы. Для полноценной
-резервной копии остановите загрузки и обслуживание, убедитесь, что незавершенные
-операции обработаны или сохраните staging вместе с базой, и архивируйте MongoDB,
-`STATIC_DIR` и приватный staging в одном согласованном окне.
+`scripts/dev-db.mjs backup` архивирует MongoDB, но не медиафайлы. Для полного
+согласованного набора используйте `npm run backup:create --prefix server -- ...`
+после остановки API/обработчиков и подтверждения `--writers-stopped`: он
+сохраняет MongoDB, `STATIC_DIR`, `MEDIA_STAGING_DIR`, версию приложения, журнал
+миграций, квоты, незавершённые операции и контрольные суммы; отдельно сохраняются
+keyring и карантин. Восстановление `backup:restore` рассчитано на новую пустую
+БД и новые каталоги, проверяет контрольные суммы, расшифровку полей (включая
+`mfaSecret`/`mfaPendingSecret` будущей версии PROD-08), связи и журнал миграций,
+не возвращает истёкшие/отозванные сессии, одноразовые токены, подтверждения и
+устаревшие аренды, допускает легальное TTL-удаление уже истёкших документов и
+не предназначен для восстановления в рабочую БД. Сроки хранения и сигнал просрочки — `backup:status` и
+`backup:prune` (dry-run по умолчанию). Перед передачей архив запечатывается
+`backup:seal` стандартным GnuPG/OpenPGP в `*.tar.gz.gpg` с отдельным публичным
+ключом(ами); `backup:unseal` принимает только отдельный secret key и проверяет
+sidecar-манифест, отпечатки и SHA-256. Подробности, ротация ключей, ограничения
+и внешние блокеры: [резервирование и восстановление](implementation/backup-restore.md).
 При восстановлении верните файлы в ту же структуру до запуска Nest и сверьте
 ссылки треков. Карантин `.local/media-quarantine/` храните отдельно до завершения
 ручной проверки: reconciliation не является backup-системой и не удаляет
@@ -188,9 +230,10 @@ backup`; архив сохраняется с правами пользоват�
 - На клиенте в production `API_URL` обязателен и для `next build`, и для
   `next start`: без него сборка/запуск падают с понятной ошибкой, чтобы
   пререндеренные страницы не «запекли» localhost-ссылки.
-- В Nest обязательны также `CACHE_EVENT_URL` и `CACHE_EVENT_SECRET`; в Next
-  задайте тот же секрет для приёма cache events. Для приватных browser-мутаций
-  Next требует явный `APP_ORIGIN`, совпадающий с origin браузера.
+- В Nest обязательны также `CACHE_EVENT_URLS` (или одиночный `CACHE_EVENT_URL`)
+  и `CACHE_EVENT_SECRET`; в Next задайте тот же секрет для приёма cache events.
+  Для приватных browser-мутаций Next требует явный `APP_ORIGIN`, совпадающий с
+  origin браузера; для нескольких реплик укажите `DEPLOYMENT_ID` одного выпуска.
 - `CORS_ORIGINS` должен содержать домен фронтенда, а `HOST` — `0.0.0.0`,
   если сервер работает в контейнере/за reverse-proxy.
 
@@ -212,10 +255,22 @@ backup`; архив сохраняется с правами пользоват�
    на паузе. Service Worker в HTTPS (или localhost) сохраняет в Cache Storage
    окно аудио впереди текущей позиции с целевым запасом 5 секунд, заголовок
    и конец контейнера; остальные данные плеер получает обычными Range-запросами.
+   Допускаются только публичные `GET Range` для пути `/static/audio/<name>`
+   (медиа-origin может отличаться от origin Next в самостоятельном размещении),
+   ответ проверяется как 206 с точным `Content-Range` и полной длиной. Сообщения
+   принимаются только от клиента того же origin; API, обложки, приватные
+   оригиналы и произвольные пути в кеш не попадают. Перед каждым попаданием
+   выполняется `HEAD` с `cache: 'no-store'`; 404/ошибка доступа удаляет блоки
+   этого URL и возвращает отказ, а без сети уже скачанные блоки остаются
+   доступны. При активации удаляются все старые кеши `gurach-audio-*`, кроме
+   текущего `gurach-audio-v2`; ответы воркера помечены `Cache-Control: no-store`.
    Для VBR соответствие времени байтам приблизительное, поэтому окно сохраняется
-   с запасом. Общий лимит кэша — 16 МиБ. API должен поддерживать Range и открывать
+   с запасом. Общий лимит кэша — 64 блока по 256 КиБ, то есть 16 МиБ на профиль
+   браузера; это публичные фрагменты без личных данных, поэтому они переживают
+   выход и смену аккаунта. API должен поддерживать Range и открывать
    `Content-Range` через CORS; без хранилища или Service Worker работает обычная
-   загрузка аудио.
+   загрузка аудио. Уже полученные браузером байты нельзя гарантированно отозвать
+   офлайн.
 
 ## Наполнение БД
 
@@ -282,14 +337,21 @@ backup`; архив сохраняется с правами пользоват�
 
 - `010-notification-indexes` — индексы приватных уведомлений, см. [уведомления](execution/notifications.md).
 - `011-playlist-indexes` — индексы владельца плейлиста и токена ссылки.
+- `012-controlled-registration` — квоты, восстановление и индексы модерации.
+- `013-service-indexes` — индексы `accountfavorites`/`accountlistens` и TTL-индексы
+  `rate_limit_expiry`/`upload_admission_expiry` служебных коллекций PROD-10.
+- `014-auth-mfa-indexes` — уникальные и TTL-индексы MFA-вызовов/подтверждений и индекс
+  `admin_audit_recent` журнала административных действий.
+- `015-activity-indexes` — индексы `comment_author_timeline` и `track_owner_timeline`
+  для ограниченной ленты активности PROD-20.
 - `012-controlled-registration` — миграция для управляемой регистрации, см.
   [инструкцию для оператора](implementation/controlled-registration.md).
 
-В [реестре](../server/src/scripts/migrations/registry.ts) 11 миграций в порядке 001, 002, 003, 004, 006–012. Номера 005 в реестре нет. Первые три готовят жизненный цикл треков, родителей комментариев и удаление старых обратных массивов. Вызовы создания индексов при запуске есть у SessionService, AccountService, HomeService и NotificationsService. Они не заполняют журнал миграций и не заменяют его проверку в [HealthController](../server/src/health/health.controller.ts).
+В [реестре](../server/src/scripts/migrations/registry.ts) 14 миграций в порядке 001, 002, 003, 004, 006–015. Номера 005 в реестре нет. Первые три готовят жизненный цикл треков, родителей комментариев и удаление старых обратных массивов. Runtime не создаёт коллекции и индексы при старте (`autoIndex: false`, `autoCreate: false`); DDL входит только в миграции. Проверка готовности в [HealthController](../server/src/health/health.controller.ts) читает состояние/индексы и не заменяет журнал миграций. Порядок ролей, инициализации и обновления существующей базы — в [schema-evolution](execution/schema-evolution.md).
 
 | Окружение | Как подготовить базу |
 |---|---|
-| Dev `gurach` | `node scripts/dev-db.mjs up` запускает replica set без миграций. Для пустой dev-базы пока нет штатного полного bootstrap через этот CLI. Решение запланировано в PROD-12. |
+| Dev `gurach` | `node scripts/dev-db.mjs up` запускает replica set; `node scripts/dev-db.mjs init` явно применяет все миграции и безопасен при повторе (откажется при доменных данных с неполным реестром). |
 | Тестовая копия `gurach_test_*` | Обычный runner разрешает применение с `--apply` на отдельной копии. Для интеграционных тестов используйте `test:isolated`. |
 | Стенд `gurach_staging_*` | Отдельный режим `--staging` с собственной ролью, приватным отчётом и подтверждением цели. Следуйте [регламенту](execution/migrations.md#staging-release-and-recovery). |
 | Локальная установка с Docker | [setup.mjs](../deploy/setup.mjs) применяет и проверяет миграции на пустой базе перед запуском. Если нужны новые миграции и уже есть данные, установка останавливается. |
@@ -304,7 +366,7 @@ printf '%s' "$gurach_password" | npm run auth:provision -- listener "Listener" u
 unset gurach_password
 ```
 
-Ключ `--update` изменяет существующую запись и отзывает сессии.
+Ключ `--update` изменяет существующую запись, сбрасывает персональную MFA и отзывает сессии, токены восстановления и ожидающие подтверждения; операция пишется в `adminaudit`. После входа оператор включает TOTP MFA в разделе «Аккаунт → Безопасность» (секреты хранятся в AEAD-конверте PROD-07) и сохраняет одноразовые коды. Все операторские привилегии, включая чтение `/tracks/reports` и `/auth/admin/audit`, требуют включённой MFA; опасная модерация дополнительно подтверждается паролем и кодом через `POST /auth/confirm` и заголовок `X-Gurach-confirm`, в том числе из интерфейса карточки трека. Подробнее — [PROD-08](implementation/prod08-authentication.md).
 
 ### Проверка аудиодубликатов и backfill
 
@@ -404,13 +466,35 @@ npm test --prefix server && npm run typecheck --prefix server && npm run tools:c
 npm run contracts:check --prefix server
 API_URL=http://127.0.0.1:5000 npm run build --prefix client
 npm run test:isolated --prefix server
+node scripts/verify-ingress.mjs
+npm run check:cache-replicas --prefix server
 (cd client && npx playwright install --with-deps chromium)
 env -u API_URL CI=1 npm run test:e2e --prefix client
 env -u API_URL CI=1 npm run test:e2e:https --prefix client
+env -u API_URL CI=1 npm run test:e2e:prod23 --prefix client
 ```
 
+`test:e2e:prod23` последовательно запускает матрицу доступности и палитры
+PROD-23 для доступных движков Playwright, выделяя каждому отдельные порты
+Next и fixture API (по умолчанию 3270–3290 и 5370–5390). Обычный `test:e2e`
+исключает `accessibility-acceptance.spec.ts` и не запускает эту дорогую
+матрицу; отдельная конфигурация PROD-23 содержит `testMatch` только на неё.
+Недоступный или незапускаемый движок пропускается с причиной в
+`test-results-prod23/summary.json`; порты можно сдвинуть через
+`PROD23_PORT_BASE` и `PROD23_API_PORT_BASE`.
+Результаты и границы проверок — в [акте PROD-23](execution/prod23-accessibility-acceptance.md).
+
 Дополнительно типы клиента сверяются командой `npm run api:check --prefix client`.
-`test:isolated` требует Docker, media-тесты — FFmpeg/ffprobe. Playwright smoke
+`check:cache-replicas` требует Docker и локально доступный образ Mongo из
+`test:isolated`; скрипт копирует исходники (без `.env*`, `.local`, приватных
+файлов и симлинков) и зависимости в изолированный временный каталог через
+`mkdtemp`, собирает копию, не изменяя оригинальное рабочее дерево, выделяет
+свободные loopback-порты, поднимает две production-реплики Next с разными
+кешами, Nest, одноразовую Mongo и локальный прокси для обрыва ответа,
+ограничивает сборку одним воркером и память процессов, а затем всё убирает,
+кроме исходников. Подробности и список 57 проверок —
+[согласование кешей](implementation/cache-consistency.md#воспроизводимая-проверка-реплик).
+`test:isolated` требует Docker, media-тесты — FFmpeg/ffprobe. Для отдельной локальной проверки реального Nest/Mongo за фактическим HTTPS-прокси PROD-05 (`scripts/ingress`, после слияния или в overlay-копии по [регламенту](execution/media-delivery-verification.md)) используйте `node scripts/verify-media-delivery.mjs --require-browser` (нужны Docker, FFmpeg, собранный `server/dist` и Playwright/Chromium; синтетический прокси-конфиг, PKI и отдельные loopback-порты создаются сценарием автоматически, ручная настройка прокси не нужна). Playwright smoke
 сам запускает fixture API на `5300` и Next на `3200`; это не проверка живой Mongo
 или реального Nest. Не задавайте внешний `API_URL` при запуске этого smoke.
 GitHub Actions workflow `.github/workflows/ci.yml` выполняет install/static/build,
@@ -461,3 +545,8 @@ plan/apply/verify с этим ID и соблюдайте ограничения 
 
 Полная локализация EN/RU, сохранение языка в браузере и аккаунте, API и проверки:
 [Локализация](implementation/localization.md).
+
+
+## Изолированный стенд проверки
+
+Для воспроизводимой staging-проверки без локальных `.env` и рабочей базы используйте `node scripts/stand.mjs up --name <id>`; команда создаёт отдельный Docker-проект с loopback-портами, своими томами, ключами и обязательным keyring PROD-07, затем доступны `verify`, `state`, `ready`, `stop`, `destroy` и `reset`. Для opt-in TLS-прокси PROD-05 используйте `--mode tls` (прямой loopback-режим остаётся по умолчанию); проверка прокси — `node scripts/verify-ingress.mjs`. Интерфейс, проверки и ограничения описаны в [execution/staging-stand.md](execution/staging-stand.md).

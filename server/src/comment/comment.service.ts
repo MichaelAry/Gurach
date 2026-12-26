@@ -1,7 +1,7 @@
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { PermissionService } from '../auth/permission.service.js';
-import type { Actor } from '../auth/session.service.js';
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { SessionService, type Actor } from '../auth/session.service.js';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Types } from 'mongoose';
 import type { ClientSession, Connection, Model } from 'mongoose';
@@ -13,6 +13,7 @@ import { TrackAccessService } from '../track/track-access.service.js';
 import type { CreateCommentDto } from './dto/create-comment.dto.js';
 import { commentsCursorScope, type ListCommentsQuery } from './dto/list-comments-query.dto.js';
 import { decodeScopedCursor, encodeScopedCursor } from '../common/cursor.js';
+import { currentRequestId } from '../observability/correlation.js';
 
 function hasErrorLabel(error: unknown, label: string): boolean {
   return Boolean(error && typeof error === 'object' &&
@@ -27,6 +28,7 @@ export class CommentService {
     private readonly tracks: TrackAccessService,
     @InjectConnection() private readonly connection: Connection,
     private readonly notifications: NotificationsService,
+    private readonly sessions: SessionService,
   ) {}
 
   async add(trackId: string, dto: CreateCommentDto, actor?: Actor) {
@@ -53,7 +55,7 @@ export class CommentService {
     }
   }
 
-  async delete(id: string, actor?: Actor) {
+  async delete(id: string, actor?: Actor, audit?: { requestId?: string; confirmationToken?: unknown; sessionToken?: string; enforceAdminConfirmation?: boolean }) {
     const identity = new PermissionService().requireActor(actor);
     if (!Types.ObjectId.isValid(id)) throw new BadRequestException(`"id" is not a valid ObjectId: "${id}"`);
     const comment = await this.withBoundedTransaction(async (session) => {
@@ -62,11 +64,27 @@ export class CommentService {
       }).session(session).exec();
       if (!existing) throw new NotFoundException(`Comment with id "${id}" was not found`);
       new PermissionService().assertOwner(identity, existing.authorId);
+      const adminOverride = identity.role === 'admin' && String(existing.authorId ?? '') !== identity.id;
+      if (adminOverride) {
+        if (!identity.mfaEnabled) throw new ForbiddenException('MFA enrollment is required for operator actions');
+        if (audit?.enforceAdminConfirmation === true) {
+          await this.sessions.consumeConfirmation(audit?.confirmationToken, identity, audit?.sessionToken, session);
+        }
+      }
       await this.tracks.reserveCommentWrite(String(existing.track_id), session);
       const removed = await this.comments.findOneAndDelete({
         _id: existing._id, ...(identity.role === 'admin' ? {} : { authorId: new Types.ObjectId(identity.id) }), track_id: existing.track_id, migrationQuarantineId: { $exists: false },
       }).session(session).exec();
       if (!removed) throw new NotFoundException(`Comment with id "${id}" was not found`);
+      if (adminOverride) {
+        const requestId = audit?.requestId ?? currentRequestId();
+        await this.connection.collection('adminaudit').insertOne({
+          at: new Date(), action: 'comment.delete_admin', actorId: identity.id,
+          actorUsername: identity.username, actorRole: identity.role,
+          targetType: 'comment', targetId: id,
+          ...(requestId ? { requestId } : {}),
+        }, { session });
+      }
       return removed;
     });
     return toCommentResponse(comment as CommentRecord);

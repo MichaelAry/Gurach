@@ -14,6 +14,7 @@
 /coverage
 /test-results/
 /test-results-https/
+/test-results-prod23/
 /playwright-report/
 /blob-report/
 
@@ -21,6 +22,7 @@
 /.next/
 /.next-e2e/
 /.next-e2e*/
+/.next-cache-replicas*/
 /out/
 
 # production

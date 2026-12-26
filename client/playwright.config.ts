@@ -2,7 +2,8 @@ import { defineConfig, devices } from '@playwright/test'
 
 export default defineConfig({
   testDir: './tests/e2e',
-  testIgnore: 'production-cookie.spec.ts',
+  // The exhaustive PROD-23 matrix runs through `npm run test:e2e:prod23`.
+  testIgnore: ['production-cookie.spec.ts', 'accessibility-acceptance.spec.ts'],
   fullyParallel: false,
   // The fixture shares account language preferences across login sessions.
   // Cross-tab concurrency is exercised explicitly within the relevant tests.

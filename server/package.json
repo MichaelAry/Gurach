@@ -21,6 +21,7 @@
     "test:debug": "vitest --inspect-brk --no-file-parallelism",
     "test:e2e": "npm run test:integration",
     "test:isolated": "node ../scripts/test-db.mjs",
+    "check:cache-replicas": "node ../scripts/check-cache-replicas.mjs",
     "typecheck": "tsc --noEmit --incremental false",
     "tools:build": "tsc -p tsconfig.tools.json",
     "tools:check-config": "npm run tools:build && node .tools/src/scripts/check-config.js",
@@ -35,8 +36,23 @@
     "media:reconcile": "npm run tools:build && node .tools/src/scripts/media-reconcile.js",
     "audio:backfill": "npm run tools:build && node .tools/src/scripts/audio-backfill.js",
     "maintenance:once": "npm run tools:build && node .tools/src/scripts/maintenance-once.js",
+    "privacy:export": "npm run tools:build && node .tools/src/scripts/privacy.js privacy:export",
+    "privacy:delete": "npm run tools:build && node .tools/src/scripts/privacy.js privacy:delete",
+    "privacy:reapply": "npm run tools:build && node .tools/src/scripts/privacy.js privacy:reapply",
+    "operations:report": "npm run tools:build && node .tools/src/scripts/operations.js report",
+    "operations:retry": "npm run tools:build && node .tools/src/scripts/operations.js retry",
     "test:integration": "vitest run --config ./vitest.config.e2e.ts",
-    "auth:provision": "npm run tools:build && node .tools/src/scripts/auth-provision.js"
+    "auth:provision": "npm run tools:build && node .tools/src/scripts/auth-provision.js",
+    "security:migrate-fields": "npm run tools:build && node .tools/src/scripts/field-encryption-migrate.js",
+    "mongo:roles": "npm run tools:build && node .tools/src/scripts/mongo-roles.js",
+    "db:initialize": "npm run tools:build && node .tools/src/scripts/migrate.js db:initialize",
+    "backup:create": "npm run tools:build && node .tools/src/scripts/backup.js create",
+    "backup:verify": "npm run tools:build && node .tools/src/scripts/backup.js verify",
+    "backup:restore": "npm run tools:build && node .tools/src/scripts/backup.js restore",
+    "backup:status": "npm run tools:build && node .tools/src/scripts/backup.js status",
+    "backup:prune": "npm run tools:build && node .tools/src/scripts/backup.js prune",
+    "backup:seal": "npm run tools:build && node .tools/src/scripts/backup-archive.js seal",
+    "backup:unseal": "npm run tools:build && node .tools/src/scripts/backup-archive.js unseal"
   },
   "dependencies": {
     "@nestjs/common": "^12.0.1",
@@ -51,15 +67,16 @@
     "class-validator": "^0.15.1",
     "dotenv": "^18.0.9",
     "file-type": "22.3.0",
-    "mongodb": "7.6.0",
-    "mongoose": "^9.10.2",
-    "multer": "2.0.2",
+    "mongodb": "7.9.1",
+    "mongoose": "^9.13.6",
+    "multer": "2.5.0",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.1",
-    "sharp": "0.35.5"
+    "sharp": "0.35.5",
+    "undici": "6.29.2"
   },
   "devDependencies": {
-    "@nestjs/cli": "^12.0.0",
+    "@nestjs/cli": "^12.1.0",
     "@nestjs/mau": "^0.2.6",
     "@nestjs/schematics": "^12.0.0",
     "@nestjs/testing": "^12.0.1",
@@ -80,5 +97,9 @@
   "engines": {
     "node": ">=24.21.0 <25",
     "npm": ">=11.19.0 <12"
+  },
+  "overrides": {
+    "tmp": "0.2.7",
+    "undici": "6.29.2"
   }
 }

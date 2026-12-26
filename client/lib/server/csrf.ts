@@ -1,5 +1,5 @@
 import 'server-only'
-import { apiErrorResponse } from './api-error-response'
+import { privateApiErrorResponse } from './api-error-response'
 
 export function checkBrowserMutation(request: Request): Response | null {
   const configured = process.env.APP_ORIGIN ?? (process.env.NODE_ENV === 'production' ? '' : 'http://localhost:3000')
@@ -9,10 +9,10 @@ export function checkBrowserMutation(request: Request): Response | null {
     if (!['http:', 'https:'].includes(url.protocol) || url.origin !== configured) throw new Error('Invalid origin')
     origin = url.origin
   } catch {
-    return apiErrorResponse(503, 'UNAVAILABLE', 'Application origin is not configured')
+    return privateApiErrorResponse(503, 'UNAVAILABLE', 'Application origin is not configured')
   }
   if (request.headers.get('origin') !== origin || request.headers.get('x-gurach-request') !== '1') {
-    return apiErrorResponse(403, 'FORBIDDEN', 'Untrusted browser request', request.headers.get('x-request-id'))
+    return privateApiErrorResponse(403, 'FORBIDDEN', 'Untrusted browser request', request.headers.get('x-request-id'))
   }
   return null
 }

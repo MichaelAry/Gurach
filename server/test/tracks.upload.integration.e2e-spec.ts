@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ValidationPipe, type INestApplication } from '@nestjs/common';
 import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
-import { Types, type Model } from 'mongoose';
+import { Types } from 'mongoose';
 import type { Db } from 'mongodb';
 import { mkdir, mkdtemp, readdir, rm, stat, truncate, writeFile, readFile } from 'node:fs/promises';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -11,7 +11,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import rawRequest from 'supertest';
-import { fixtureActor, installAdmin } from './auth-fixture.js';
+import { fixtureActor, installAdmin, issueAdminConfirmation } from './auth-fixture.js';
+import { FILE_POLICY } from '../src/file/file-policy.js';
 let fixtureToken = '';
 const request = (server: Parameters<typeof rawRequest>[0]) => rawRequest.agent(server).set('Authorization', `Bearer ${fixtureToken}`);
 import { assertIsolatedTestDatabase } from '../src/common/test-database.js';
@@ -103,7 +104,6 @@ describe('POST /tracks disk staging (Mongo integration)', () => {
     mediaValidator = app.get(MediaValidatorService);
     stagingService = app.get(StagingService);
     database = app.get(getConnectionToken()).db as Db;
-    await app.get<Model<Track>>(getModelToken(Track.name)).createIndexes();
     trackOperations();
   }, 30_000);
 
@@ -326,7 +326,8 @@ describe('POST /tracks disk staging (Mongo integration)', () => {
     await database.collection('comments').insertOne({ _id: commentId, track_id: firstTrackId, username: 'test', text: 'remove me' });
 
     try {
-      const firstResponse = await request(app.getHttpServer()).delete(`/tracks/${String(firstTrackId)}`).expect(202);
+      const firstResponse = await request(app.getHttpServer()).delete(`/tracks/${String(firstTrackId)}`)
+        .set(await issueAdminConfirmation(app, fixtureActor.id, fixtureToken)).expect(202);
       expect(firstResponse.body).toMatchObject({ _id: String(firstTrackId), status: 'accepted', operationId: expect.any(String) });
       const firstOperationId = firstResponse.body.operationId as string;
       await app.get(MaintenanceService).runOnce();
@@ -336,7 +337,8 @@ describe('POST /tracks disk staging (Mongo integration)', () => {
       expect(await stat(audioPath)).toBeDefined();
       expect(await stat(picturePath)).toBeDefined();
 
-      const repeated = await request(app.getHttpServer()).delete(`/tracks/${String(firstTrackId)}`).expect(202);
+      const repeated = await request(app.getHttpServer()).delete(`/tracks/${String(firstTrackId)}`)
+        .set(await issueAdminConfirmation(app, fixtureActor.id, fixtureToken)).expect(202);
       expect(repeated.body.operationId).toBe(firstOperationId);
       await request(app.getHttpServer()).get(`/tracks/${String(firstTrackId)}`).expect(404);
       const catalogue = await request(app.getHttpServer()).get('/tracks').query({ count: 100 }).expect(200);
@@ -350,7 +352,8 @@ describe('POST /tracks disk staging (Mongo integration)', () => {
       await request(app.getHttpServer()).post(`/tracks/${String(firstTrackId)}/listen`).expect(404);
       await request(app.getHttpServer()).delete('/tracks/507f1f77bcf86cd799439099').expect(404);
 
-      await request(app.getHttpServer()).delete(`/tracks/${String(secondTrackId)}`).expect(202);
+      await request(app.getHttpServer()).delete(`/tracks/${String(secondTrackId)}`)
+        .set(await issueAdminConfirmation(app, fixtureActor.id, fixtureToken)).expect(202);
       await app.get(MaintenanceService).runOnce();
       expect(await database.collection('tracks').findOne({ _id: secondTrackId })).toMatchObject({ lifecycle: 'deleted' });
       await expect(stat(audioPath)).rejects.toMatchObject({ code: 'ENOENT' });
@@ -443,11 +446,18 @@ describe('POST /tracks disk staging (Mongo integration)', () => {
     expect(failedDelivery.eventsRetried).toBeGreaterThanOrEqual(1);
     const retryRecord = await database.collection('cacheevents').findOne({ eventId });
     expect(retryRecord).toMatchObject({ state: 'pending', attempts: 1, lastErrorCode: 'CACHE_CALLBACK_503' });
-    await database.collection('cacheevents').updateOne({ eventId }, { $set: { nextAttemptAt: new Date(0) } });
+    expect(retryRecord?.deliveries).toEqual([
+      expect.objectContaining({ url: 'http://cache-callback.invalid/api/internal/cache-events', state: 'pending', attempts: 1, lastErrorCode: 'CACHE_CALLBACK_503' }),
+    ]);
+    await database.collection('cacheevents').updateOne({ eventId }, { $set: { nextAttemptAt: new Date(0), 'deliveries.$[].nextAttemptAt': new Date(0) } });
 
     const successfulDelivery = await app.get(MaintenanceService).runOnce();
     expect(successfulDelivery.eventsDelivered).toBeGreaterThanOrEqual(1);
-    expect(await database.collection('cacheevents').findOne({ eventId })).toMatchObject({ state: 'delivered', attempts: 2 });
+    const deliveredRecord = await database.collection('cacheevents').findOne({ eventId });
+    expect(deliveredRecord).toMatchObject({ state: 'delivered', attempts: 2 });
+    expect(deliveredRecord?.deliveries).toEqual([
+      expect.objectContaining({ url: 'http://cache-callback.invalid/api/internal/cache-events', state: 'delivered', attempts: 2 }),
+    ]);
     const callback = callbackRequests.find((request) => JSON.parse(request.body).eventId === eventId);
     expect(callback?.url).toBe('http://cache-callback.invalid/api/internal/cache-events');
     expect(callback?.headers.get('x-gurach-cache-secret')).toBe(process.env.CACHE_EVENT_SECRET);
@@ -527,4 +537,17 @@ describe('POST /tracks disk staging (Mongo integration)', () => {
     expect(admission.activeCount).toBe(0);
     await expectOwnStagingClean();
   }, 30_000);
+  it('rejects declared oversized upload bodies before staging and releases admission', async () => {
+    const admission = app.get(UploadAdmissionService);
+    await request(app.getHttpServer())
+      .post('/tracks')
+      .set('Content-Type', 'multipart/form-data; boundary=not-sent')
+      .set('Content-Length', String(FILE_POLICY.maxUploadBodyBytes + 1))
+      .expect(413);
+    expect(admission.activeCount).toBe(0);
+    const account = await database.collection('users').findOne({ _id: new Types.ObjectId(fixtureActor.id) });
+    expect(account?.quotaEntries ?? []).toEqual([]);
+    await expectOwnStagingClean();
+  }, 30_000);
+
 });

@@ -81,7 +81,7 @@ describe('track upload proxy', () => {
     const response = await POST(request)
     expect(response.status).toBe(201)
     expect(await response.json()).toEqual({ _id: 'track-id' })
-    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(response.headers.get('cache-control')).toBe('private, no-store')
     expect(timeout).toHaveBeenCalledWith(120_000)
   })
 
@@ -98,7 +98,9 @@ describe('track upload proxy', () => {
   it.each([undefined, { value: 'invalid-token' }])('rejects missing or malformed sessions', async (cookie) => {
     cookieJar.get.mockReturnValue(cookie)
     const request = upload()
-    expect((await POST(request)).status).toBe(401)
+    const response = await POST(request)
+    expect(response.status).toBe(401)
+    expect(response.headers.get('cache-control')).toBe('private, no-store')
     expect(request.bodyUsed).toBe(false)
     expect(fetch).not.toHaveBeenCalled()
   })
@@ -116,6 +118,12 @@ describe('track upload proxy', () => {
     expect((await POST(upload('body', { 'content-length': String(62 * 1024 * 1024) }))).status).toBe(413)
     expect((await POST(upload('body', { 'content-length': 'invalid' }))).status).toBe(400)
     expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('accepts declared payloads up to the shared 61 MiB ceiling', async () => {
+    const response = await POST(upload('body', { 'content-length': String(61 * 1024 * 1024) }))
+    expect(response.status).toBe(201)
+    expect(fetch).toHaveBeenCalledOnce()
   })
 
   it('bounds streamed uploads even without content-length and cancels the source', async () => {

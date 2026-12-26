@@ -1,14 +1,20 @@
 import { extname, join } from 'node:path';
-import { Injectable, type NestMiddleware } from '@nestjs/common';
+import { Inject, Injectable, Optional, type NestMiddleware } from '@nestjs/common';
+import { ThrottlerStorage } from '@nestjs/throttler';
 import { InjectConnection } from '@nestjs/mongoose';
 import { Types, type Connection } from 'mongoose';
 import type { Request, Response, NextFunction } from 'express';
 import { env } from '../common/env.js';
+import { peerBoundaryTracker, signedBoundaryTracker } from '../common/boundary-tracker.js';
+import { REQUEST_ID_HEADER, resolveRequestId } from '../common/request-id.middleware.js';
 import { coverThumbnail, COVER_THUMBNAIL_SIZES } from './cover-thumbnail.js';
 
 @Injectable()
 export class MediaAccessMiddleware implements NestMiddleware {
-  constructor(@InjectConnection() private readonly connection: Connection) {}
+  constructor(
+    @InjectConnection() private readonly connection: Connection,
+    @Optional() @Inject(ThrottlerStorage) private readonly throttlerStorage?: ThrottlerStorage,
+  ) {}
   async use(request: Request, response: Response, next: NextFunction) {
     response.setHeader('Cache-Control', 'private, no-store');
     // Apply to GET, HEAD and Range alike, before the static-file adapter.
@@ -16,6 +22,27 @@ export class MediaAccessMiddleware implements NestMiddleware {
     if (!match) { response.sendStatus(404); return; }
     const field = match[1] === 'audio' ? 'audio' : 'picture';
     try {
+      if (this.throttlerStorage) {
+        const tracker = signedBoundaryTracker(request, env.proxySecrets) ?? peerBoundaryTracker(request);
+        const limit = await this.throttlerStorage.increment(
+          `media:${tracker}`,
+          env.throttle.ttlMs,
+          env.throttle.limit,
+          env.throttle.ttlMs,
+          'media',
+        );
+        if (limit.isBlocked) {
+          const retryAfter = Math.max(1, Math.ceil(limit.timeToBlockExpire || limit.timeToExpire || 1));
+          const requestId = resolveRequestId(request.headers[REQUEST_ID_HEADER]);
+          response.setHeader('Retry-After', String(retryAfter));
+          response.setHeader(REQUEST_ID_HEADER, requestId);
+          response.setHeader('Content-Type', 'application/json; charset=utf-8');
+          response.status(429).json({
+            error: { code: 'RATE_LIMITED', message: 'Too many requests', requestId },
+          });
+          return;
+        }
+      }
       const tracks = this.connection.collection('tracks');
       if (await tracks.findOne({ [field]: match[2], moderationRemovedAt: { $exists: true } }, { projection: { _id: 1 } })
         || !await tracks.findOne({ [field]: match[2], lifecycle: 'active' }, { projection: { _id: 1 } })) {

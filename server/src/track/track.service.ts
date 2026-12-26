@@ -66,12 +66,12 @@ export class TrackService {
     return this.editor.update(id, dto, actor);
   }
 
-  unpublish(id: string, reason: string, actor: Actor): Promise<DeletionAccepted> {
-    return this.deletion.unpublish(id, reason, actor);
+  unpublish(id: string, reason: string, actor: Actor, audit?: { requestId?: string; confirmationToken?: unknown; sessionToken?: string; enforceAdminConfirmation?: boolean }): Promise<DeletionAccepted> {
+    return this.deletion.unpublish(id, reason, actor, audit);
   }
 
-  deleteOne(id: string, actor?: Actor, moderationReason?: string): Promise<DeletionAccepted> {
-    return this.deletion.deleteOne(id, actor, moderationReason);
+  deleteOne(id: string, actor?: Actor, moderationReason?: string, audit?: { requestId?: string; confirmationToken?: unknown; sessionToken?: string; enforceAdminConfirmation?: boolean }): Promise<DeletionAccepted> {
+    return this.deletion.deleteOne(id, actor, moderationReason, audit);
   }
 
   async getPage(query: ListTracksQuery): Promise<TrackListPage> {
@@ -115,6 +115,7 @@ export class TrackService {
 
   async reports(actor: Actor) {
     if (actor.role !== 'admin') throw new ForbiddenException('Moderator access required');
+    if (!actor.mfaEnabled) throw new ForbiddenException('MFA enrollment is required for operator actions');
     return this.connection.collection('trackreports').find({ state: 'open' }).sort({ _id: -1 }).limit(100).toArray();
   }
 

@@ -51,7 +51,8 @@ export class HomeController {
   @ApiOkResponse({ type: HomeActivityPage, headers: { 'Cache-Control': { schema: { type: 'string', enum: ['private, no-store'] } } } })
   @ApiStandardErrors({ authenticated: true })
   activity(@CurrentActor() actor: Actor, @Query() query: Record<string, unknown>) {
-    const { cursor } = parseCursorPageQuery(query, { allowedParams: ['cursor'] });
+    // The activity cursor has its own v3 shape and is decoded/scope-checked by HomeService.
+    const { cursor } = parseCursorPageQuery(query, { allowedParams: ['cursor'], cursorDecoder: (value) => value });
     return this.home.activity(actor.id, cursor);
   }
 }

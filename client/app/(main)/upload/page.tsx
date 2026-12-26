@@ -11,13 +11,12 @@ function UploadContent() {
   const lt = useText()
 
   const { user, loading } = useViewer()
-  if (loading) return <Typography>{lt('checkingSession')}</Typography>
-  if (!user) return <Box sx={{ p: 3 }}><Typography>{lt('signInToUploadTracks')}</Typography><Button component={Link} href="/login?returnTo=/upload">{lt('signIn')}</Button></Box>
   return (
     <Box sx={{ maxWidth: 680, width: '100%', mx: 'auto' }}>
       <PageHeader title={lt('uploadTracks')} />
-
-      <UploadTrackForm />
+      {loading ? <Typography role="status">{lt('checkingSession')}</Typography>
+        : !user ? <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 2 }}><Typography color="text.secondary">{lt('signInToUploadTracks')}</Typography><Button component={Link} href="/login?returnTo=/upload">{lt('signIn')}</Button></Box>
+          : <UploadTrackForm />}
     </Box>
   )
 }

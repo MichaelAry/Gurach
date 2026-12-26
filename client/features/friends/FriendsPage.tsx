@@ -39,7 +39,7 @@ function FriendsContent() {
       <UserSearch revision={revision} pending={actions.pending} onAction={(profile, action) => void actions.run(profile, action)} />
       {summary.error && <Alert severity="error" action={<Button onClick={() => setRevision((old) => old + 1)}>{lt('tryAgain')}</Button>}>{resolve(summary.error)}</Alert>}
       <Tabs value={kind} onChange={(_, value: ListKind) => setKind(value)} aria-label={lt('friendSections')} sx={{ '& .MuiTabs-list': { flexWrap: 'wrap' }, '& .MuiTabs-indicator': { display: 'none' }, '& .MuiTab-root': { minWidth: 0, minHeight: 48, px: 1, flex: { xs: '1 1 45%', sm: '1 1 auto' }, borderRadius: 'var(--wae-radius-control)' }, '& .Mui-selected': { bgcolor: 'action.selected' } }}>
-        {tabs.map((tab, index) => <Tab key={tab.kind} value={tab.kind} label={`${resolve(tab.label)}${counts[index] !== undefined ? ` (${counts[index]})` : ''}`} id={`friends-tab-${tab.kind}`} aria-controls={`friends-panel-${tab.kind}`} />)}
+        {tabs.map((tab, index) => <Tab key={tab.kind} value={tab.kind} label={`${resolve(tab.label)}${counts[index] !== undefined ? ` (${counts[index]})` : ''}`} id={`friends-tab-${tab.kind}`} aria-controls={kind === tab.kind ? `friends-panel-${tab.kind}` : undefined} />)}
       </Tabs>
       <FriendsList key={`${kind}:${versions[kind]}`} kind={kind} actions={actions} />
     </>}

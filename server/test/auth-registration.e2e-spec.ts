@@ -15,7 +15,7 @@ const users = connection.model(User.name, UserSchema);
 const sessions = connection.model(Session.name, SessionSchema);
 const service = new SessionService(users, sessions, new PasswordService());
 const username = `reg_${randomBytes(8).toString('hex')}`;
-beforeAll(async () => { Object.assign(env, { publicRegistration: true }); await connection.asPromise(); await service.onModuleInit(); await sessions.createIndexes(); });
+beforeAll(async () => { Object.assign(env, { publicRegistration: true }); await connection.asPromise(); });
 afterAll(async () => { Object.assign(env, { publicRegistration: false });
   const user = await users.findOne({ username });
   if (user) { await sessions.deleteMany({ userId: user._id }); await users.deleteOne({ _id: user._id }); }
@@ -45,14 +45,14 @@ it('enforces uniqueness under concurrent registration and supports the complete 
   expect(JSON.stringify(stored)).not.toContain('testpass8');
   await expect(service.login(username, 'wrongpass')).rejects.toMatchObject({ status: 401 });
   const login = await service.login(username.toUpperCase(), 'testpass8');
-  expect((await service.authenticate(login.token)).user.username).toBe(username);
-  await service.logout(login.token);
-  await expect(service.authenticate(login.token)).rejects.toMatchObject({ status: 401 });
+  expect((await service.authenticate(login.token!)).user.username).toBe(username);
+  await service.logout(login.token!);
+  await expect(service.authenticate(login.token!)).rejects.toMatchObject({ status: 401 });
   const again = await service.login(username, 'testpass8');
   await sessions.updateOne({ userId: stored!._id, revokedAt: null }, { $set: { expiresAt: new Date(0) } });
-  await expect(service.authenticate(again.token)).rejects.toMatchObject({ status: 401 });
+  await expect(service.authenticate(again.token!)).rejects.toMatchObject({ status: 401 });
   const active = await service.login(username, 'testpass8');
   await users.updateOne({ _id: stored!._id }, { $set: { disabled: true } });
-  await expect(service.authenticate(active.token)).rejects.toMatchObject({ status: 401 });
+  await expect(service.authenticate(active.token!)).rejects.toMatchObject({ status: 401 });
   await expect(service.login(username, 'testpass8')).rejects.toMatchObject({ status: 401 });
 }, 20_000);

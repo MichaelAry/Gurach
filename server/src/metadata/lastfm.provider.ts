@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { genreKey } from '../contracts/catalog-metadata.js';
-import { providerJson } from './provider-http.js';
+import { providerFetch, providerJson } from './provider-http.js';
 import { artistOf, versionsMatch, type Recording, type Release, type Tag } from './ranking.js';
 
 interface LastFmEntity { name: string; artist: string | { name: string }; mbid?: string; toptags?: { tag: Tag[] }; tags?: { tag: Tag[] } }
@@ -15,7 +15,7 @@ export class LastFmProvider {
     const url = new URL('https://ws.audioscrobbler.com/2.0/');
     url.search = new URLSearchParams({ method: `${method}.getInfo`, api_key: apiKey, format: 'json', ...params }).toString();
     const data = await providerJson<{ track?: LastFmEntity; album?: LastFmEntity; error?: number }>(
-      await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(4000)]), redirect: 'error' }),
+      await providerFetch('lastfm', url, { signal: AbortSignal.any([signal, AbortSignal.timeout(4000)]), redirect: 'error' }),
     );
     if (data.error === 6 || data.error === 7) return;
     if (data.error) throw new Error('Last.fm unavailable');

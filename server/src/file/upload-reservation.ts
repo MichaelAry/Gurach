@@ -2,6 +2,7 @@ export interface UploadReservation {
   readonly operationId: string;
   durable?: boolean;
   release(): void;
+  releaseShared?(): Promise<void>;
   releaseQuota?(): Promise<void>;
 }
 

@@ -9,9 +9,9 @@ import { MigrationRunner } from '../src/scripts/lib/migration-runner.js';
 import { trackLifecycleMigration } from '../src/scripts/migrations/001-track-lifecycle.js';
 import { env } from '../src/common/env.js';
 
-const mongoUri = process.env.MONGODB_URI;
-if (!mongoUri) throw new Error('MONGODB_URI is required for lifecycle migration integration tests');
-const databaseName = new URL(mongoUri).pathname.slice(1);
+const mongoUri = process.env.MONGO_TEST_ROOT_URI;
+if (!mongoUri) throw new Error('MONGO_TEST_ROOT_URI is required for lifecycle migration integration tests');
+const databaseName = `gurach_test_lifecycle_${randomUUID().replaceAll('-', '').slice(0, 12)}`;
 assertIsolatedTestDatabase(databaseName);
 
 describe('001-track-lifecycle migration (isolated Mongo integration)', () => {
@@ -28,9 +28,7 @@ describe('001-track-lifecycle migration (isolated Mongo integration)', () => {
   });
 
   afterAll(async () => {
-    if (db && fixtureIds.length > 0) {
-      await db.collection('tracks').deleteMany({ _id: { $in: fixtureIds } });
-    }
+    if (db) await db.dropDatabase().catch(() => undefined);
     await Promise.all(mediaFixturePaths.map((filePath) => unlink(filePath).catch(() => undefined)));
     await client?.close();
   });

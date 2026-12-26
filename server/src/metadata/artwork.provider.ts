@@ -1,15 +1,8 @@
 import { Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { FILE_POLICY, COVER_EXTENSIONS, canonicalMimeType } from '../file/file-policy.js';
-import { boundedProviderBody } from './provider-http.js';
+import { boundedProviderBody, isAllowedProviderUrl, providerFetch } from './provider-http.js';
 
 const coverTypes = new Set(COVER_EXTENSIONS.map((ext) => canonicalMimeType('picture', ext)));
-function archiveUrl(url: URL): boolean {
-  return url.protocol === 'https:' && !url.port && !url.username && !url.password && (
-    url.hostname === 'coverartarchive.org' || url.hostname === 'archive.org'
-    || /^(?:ia\d+|www)\.archive\.org$/.test(url.hostname)
-    || /^ia\d+\.us\.archive\.org$/.test(url.hostname)
-  );
-}
 
 @Injectable()
 export class ArtworkProvider {
@@ -17,8 +10,10 @@ export class ArtworkProvider {
     const signal = AbortSignal.any([parent, AbortSignal.timeout(4000)]);
     let url = new URL(`https://coverartarchive.org/release/${releaseMbid}/front-500`);
     try {
-      for (let hop = 0; hop <= 4 && archiveUrl(url); hop++) {
-        const response = await fetch(url, { signal, redirect: 'manual' });
+      for (let hop = 0; hop <= 4 && isAllowedProviderUrl('artwork', url); hop++) {
+        const response = await providerFetch('artwork', url, {
+          signal, redirect: 'manual', headers: { accept: 'image/jpeg, image/png, image/webp, image/avif, image/gif' },
+        });
         if ([301, 302, 303, 307, 308].includes(response.status)) {
           await response.body?.cancel();
           const location = response.headers.get('location');

@@ -104,7 +104,7 @@ export function ActivityFeed({ identity }: { identity: string }) {
           setAttempt((a) => a + 1)
         }}
       />
-      {!loading && !error && items.length === 0 && (
+      {!loading && !error && items.length === 0 && !next && (
         <Typography variant="body2" color="text.secondary">
           {t('activityEmpty')} <Link href="/friends">{t('findFriends')}</Link> ·{' '}
           <Link href="/tracks">{t('activityCatalog')}</Link>.

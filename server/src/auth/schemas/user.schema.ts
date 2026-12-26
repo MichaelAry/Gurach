@@ -26,6 +26,27 @@ export class User {
   @Prop({ type: Boolean, default: false, required: true })
   disabled: boolean;
 
+  @Prop({ type: Boolean, default: false, required: true })
+  mfaEnabled: boolean;
+
+  @Prop({ type: String, select: false })
+  mfaSecret?: string;
+
+  @Prop({ type: Date, select: false })
+  mfaEnabledAt?: Date;
+
+  @Prop({ type: Number, select: false })
+  mfaLastStep?: number;
+
+  @Prop({ type: [String], default: undefined, select: false })
+  mfaRecoveryHashes?: string[];
+
+  @Prop({ type: String, select: false })
+  mfaPendingSecret?: string;
+
+  @Prop({ type: Date, select: false })
+  mfaPendingExpiresAt?: Date;
+
   @Prop({ type: Number, default: 0, select: false })
   sessionWriteRevision: number;
 

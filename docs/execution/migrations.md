@@ -12,7 +12,7 @@ For the migration steps below, supply `--migration` and `--database` explicitly.
 
 P3.6 installs the framework. P4.3 registers `001-track-lifecycle`: it journals each legacy track before-image, sets only missing `lifecycle` values to `active`, and installs named indexes for track lifecycle pagination and operation/event claiming. Run it explicitly against an isolated restored database before using lifecycle-aware workers. Application Mongoose auto-index creation is disabled; schema index declarations become active through this migration. For the complete manifest see the [registry](../../server/src/scripts/migrations/registry.ts). The state of existing developer volumes has not been verified by this review.
 
-`npm run maintenance:once` runs one bounded batch of due media cleanup operations and cache-event deliveries using the same lease and retry logic as the server poller. It uses the `MONGODB_URI` target and may remove files under `STATIC_DIR`; confirm the selected database and media root before invoking it. The periodic worker polls every `MAINTENANCE_POLL_INTERVAL_MS` (5 seconds by default). Cache delivery requires the fixed `CACHE_EVENT_URL` and shared `CACHE_EVENT_SECRET`; outage retries are persisted in `cacheevents`.
+`npm run maintenance:once` runs one bounded batch of due media cleanup operations and cache-event deliveries using the same lease and retry logic as the server poller. It uses the `MONGODB_URI` target and may remove files under `STATIC_DIR`; confirm the selected database and media root before invoking it. The periodic worker polls every `MAINTENANCE_POLL_INTERVAL_MS` (5 seconds by default). Cache delivery requires `CACHE_EVENT_URLS` (or legacy single `CACHE_EVENT_URL`) and shared `CACHE_EVENT_SECRET`; per-replica acknowledgements and outage retries are persisted in `cacheevents`.
 
 `npm run media:reconcile -- --database gurach_test_restore --report .local/migration-private/media-audit.json` performs a filesystem/database read-only audit and writes a new owner-only report. It reports active missing media, shared references, allocated keys not published, staging operation ages, temporary publish files and public UUID media older than the 24-hour grace period. Dry-run does not alter media or staging. Apply is isolated-test-only and requires the fingerprint from a reviewed dry-run; it re-audits and moves only still-unreferenced, unchanged candidates to `.local/media-quarantine/` after copy, fsync and hash verification. Each run retains an append-only restore journal plus a summary manifest. Reconciliation never cleans staging directories automatically.
 
@@ -66,7 +66,7 @@ published-file cleanup retain the existing upload lifecycle.
 
 The ordered release manifest is `migrationDefinitions`: 001, 002, 003, 004,
 006, 007-social-relations, 008-track-identity, 009-audio-fingerprint-indexes,
-010-notification-indexes, 011-playlist-indexes, 012-controlled-registration. There is no registered 005.
+010-notification-indexes, 011-playlist-indexes, 012-controlled-registration, 013-service-indexes, 014-auth-mfa-indexes, 015-activity-indexes. There is no registered 005.
 Runtime never applies migrations. Readiness requires every manifest version to
 be completed and checks track, comment, maintenance, auth, queue, social, audio, inbox and playlist indexes.
 Readiness also checks index options, including session TTL, without scanning
@@ -80,7 +80,7 @@ separate database-scoped migration user, `GURACH_MIGRATOR_USER` confirms its nam
 and `GURACH_STAGING_DATABASE` confirms the database. The normal `MONGODB_URI`
 continues to identify the distinct runtime account. Grant migrator readWrite
 and dbAdmin on this staging database only; do not grant cluster or production
-roles. The readiness check only reads migration state and index metadata. A full application startup currently includes index creation calls in SessionService, AccountService, HomeService and NotificationsService. Validate the runtime role against those calls before deployment, as required by [PROD-11](../production-readiness.md#prod-11).
+roles. The readiness check only reads migration state and index metadata. Runtime no longer issues index/collection DDL: account and shared coordination indexes (including `_gurach_rate_limits` and `_gurach_upload_slots` TTL) are installed by `013-service-indexes`, MFA/confirmation TTL and audit indexes by `014-auth-mfa-indexes`, activity timeline indexes by `015-activity-indexes`. Use the minimal runtime role from [schema-evolution.md](schema-evolution.md); readiness only verifies state/index metadata. Existing installed/production updates use the explicit `--existing` workflow there, not automatic startup.
 
 Preflight: run `db:audit` and each `db:migrate:plan` with `--staging`, a fresh
 `--report .local/migration-private/<release>-<id>-plan.json`, and the explicit
@@ -146,7 +146,7 @@ or restoration.
 
 ### Verification performed for this release workflow
 
-The ten-migration exercises below predate `012-controlled-registration`. The current manifest has 11 entries. Include quota verification and retained media in the next rehearsal. See the [current assessment](acceptance-report.md).
+The ten-migration exercises below predate `012-controlled-registration`, `013-service-indexes`, `014-auth-mfa-indexes` and `015-activity-indexes`. The current manifest has 14 entries (001–015 without 005); PROD-11/12 rehearsed all definitions on an isolated copy, including quota verification and retained media. See [schema-evolution](schema-evolution.md) and the [current assessment](acceptance-report.md).
 
 On 2026-11-16, an ephemeral authenticated Mongo replica set was provisioned
 using the existing isolated runner bootstrap. A new empty staging database and

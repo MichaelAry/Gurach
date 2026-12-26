@@ -10,6 +10,7 @@ import type { TrackDetail } from '../contracts/track.contract.js';
 import { commitAccountQuota } from '../file/account-quota.js';
 import { AudioFingerprintService, similarAudio, type AudioFingerprints } from '../file/audio-fingerprint.service.js';
 import { FileService, FileType } from '../file/file.service.js';
+import { FILE_POLICY } from '../file/file-policy.js';
 import { MediaValidatorService } from '../file/media-validator.service.js';
 import { CacheEvent, type CacheEventDocument } from '../maintenance/schemas/cache-event.schema.js';
 import { MediaOperation, type MediaOperationDocument } from '../maintenance/schemas/media-operation.schema.js';
@@ -18,6 +19,7 @@ import { DuplicateTrackError } from './duplicate-track.error.js';
 import { toTrackDetail } from './mappers/track.mapper.js';
 import { AUDIO_EXACT_INDEXES, isAudioExactIndex, isTrackIdentityIndex, Track, TRACK_IDENTITY_INDEX, type TrackDocument } from './schemas/track.schema.js';
 import { findDuplicateTrack, normalizeTrackIdentity } from './track-identity.js';
+import { currentRequestId } from '../observability/correlation.js';
 
 export interface TrackPublicationJob {
   operation: MediaOperation;
@@ -86,11 +88,13 @@ export class TrackPublicationService {
       if (coverValidation.status === 'rejected') throw coverValidation.reason;
       const audioMetadata = audioValidation.value;
       const coverMetadata = coverValidation.value;
+      if (audioMetadata.durationSeconds > FILE_POLICY.maxAudioDurationSeconds) {
+        throw new BadRequestException('Audio duration exceeds one hour');
+      }
       // Still private: no allocated or public file exists when preflight rejects.
       audioPrints = await this.fingerprints.compute(audio.path);
       await this.assertNoAudioDuplicate(audioPrints);
       const compatiblePath = job?.output ?? path.join(path.dirname(audio.path), `${operationId}.mp3`);
-      if (audioMetadata.durationSeconds > 3600) throw new BadRequestException('Audio duration exceeds one hour');
       await this.mediaValidator.createCompatibleAudio(audio.path, compatiblePath);
       const compatibleMetadata = await this.mediaValidator.validateAudio(compatiblePath, 'compatible.mp3');
       if (Math.abs(compatibleMetadata.durationSeconds - audioMetadata.durationSeconds) > 2) {
@@ -118,10 +122,12 @@ export class TrackPublicationService {
       };
 
       if (!job) {
+        const requestId = currentRequestId();
         await this.operationModel.create({
           operationId,
           kind: 'upload',
           trackId,
+          ...(requestId ? { requestId } : {}),
           audioKey: audioFile.name,
           pictureKey: pictureFile.name,
           stageDirectory: operationId,
@@ -130,6 +136,7 @@ export class TrackPublicationService {
           state: 'uploading',
           attempts: 0,
           nextAttemptAt: new Date(),
+          startedAt: new Date(),
         });
         intentCreated = true;
 
@@ -193,7 +200,7 @@ export class TrackPublicationService {
           const completed = await this.operationModel.updateOne(
             { operationId, trackId, state: job ? 'processing' : 'publishing', leaseToken, ...(job ? { leaseUntil: { $gt: new Date() } } : {}) },
             {
-              $set: { state: 'done', ...(job ? { result: 'published', metadata: validatedMetadata } : {}), nextAttemptAt: new Date() },
+              $set: { state: 'done', ...(job ? { result: 'published', metadata: validatedMetadata } : {}), nextAttemptAt: new Date(), completedAt: new Date() },
               $unset: { leaseOwner: '', leaseToken: '', leaseUntil: '' },
             },
             { session },
@@ -202,10 +209,12 @@ export class TrackPublicationService {
             throw new Error('Upload publication lease was lost before transaction commit');
           }
 
+          const requestId = currentRequestId();
           await this.cacheEventModel.create([{
             eventId: `${operationId}:activated`,
             type: 'track.activated',
             trackId,
+            ...(requestId ? { requestId } : {}),
             state: 'pending',
             attempts: 0,
             nextAttemptAt: new Date(),

@@ -64,6 +64,32 @@ describe('migration command safety', () => {
     expect(() => resolveReportPath('docs/audit.json')).toThrow(/migration-private/);
   });
 
+
+  it('requires explicit empty-database initialization and separate existing-update confirmations', () => {
+    expect(parseMigrationArguments([
+      'db:initialize', '--database', 'gurach', '--apply',
+    ])).toMatchObject({ command: 'db:initialize', database: 'gurach', apply: true, staging: false, existing: false });
+    expect(() => parseMigrationArguments(['db:initialize', '--database', 'gurach']))
+      .toThrow(/requires --apply/);
+    expect(() => parseMigrationArguments(['db:initialize', '--database', 'gurach', '--apply', '--existing', '--report', '.local/migration-private/init.json']))
+      .toThrow(/does not accept/);
+
+    expect(parseMigrationArguments([
+      'db:migrate:apply', '--existing', '--migration', '001-track-lifecycle', '--database', 'gurach',
+      '--apply', '--expected-fingerprint', 'a'.repeat(64), '--report', '.local/migration-private/update.json',
+    ])).toMatchObject({ command: 'db:migrate:apply', existing: true, staging: false, apply: true });
+    expect(() => parseMigrationArguments([
+      'db:migrate:apply', '--existing', '--migration', '001-track-lifecycle', '--database', 'gurach', '--apply',
+    ])).toThrow(/private --report/);
+    expect(() => parseMigrationArguments([
+      'db:migrate:apply', '--existing', '--migration', '001-track-lifecycle', '--database', 'gurach',
+      '--apply', '--report', '.local/migration-private/update.json',
+    ])).toThrow(/expected-fingerprint/);
+    expect(() => parseMigrationArguments([
+      'db:audit', '--existing', '--staging', '--database', 'gurach', '--report', '.local/migration-private/a.json',
+    ])).toThrow(/cannot be combined/);
+  });
+
   it('derives a target name and a stable, target-specific fingerprint', () => {
     expect(databaseFromUri('mongodb://user:secret@localhost:27017/gurach_test_01?authSource=admin')).toBe('gurach_test_01');
     const left = createTargetFingerprint('gurach_test_01', { setName: 'rs0', hosts: ['b:27017', 'a:27017'], me: 'a:27017', primary: 'a:27017' });

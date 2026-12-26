@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, mkdir, open, readdir, realpath, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { MongoClient, MongoError, type Db } from 'mongodb';
 import { env } from '../common/env.js';
 import { redactSecrets } from '../common/env-validation.js';
@@ -46,7 +46,7 @@ function validKey(kind: keyof typeof EXTENSIONS, name: string): boolean {
   return EXTENSIONS[kind].some((ext) => new RegExp(`^${UUID}\\.${ext}$`).test(name));
 }
 
-async function inventory(db: Db, staticRoot: string, stagingRoot: string) {
+export async function inventory(db: Db, staticRoot: string, stagingRoot: string) {
   const tracks = await db.collection('tracks').find({}, { projection: { _id: 1, audio: 1, picture: 1, lifecycle: 1 } }).toArray();
   const operations = await db.collection('mediaoperations').find({}, { projection: { operationId: 1, kind: 1, state: 1, audioKey: 1, pictureKey: 1, stageDirectory: 1, leaseUntil: 1, createdAt: 1 } }).toArray();
   const refs = new Map<string, { active: number; other: number; operations: number }>();
@@ -168,7 +168,7 @@ function isWithin(parent: string, candidate: string): boolean {
   return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
 }
 
-async function quarantine(db: Db, staticRoot: string, reportRoot: string, candidates: Candidate[], expectedFingerprint: string): Promise<unknown[]> {
+export async function quarantine(db: Db, staticRoot: string, reportRoot: string, candidates: Candidate[], expectedFingerprint: string): Promise<unknown[]> {
   const quarantineRoot = path.join(reportRoot, 'media-quarantine');
   await ensurePrivateDir(quarantineRoot);
   const runDir = path.join(quarantineRoot, `${new Date().toISOString().replaceAll(':', '-')}-${randomUUID()}`);
@@ -197,17 +197,26 @@ async function quarantine(db: Db, staticRoot: string, reportRoot: string, candid
     const destination = path.join(runDir, `${candidate.kind}-${candidate.name}`);
     const source = await open(src, constants.O_RDONLY | constants.O_NOFOLLOW);
     const dest = await open(destination, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+    let input: ReturnType<typeof source.createReadStream> | undefined;
+    let output: ReturnType<typeof dest.createWriteStream> | undefined;
     try {
-      const input = source.createReadStream({ autoClose: false });
-      const output = dest.createWriteStream({ autoClose: false });
+      input = source.createReadStream({ autoClose: false });
+      output = dest.createWriteStream({ autoClose: false });
       await new Promise<void>((resolve, reject) => {
-        input.on('error', reject); output.on('error', reject); output.on('finish', resolve); input.pipe(output);
+        input!.on('error', reject); output!.on('error', reject); output!.on('finish', resolve); input!.pipe(output!);
       });
       await dest.sync();
     } catch (error) {
       await unlink(destination).catch(() => undefined);
       throw error;
-    } finally { await source.close(); await dest.close(); }
+    } finally {
+      // Node keeps a FileHandle referenced by an open stream, so destroy
+      // both streams before awaiting close() on the underlying handles.
+      input?.destroy();
+      output?.destroy();
+      await source.close();
+      await dest.close();
+    }
     const out = await open(destination, constants.O_RDONLY | constants.O_NOFOLLOW);
     try { await out.sync(); } finally { await out.close(); }
     const copied = await stat(destination);
@@ -277,8 +286,11 @@ async function main() {
   } finally { await client.close(); }
 }
 
-void main().catch((error: unknown) => {
-  const message = error instanceof MongoError ? 'MongoDB operation failed; no document values were printed.' : error instanceof Error ? error.message : 'Media reconciliation failed';
-  process.stderr.write(`${redactSecrets(message)}\n`);
-  process.exitCode = 1;
-});
+const invokedScript = process.argv[1] ? pathToFileURL(path.resolve(process.argv[1])).href : '';
+if (import.meta.url === invokedScript) {
+  void main().catch((error: unknown) => {
+    const message = error instanceof MongoError ? 'MongoDB operation failed; no document values were printed.' : error instanceof Error ? error.message : 'Media reconciliation failed';
+    process.stderr.write(`${redactSecrets(message)}\n`);
+    process.exitCode = 1;
+  });
+}

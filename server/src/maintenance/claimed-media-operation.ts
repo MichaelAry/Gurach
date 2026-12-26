@@ -13,6 +13,7 @@ export interface ClaimedOperation {
   pictureKey?: string;
   leaseToken: string;
   attempts: number;
+  requestId?: string;
 }
 
 export class LostMaintenanceLeaseError extends Error {

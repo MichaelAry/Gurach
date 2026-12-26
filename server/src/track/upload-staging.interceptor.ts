@@ -148,6 +148,7 @@ export class UploadStagingInterceptor implements NestInterceptor {
       throw error;
     } finally {
       reservation.release();
+      await reservation.releaseShared?.();
       if (!reservation.durable) await reservation.releaseQuota?.();
       delete request[UPLOAD_RESERVATION];
     }

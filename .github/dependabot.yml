@@ -1,0 +1,54 @@
+version: 2
+
+updates:
+  - package-ecosystem: npm
+    directory: /server
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      server-runtime:
+        patterns:
+          - '@nestjs/*'
+          - 'mongodb'
+          - 'mongoose'
+          - 'multer'
+          - 'sharp'
+      server-development:
+        dependency-type: development
+        patterns:
+          - '*'
+  - package-ecosystem: npm
+    directory: /client
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      client-runtime:
+        patterns:
+          - 'next'
+          - 'react'
+          - 'react-dom'
+          - '@mui/*'
+          - '@emotion/*'
+      client-development:
+        dependency-type: development
+        patterns:
+          - '*'
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      actions:
+        patterns:
+          - '*'
+  - package-ecosystem: docker
+    directories:
+      - /deploy
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: 'deploy'

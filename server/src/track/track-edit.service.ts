@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import mongoose, { Types, type Connection, type Model } from 'mongoose';
 import { randomUUID } from 'node:crypto';
@@ -13,6 +13,7 @@ import { toTrackDetail } from './mappers/track.mapper.js';
 import { isTrackIdentityIndex, Track, TRACK_IDENTITY_INDEX, type TrackDocument } from './schemas/track.schema.js';
 import { assertValidTrackId } from './track-id.js';
 import { findDuplicateTrack, normalizeTrackIdentity } from './track-identity.js';
+import { currentRequestId } from '../observability/correlation.js';
 
 @Injectable()
 export class TrackEditService {
@@ -40,6 +41,10 @@ export class TrackEditService {
         const current = await this.trackModel.findOne({ _id: trackId, lifecycle: 'active' }).session(session).lean().exec();
         if (!current) throw new NotFoundException(`Track with id "${id}" was not found`);
         permissions.assertOwner(identity, current.ownerId);
+        const adminOverride = identity.role === 'admin' && String(current.ownerId ?? '') !== identity.id;
+        if (adminOverride && !identity.mfaEnabled) {
+          throw new ForbiddenException('MFA enrollment is required for operator actions');
+        }
 
         const indexes = await this.trackModel.collection.listIndexes().toArray();
         if (!indexes.some(isTrackIdentityIndex)) {
@@ -86,10 +91,20 @@ export class TrackEditService {
           { session, returnDocument: 'after', runValidators: true },
         ).select('_id name artist audio picture duration listens text ownerId album genres externalIds provenance publishedAt').lean().exec();
         if (!updated) throw new NotFoundException(`Track with id "${id}" was not found`);
+        const requestId = currentRequestId();
+        if (adminOverride) {
+          await this.connection.collection('adminaudit').insertOne({
+            at: new Date(), action: 'track.edit_admin', actorId: identity.id,
+            actorUsername: identity.username, actorRole: identity.role,
+            targetType: 'track', targetId: id,
+            ...(requestId ? { requestId } : {}),
+          }, { session });
+        }
         await this.cacheEventModel.create([{
           eventId,
           type: 'track.updated',
           trackId,
+          ...(requestId ? { requestId } : {}),
           state: 'pending',
           attempts: 0,
           nextAttemptAt: new Date(),

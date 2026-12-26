@@ -11,9 +11,9 @@ import { commentParentsMigration } from '../src/scripts/migrations/002-comment-p
 
 import { removeTrackCommentArraysMigration as contract } from '../src/scripts/migrations/003-remove-track-comment-arrays.js';
 
-const mongoUri = process.env.MONGODB_URI;
-if (!mongoUri) throw new Error('MONGODB_URI is required for comment parent migration tests');
-const databaseName = new URL(mongoUri).pathname.slice(1);
+const rootMongoUri = process.env.MONGO_TEST_ROOT_URI;
+if (!rootMongoUri) throw new Error('MONGO_TEST_ROOT_URI is required for comment parent migration tests');
+const databaseName = `gurach_test_comment_${randomUUID().replaceAll('-', '').slice(0, 12)}`;
 assertIsolatedTestDatabase(databaseName);
 
 describe('002-comment-parents migration (isolated Mongo integration)', () => {
@@ -27,21 +27,15 @@ describe('002-comment-parents migration (isolated Mongo integration)', () => {
   const targetFingerprint = 'e'.repeat(64);
 
   beforeAll(async () => {
-    client = new MongoClient(mongoUri!, { serverSelectionTimeoutMS: 10_000 });
+    client = new MongoClient(rootMongoUri!, { serverSelectionTimeoutMS: 10_000 });
     await client.connect();
     db = client.db(databaseName);
-    if (process.env.MONGO_TEST_ROOT_URI) {
-      rootClient = new MongoClient(process.env.MONGO_TEST_ROOT_URI, { serverSelectionTimeoutMS: 10_000 });
-      await rootClient.connect();
-    }
+    rootClient = new MongoClient(rootMongoUri!, { serverSelectionTimeoutMS: 10_000 });
+    await rootClient.connect();
   });
 
   afterAll(async () => {
-    if (db) {
-      await db.collection('comments').deleteMany({ _id: { $in: fixtureCommentIds } });
-      await db.collection('comment_quarantine').deleteMany({ originalId: { $in: fixtureCommentIds } });
-      await db.collection('tracks').deleteMany({ _id: { $in: fixtureTrackIds } });
-    }
+    if (db) await db.dropDatabase().catch(() => undefined);
     if (restoredDatabaseName?.startsWith('gurach_test_comment_restore_')) {
       await rootClient?.db(restoredDatabaseName).dropDatabase();
     }
@@ -85,7 +79,9 @@ describe('002-comment-parents migration (isolated Mongo integration)', () => {
       const tracksArchive = `/tmp/gurach-comment-${runId}-tracks.archive`;
       const commentsArchive = `/tmp/gurach-comment-${runId}-comments.archive`;
       restoredDatabaseName = `gurach_test_comment_restore_${runId.replaceAll('-', '').slice(0, 20)}`;
-      await writeFile(configPath, `uri: ${JSON.stringify(process.env.MONGO_TEST_INTERNAL_ROOT_URI)}\n`, { flag: 'wx', mode: 0o600 });
+      const internalRootUri = new URL(process.env.MONGO_TEST_INTERNAL_ROOT_URI);
+      internalRootUri.pathname = `/${databaseName}`;
+      await writeFile(configPath, `uri: ${JSON.stringify(internalRootUri.toString())}\n`, { flag: 'wx', mode: 0o600 });
       const runDocker = (args: string[]) => {
         const result = spawnSync('docker', args, { stdio: 'ignore' });
         if (result.error) throw result.error;

@@ -117,8 +117,20 @@ export class MediaOperation {
   @Prop({ type: Date, required: true, default: Date.now })
   nextAttemptAt: Date;
 
+  /** First claim time; wait duration is startedAt - createdAt. */
+  @Prop({ type: Date })
+  startedAt?: Date;
+
+  /** Terminal cleanup/publication time; processing duration is completedAt - startedAt. */
+  @Prop({ type: Date })
+  completedAt?: Date;
+
   @Prop({ type: String, maxlength: 64 })
   lastErrorCode?: string;
+
+  /** Originating HTTP request ID for end-to-end trace correlation; never exposed by the API. */
+  @Prop({ type: String, maxlength: 128 })
+  requestId?: string;
 }
 
 export type MediaOperationDocument = HydratedDocument<MediaOperation>;

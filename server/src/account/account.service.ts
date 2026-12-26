@@ -2,10 +2,11 @@ import { MusicFindingEntry } from './music-finding.schema.js';
 import { ArtworkWearReset } from './artwork-wear-reset.schema.js';
 import { User } from '../auth/schemas/user.schema.js';
 import { AccountFavorite } from './favorite.schema.js';
-import { BadRequestException, Injectable, NotFoundException, type OnModuleInit } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Types, type Connection, type Model } from 'mongoose';
 import { createHash } from 'node:crypto';
+import { fieldEncryption } from '../common/field-encryption-config.js';
 import { AccountListen } from './listen.schema.js';
 import { Track } from '../track/schemas/track.schema.js';
 import { Comment } from '../comment/schemas/comment.schema.js';
@@ -17,7 +18,7 @@ import type { AccountHistoryPage, AccountStatistics, MusicFinding, RecordAccount
 import type { ListenResult, TrackListPage } from '../contracts/track.contract.js';
 
 @Injectable()
-export class AccountService implements OnModuleInit {
+export class AccountService {
   constructor(
     @InjectModel(User.name) private readonly users: Model<User>,
     @InjectModel(AccountFavorite.name) private readonly favoriteEntries: Model<AccountFavorite>,
@@ -29,15 +30,6 @@ export class AccountService implements OnModuleInit {
     @InjectModel(ArtworkWearReset.name) private readonly artworkWearResets: Model<ArtworkWearReset>,
     @InjectModel(MusicFindingEntry.name) private readonly musicFindings: Model<MusicFindingEntry>,
   ) {}
-
-  async onModuleInit() {
-    // autoIndex is disabled globally; provision the account collections' unique
-    // keys before accepting concurrent favorites and listen writes.
-    await this.favoriteEntries.createCollection();
-    await this.favoriteEntries.createIndexes();
-    await this.listens.createCollection();
-    await this.listens.createIndexes();
-  }
 
   async preferences(userId: string) {
     const user = await this.users.findOne({ _id: userId, disabled: false }).select('preferredLocale').lean().exec();
@@ -139,13 +131,22 @@ export class AccountService implements OnModuleInit {
       throw new NotFoundException('Track is unavailable');
     }
     const key = { _id: `${userId}:${trackId.toHexString()}` };
+    const context = `musicfinding:${key._id}`;
+    const encryption = fieldEncryption();
     if (!draft) {
       const entry = await this.musicFindings.findOne(key).lean().exec();
-      return { note: entry?.note ?? '', stamps: entry?.stamps ?? [] };
+      const storedNote = entry?.note ?? '';
+      return {
+        note: encryption && storedNote ? encryption.decrypt(storedNote, 'musicfindings.note', context) : storedNote,
+        stamps: entry?.stamps ?? [],
+      };
     }
     const value = { note: draft.note.trim(), stamps: draft.stamps };
     if (!value.note && !value.stamps.length) await this.musicFindings.deleteOne(key).exec();
-    else await this.musicFindings.updateOne(key, { $set: value }, { upsert: true }).exec();
+    else {
+      const stored = { note: encryption && value.note ? encryption.encrypt(value.note, 'musicfindings.note', context) : value.note, stamps: value.stamps };
+      await this.musicFindings.updateOne(key, { $set: stored }, { upsert: true }).exec();
+    }
     return value;
   }
 

@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "environment": "local-stand",
+  "listeners": {
+    "https": { "host": "127.0.0.1", "port": 18443 },
+    "http": { "host": "127.0.0.1", "port": 18080 }
+  },
+  "tls": {
+    "minVersion": "TLSv1.3",
+    "maxVersion": "TLSv1.3",
+    "certificates": [
+      {
+        "host": "app.gurach.test",
+        "certFile": "${GURACH_INGRESS_STATE}/pki/public-app/leaf.crt",
+        "keyFile": "${GURACH_INGRESS_STATE}/pki/public-app/leaf.key",
+        "renewBeforeDays": 14
+      }
+    ],
+    "hsts": {
+      "enabled": true,
+      "maxAgeSeconds": 31536000,
+      "includeSubDomains": false,
+      "preload": false
+    },
+    "renewalCheckIntervalMs": 60000
+  },
+  "edgeSecretFile": "${GURACH_INGRESS_STATE}/secrets/edge.secret",
+  "upstreams": {
+    "next": { "protocol": "http", "host": "127.0.0.1", "port": 13000 },
+    "nest": { "protocol": "http", "host": "127.0.0.1", "port": 15000 }
+  },
+  "internalPolicy": { "allowInsecureLoopback": true },
+  "routes": [
+    { "id": "media-audio", "action": "proxy", "pathPrefix": "/static/audio/", "methods": ["GET", "HEAD"], "upstream": "nest", "streaming": true, "maxRequestBodyBytes": 0 },
+    { "id": "media-picture", "action": "proxy", "pathPrefix": "/static/picture/", "methods": ["GET", "HEAD"], "upstream": "nest", "streaming": true, "maxRequestBodyBytes": 0 },
+    { "id": "deny-internal", "action": "reject", "pathPrefix": "/api/internal", "status": 404 },
+    { "id": "deny-health", "action": "reject", "pathPrefix": "/health", "status": 404 },
+    { "id": "deny-metrics", "action": "reject", "pathPrefix": "/metrics", "status": 404 },
+    { "id": "deny-other-static", "action": "reject", "pathPrefix": "/static/", "status": 404 },
+    { "id": "bff-upload", "action": "proxy", "pathPrefix": "/api/tracks", "methods": ["POST"], "upstream": "next", "streaming": true, "maxRequestBodyBytes": 68157440 },
+    { "id": "bff", "action": "proxy", "pathPrefix": "/api/", "methods": ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"], "upstream": "next", "streaming": true, "maxRequestBodyBytes": 1048576 },
+    { "id": "web", "action": "proxy", "pathPrefix": "/", "methods": ["GET", "HEAD"], "upstream": "next", "streaming": true, "maxRequestBodyBytes": 0 }
+  ],
+  "limits": {
+    "maxConnections": 256,
+    "maxConcurrentRequests": 128,
+    "maxHeaderBytes": 16384,
+    "upstreamTimeoutMs": 30000,
+    "requestTimeoutMs": 30000,
+    "shutdownTimeoutMs": 10000
+  }
+}

@@ -23,6 +23,8 @@ test('mobile menu and playback settings keep the same audio and shared transport
   await expect(volume).toHaveAttribute('aria-valuetext', '2%')
   await volume.press('End')
   await expect(volume).toHaveAttribute('aria-valuetext', '100%')
+  const volumePaper = page.locator('.MuiPopover-paper').filter({ has: volume })
+  await expect(volumePaper).toHaveCSS('transform', 'none')
   const meter = page.locator('.MuiSlider-root').filter({ has: volume })
   const meterBox = (await meter.boundingBox())!
   expect(meterBox.height).toBeGreaterThanOrEqual(44)
@@ -37,6 +39,8 @@ test('mobile menu and playback settings keep the same audio and shared transport
   await volume.press('Home')
   await page.keyboard.press('Escape')
   await page.getByRole('button', { name: 'Открыть полноэкранный плеер' }).click()
+  await expect(page).toHaveURL(/\/player\?returnTo=/, { timeout: 30_000 })
+  await expect(page.getByRole('heading', { name: 'Track 1', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Перемешать порядок воспроизведения' })).toHaveAttribute('aria-pressed', 'true')
   await expect(page.getByRole('button', { name: /Переключить режим повтора/ })).toHaveAttribute('aria-pressed', 'true')
   await expect(page.getByRole('slider', { name: 'Громкость', exact: true })).toHaveValue('0')
