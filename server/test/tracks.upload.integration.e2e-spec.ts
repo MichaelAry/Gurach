@@ -255,6 +255,15 @@ describe('POST /tracks disk staging (Mongo integration)', () => {
       if (snapshot) expect(detail).toMatchObject({ externalIds: snapshot.externalIds,
         provenance: { albumSource: snapshot.albumSource, genreEvidence: snapshot.genreEvidence } });
       expect((await owner().get(new URL(detail.picture).pathname).expect(200)).body).toEqual(bytes);
+      if (snapshot) {
+        const externalIds = 'recordingMbid' in snapshot.externalIds ? { recordingMbid } : snapshot.externalIds;
+        const patch = { album: 'Owner correction', genres: ['Owner genre'] };
+        const updated = (await owner().patch(`/tracks/${trackId}`).send(patch).expect(200)).body;
+        expect(updated).toMatchObject({ ...patch, provenance: { albumSource: 'manual', pictureSource: snapshot.pictureSource,
+          genreEvidence: [], manualGenres: patch.genres } });
+        expect(updated.externalIds).toEqual(externalIds);
+        expect((await owner().get(`/tracks/${trackId}`).expect(200)).body).toEqual(updated);
+      }
       await trackService.deleteOne(trackId, fixtureActor);
       await app.get(MaintenanceService).runOnce();
     }
