@@ -87,7 +87,7 @@ function Inbox({ identity }: { identity: string }) {
     {loading && <Typography role="status">{t('loading')}</Typography>}
     {failed && <Alert severity="error">{t('loadFailed')} <Button onClick={reload}>{t('retry')}</Button></Alert>}
     {writeFailed && <Alert severity="error">{t('writeFailed')} <Button onClick={reload}>{t('refresh')}</Button></Alert>}
-    {!loading && !failed && items.length === 0 && <Typography>{t('empty')}</Typography>}
+    {!loading && !failed && items.length === 0 && !next && <Typography>{t('empty')}</Typography>}
     {next && !failed && <Button disabled={loading || !!pending} onClick={() => { setLoading(true); setCursor(next) }}>{t('more')}</Button>}
   </Stack>
 }
