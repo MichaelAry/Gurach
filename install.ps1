@@ -25,7 +25,8 @@ $desktopPaths = @(
 )
 $lock = $null
 $logging = $false
-$script:envKeys = @('MONGO_KEY', 'MONGO_ROOT_PASSWORD', 'MONGO_APP_PASSWORD', 'CACHE_SECRET', 'INITIAL_PASSWORD')
+$script:baseEnvKeys = @('MONGO_KEY', 'MONGO_ROOT_PASSWORD', 'MONGO_APP_PASSWORD', 'CACHE_SECRET', 'INITIAL_PASSWORD')
+$script:envKeys = @('MONGO_KEY', 'MONGO_ROOT_PASSWORD', 'MONGO_APP_PASSWORD', 'MONGO_MIGRATOR_PASSWORD', 'CACHE_SECRET', 'INITIAL_PASSWORD')
 
 function Protect-PrivatePath {
     param([string] $Path, [switch] $Container)
@@ -74,12 +75,22 @@ function Assert-KeyringValue {
     }
 }
 
+function Assert-MigratorValue {
+    param([string] $Value, [string] $Path)
+    if ([string]::IsNullOrEmpty($Value) -or ($Value -notmatch '^[A-Za-z0-9._~-]+$')) {
+        throw "Invalid GURACH_MONGO_MIGRATOR_PASSWORD in $Path. Restore the file from backup or move it aside before a new installation."
+    }
+}
+
 function Assert-InstallEnv {
     param([string] $Path)
-    foreach ($key in $script:envKeys) {
+    foreach ($key in $script:baseEnvKeys) {
         if ([string]::IsNullOrEmpty((Get-EnvValue -Path $Path -Key "GURACH_$key"))) {
             throw "Missing GURACH_$key in $Path. Restore the file from backup or move it aside before a new installation."
         }
+    }
+    if (Test-EnvKey -Path $Path -Key 'GURACH_MONGO_MIGRATOR_PASSWORD') {
+        Assert-MigratorValue -Value (Get-EnvValue -Path $Path -Key 'GURACH_MONGO_MIGRATOR_PASSWORD') -Path $Path
     }
     foreach ($key in 'GURACH_WEB_PORT', 'GURACH_API_PORT') {
         $value = Get-EnvValue -Path $Path -Key $key
@@ -102,6 +113,17 @@ function Ensure-FieldKeyring {
     $suffix = if ($text.Length -gt 0 -and -not $text.EndsWith("`n")) { "`n" } else { '' }
     $temp = "$Path.tmp"
     [IO.File]::WriteAllText($temp, $text + $suffix + "GURACH_FIELD_KEYRING_B64=$(New-FieldKeyring)`n")
+    Protect-PrivatePath -Path $temp
+    Move-Item -LiteralPath $temp -Destination $Path -Force
+}
+
+function Ensure-MigratorSecret {
+    param([string] $Path)
+    if (Test-EnvKey -Path $Path -Key 'GURACH_MONGO_MIGRATOR_PASSWORD') { return }
+    $text = [IO.File]::ReadAllText($Path)
+    $suffix = if ($text.Length -gt 0 -and -not $text.EndsWith("`n")) { "`n" } else { '' }
+    $temp = "$Path.tmp"
+    [IO.File]::WriteAllText($temp, $text + $suffix + "GURACH_MONGO_MIGRATOR_PASSWORD=$(New-Secret)`n")
     Protect-PrivatePath -Path $temp
     Move-Item -LiteralPath $temp -Destination $Path -Force
 }
@@ -216,19 +238,11 @@ try {
     }
     if ($Resume) { Remove-ItemProperty -Path $runKey -Name 'GurachInstall' -ErrorAction SilentlyContinue }
 
-    if (!(Test-Path -LiteralPath "$state\install.env") -or (Get-Item -LiteralPath "$state\install.env").Length -eq 0) {
-        $secrets = foreach ($key in $script:envKeys) {
-            "GURACH_${key}=$(New-Secret)"
-        }
-        $secrets += "GURACH_FIELD_KEYRING_B64=$(New-FieldKeyring)"
-        [IO.File]::WriteAllLines("$state\install.env.tmp", [string[]]$secrets)
-        Move-Item -LiteralPath "$state\install.env.tmp" -Destination "$state\install.env" -Force
+    $envPath = "$state\install.env"
+    $envPending = "$state\install.env.pending"
+    if ((Test-Path -LiteralPath $envPath) -and (Get-Item -LiteralPath $envPath).Length -ne 0) {
+        Assert-InstallEnv -Path $envPath
     }
-    Protect-PrivatePath -Path "$state\install.env"
-    Assert-InstallEnv -Path "$state\install.env"
-    Ensure-FieldKeyring -Path "$state\install.env"
-    Protect-PrivatePath -Path "$state\install.env"
-    Assert-InstallEnv -Path "$state\install.env"
 
     $desktop = $desktopPaths | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
     if (!$desktop) {
@@ -287,6 +301,26 @@ try {
     if ($engine -ne 'linux') { throw 'Docker Desktop Linux engine did not become ready.' }
     Invoke-Docker --context desktop-linux compose version
 
+    Remove-Item -LiteralPath $envPending -ErrorAction SilentlyContinue
+    if ((Test-Path -LiteralPath $envPath) -and (Get-Item -LiteralPath $envPath).Length -eq 0) {
+        $envFileExists = $false
+    } else {
+        $envFileExists = Test-Path -LiteralPath $envPath
+    }
+    if ($envFileExists) {
+        Copy-Item -LiteralPath $envPath -Destination $envPending -Force
+    } else {
+        $secrets = foreach ($key in $script:envKeys) {
+            "GURACH_${key}=$(New-Secret)"
+        }
+        [IO.File]::WriteAllLines($envPending, [string[]]$secrets)
+    }
+    Protect-PrivatePath -Path $envPending
+    Ensure-FieldKeyring -Path $envPending
+    Ensure-MigratorSecret -Path $envPending
+    Protect-PrivatePath -Path $envPending
+    Assert-InstallEnv -Path $envPending
+
     $payload = "$state\runtime"
     New-Item -ItemType Directory -Path "$payload\deploy", "$payload\docker\mongo" -Force | Out-Null
     foreach ($file in 'compose.yml', 'mongo-ready.js', 'setup.mjs', 'base-images.env', 'release-manifest.json', 'check-image-refs.sh') {
@@ -304,7 +338,7 @@ try {
         Protect-PrivatePath -Path $imagesPending
         Assert-ReleaseManifest -ImagesPath $imagesPending -ManifestPath "$source\deploy\release-manifest.json"
         Assert-ImagesEnv -Path $imagesPending -Release
-        $imageArgs = @('--context', 'desktop-linux', 'compose', '--env-file', $imagesPending, '--env-file', "$state\install.env", '-f', "$payload\deploy\compose.yml")
+        $imageArgs = @('--context', 'desktop-linux', 'compose', '--env-file', $imagesPending, '--env-file', $envPending, '-f', "$payload\deploy\compose.yml")
         try {
             Invoke-Docker @imageArgs pull mongodb api client
         } catch {
@@ -326,7 +360,7 @@ try {
         [IO.File]::WriteAllText($imagesPending, "GURACH_NODE_IMAGE=$nodeImage`nGURACH_MONGO_IMAGE=$mongoImage`n")
         Protect-PrivatePath -Path $imagesPending
         Assert-ImagesEnv -Path $imagesPending
-        $imageArgs = @('--context', 'desktop-linux', 'compose', '--env-file', $imagesPending, '--env-file', "$state\install.env", '-f', "$source\deploy\compose.yml", '-f', "$source\deploy\compose.build.yml")
+        $imageArgs = @('--context', 'desktop-linux', 'compose', '--env-file', $imagesPending, '--env-file', $envPending, '-f', "$source\deploy\compose.yml", '-f', "$source\deploy\compose.build.yml")
         try {
             Invoke-Docker @imageArgs build api client
         } catch {
@@ -336,6 +370,9 @@ try {
     }
     Move-Item -LiteralPath $imagesPending -Destination "$state\images.env" -Force
     Protect-PrivatePath -Path "$state\images.env"
+    Move-Item -LiteralPath $envPending -Destination $envPath -Force
+    Protect-PrivatePath -Path $envPath
+    Assert-InstallEnv -Path $envPath
 
     $envFiles = @('--env-file', "$state\images.env", '--env-file', "$state\install.env")
     $compose = @('--context', 'desktop-linux', 'compose') + $envFiles + @('-f', "$payload\deploy\compose.yml")
@@ -370,6 +407,7 @@ try {
     Write-Host "Setup log: $state\install.log"
     exit 1
 } finally {
+    Remove-Item -LiteralPath "$state\install.env.pending" -ErrorAction SilentlyContinue
     if ($logging) { Stop-Transcript | Out-Null }
     if ($lock) { $lock.Dispose() }
 }

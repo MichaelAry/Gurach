@@ -238,6 +238,21 @@ async function restoreBaseline() {
   console.log('P0 archive restored into the new gurach database; the original Mongo volume was not changed');
 }
 
+async function initializeDevDatabase() {
+  const { app } = await loadPrivateEnv();
+  run('docker', composeArgs('up', '-d'));
+  await waitForPrimary();
+  await verifyAppConnection(app);
+  const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  run(npm, [
+    'run', 'db:initialize', '--prefix', path.join(root, 'server'), '--',
+    '--database', databaseName, '--apply',
+  ], {
+    env: { ...process.env, MONGODB_URI: app.MONGODB_URI },
+  });
+  console.log(`Developer database ${databaseName} is initialized; run readiness only starts the API process`);
+}
+
 async function backupDevDatabase() {
   await loadPrivateEnv();
   await waitForPrimary();
@@ -270,5 +285,6 @@ if (action === 'up') await up();
 else if (action === 'down') run('docker', composeArgs('down'));
 else if (action === 'status') run('docker', composeArgs('ps'));
 else if (action === 'restore-baseline') await restoreBaseline();
+else if (action === 'init') await initializeDevDatabase();
 else if (action === 'backup') await backupDevDatabase();
-else throw new Error('Usage: node scripts/dev-db.mjs [up|down|status|restore-baseline|backup]');
+else throw new Error('Usage: node scripts/dev-db.mjs [up|init|down|status|restore-baseline|backup]');

@@ -45,6 +45,7 @@
     "auth:provision": "npm run tools:build && node .tools/src/scripts/auth-provision.js",
     "security:migrate-fields": "npm run tools:build && node .tools/src/scripts/field-encryption-migrate.js",
     "mongo:roles": "npm run tools:build && node .tools/src/scripts/mongo-roles.js",
+    "db:initialize": "npm run tools:build && node .tools/src/scripts/migrate.js db:initialize",
     "backup:create": "npm run tools:build && node .tools/src/scripts/backup.js create",
     "backup:verify": "npm run tools:build && node .tools/src/scripts/backup.js verify",
     "backup:restore": "npm run tools:build && node .tools/src/scripts/backup.js restore",

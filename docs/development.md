@@ -32,6 +32,8 @@ prlimit --version
 
 # 1. Рекомендуемая локальная БД (приватные креды создаются один раз)
 node scripts/dev-db.mjs up
+# Явная идемпотентная инициализация пустой dev-базы всеми миграциями:
+node scripts/dev-db.mjs init
 
 # 2. Бэкенд (Nest) — отдельный терминал
 cd server
@@ -338,11 +340,11 @@ sidecar-манифест, отпечатки и SHA-256. Подробности,
 - `012-controlled-registration` — миграция для управляемой регистрации, см.
   [инструкцию для оператора](implementation/controlled-registration.md).
 
-В [реестре](../server/src/scripts/migrations/registry.ts) 12 миграций в порядке 001, 002, 003, 004, 006–013. Номера 005 в реестре нет. Первые три готовят жизненный цикл треков, родителей комментариев и удаление старых обратных массивов. Runtime не создаёт коллекции и индексы при старте (`autoIndex: false`, `autoCreate: false`); DDL входит только в миграции. Проверка готовности в [HealthController](../server/src/health/health.controller.ts) читает состояние/индексы и не заменяет журнал миграций. Порядок ролей и границы DDL — в [schema-evolution](execution/schema-evolution.md).
+В [реестре](../server/src/scripts/migrations/registry.ts) 12 миграций в порядке 001, 002, 003, 004, 006–013. Номера 005 в реестре нет. Первые три готовят жизненный цикл треков, родителей комментариев и удаление старых обратных массивов. Runtime не создаёт коллекции и индексы при старте (`autoIndex: false`, `autoCreate: false`); DDL входит только в миграции. Проверка готовности в [HealthController](../server/src/health/health.controller.ts) читает состояние/индексы и не заменяет журнал миграций. Порядок ролей, инициализации и обновления существующей базы — в [schema-evolution](execution/schema-evolution.md).
 
 | Окружение | Как подготовить базу |
 |---|---|
-| Dev `gurach` | `node scripts/dev-db.mjs up` запускает replica set без миграций. |
+| Dev `gurach` | `node scripts/dev-db.mjs up` запускает replica set; `node scripts/dev-db.mjs init` явно применяет все миграции и безопасен при повторе (откажется при доменных данных с неполным реестром). |
 | Тестовая копия `gurach_test_*` | Обычный runner разрешает применение с `--apply` на отдельной копии. Для интеграционных тестов используйте `test:isolated`. |
 | Стенд `gurach_staging_*` | Отдельный режим `--staging` с собственной ролью, приватным отчётом и подтверждением цели. Следуйте [регламенту](execution/migrations.md#staging-release-and-recovery). |
 | Локальная установка с Docker | [setup.mjs](../deploy/setup.mjs) применяет и проверяет миграции на пустой базе перед запуском. Если нужны новые миграции и уже есть данные, установка останавливается. |

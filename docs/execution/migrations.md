@@ -80,7 +80,7 @@ separate database-scoped migration user, `GURACH_MIGRATOR_USER` confirms its nam
 and `GURACH_STAGING_DATABASE` confirms the database. The normal `MONGODB_URI`
 continues to identify the distinct runtime account. Grant migrator readWrite
 and dbAdmin on this staging database only; do not grant cluster or production
-roles. The readiness check only reads migration state and index metadata. Runtime no longer issues index/collection DDL: account and shared coordination indexes (including `_gurach_rate_limits` and `_gurach_upload_slots` TTL) are installed by `013-service-indexes`. Use the minimal runtime role from [schema-evolution.md](schema-evolution.md); readiness only verifies state/index metadata.
+roles. The readiness check only reads migration state and index metadata. Runtime no longer issues index/collection DDL: account and shared coordination indexes (including `_gurach_rate_limits` and `_gurach_upload_slots` TTL) are installed by `013-service-indexes`. Use the minimal runtime role from [schema-evolution.md](schema-evolution.md); readiness only verifies state/index metadata. Existing installed/production updates use the explicit `--existing` workflow there, not automatic startup.
 
 Preflight: run `db:audit` and each `db:migrate:plan` with `--staging`, a fresh
 `--report .local/migration-private/<release>-<id>-plan.json`, and the explicit
@@ -146,7 +146,7 @@ or restoration.
 
 ### Verification performed for this release workflow
 
-The ten-migration exercises below predate `012-controlled-registration` and `013-service-indexes`. The current manifest has 12 entries (001–013 without 005). See the [current assessment](acceptance-report.md).
+The ten-migration exercises below predate `012-controlled-registration` and `013-service-indexes`. The current manifest has 12 entries (001–013 without 005); PROD-11/12 rehearsed all 12 on an isolated copy, including quota verification and retained media. See [schema-evolution](schema-evolution.md) and the [current assessment](acceptance-report.md).
 
 On 2026-11-16, an ephemeral authenticated Mongo replica set was provisioned
 using the existing isolated runner bootstrap. A new empty staging database and

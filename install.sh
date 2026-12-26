@@ -14,8 +14,9 @@ flock -n 9 || { echo 'Gurach installation is already running.' >&2; exit 1; }
 install_env="$state/install.env"
 images_env="$state/images.env"
 images_pending="$images_env.pending"
+env_pending="$state/install.env.pending"
 cleanup() {
-    rm -f "$state/install.env.tmp" "$images_pending"
+    rm -f "$state/install.env.tmp" "$env_pending" "$images_pending"
 }
 trap cleanup EXIT
 
@@ -57,6 +58,23 @@ validate_keyring_value() {
     esac
 }
 
+validate_migrator_value() {
+    case "$1" in
+        ''|*[!A-Za-z0-9._~-]*) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+
+append_env_line() {
+    _path=$1
+    _name=$2
+    _value=$3
+    if [ -s "$_path" ] && [ -n "$(tail -c 1 "$_path")" ]; then
+        printf '\n' >> "$_path"
+    fi
+    printf 'GURACH_%s=%s\n' "$_name" "$_value" >> "$_path"
+}
+
 validate_pinned_ref() {
     _name=$1
     _value=$2
@@ -85,25 +103,18 @@ validate_install_env() {
             exit 1
         fi
     fi
+    if grep -q '^GURACH_MONGO_MIGRATOR_PASSWORD=' "$install_env"; then
+        migrator=$(env_value "$install_env" GURACH_MONGO_MIGRATOR_PASSWORD)
+        if ! validate_migrator_value "$migrator"; then
+            printf 'Invalid GURACH_MONGO_MIGRATOR_PASSWORD in %s. Restore the file from backup or move it aside before a new installation.\n' "$install_env" >&2
+            exit 1
+        fi
+    fi
 }
 
-if [ ! -s "$install_env" ]; then
-    for key in MONGO_KEY MONGO_ROOT_PASSWORD MONGO_APP_PASSWORD CACHE_SECRET INITIAL_PASSWORD; do
-        printf 'GURACH_%s=%s\n' "$key" "$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
-    done > "$state/install.env.tmp"
-    printf 'GURACH_FIELD_KEYRING_B64=%s\n' "$(field_keyring_b64)" >> "$state/install.env.tmp"
-    mv "$state/install.env.tmp" "$install_env"
-fi
-chmod 600 "$install_env"
-validate_install_env
-if ! grep -q '^GURACH_FIELD_KEYRING_B64=' "$install_env"; then
-    # Upgrade an existing installation: keep every existing secret and append one keyring.
-    cp "$install_env" "$state/install.env.tmp"
-    if [ -n "$(tail -c 1 "$install_env")" ]; then printf '\n' >> "$state/install.env.tmp"; fi
-    printf 'GURACH_FIELD_KEYRING_B64=%s\n' "$(field_keyring_b64)" >> "$state/install.env.tmp"
-    chmod 600 "$state/install.env.tmp"
-    mv "$state/install.env.tmp" "$install_env"
-    chmod 600 "$install_env"
+if [ -s "$install_env" ]; then
+    # Validate existing secrets read-only before any mutation or Docker action.
+    validate_install_env
 fi
 
 admin() {
@@ -167,6 +178,29 @@ fi
 docker_cmd info >/dev/null
 docker_cmd compose version
 
+prepare_env_pending() {
+    if [ -s "$install_env" ]; then
+        cp "$install_env" "$env_pending"
+    else
+        : > "$env_pending"
+    fi
+    if [ ! -s "$env_pending" ]; then
+        for key in MONGO_KEY MONGO_ROOT_PASSWORD MONGO_APP_PASSWORD MONGO_MIGRATOR_PASSWORD CACHE_SECRET INITIAL_PASSWORD; do
+            append_env_line "$env_pending" "$key" "$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
+        done
+    fi
+    if ! grep -q '^GURACH_FIELD_KEYRING_B64=' "$env_pending"; then
+        # Upgrade an existing installation: keep every existing secret and append one keyring.
+        append_env_line "$env_pending" FIELD_KEYRING_B64 "$(field_keyring_b64)"
+    fi
+    if ! grep -q '^GURACH_MONGO_MIGRATOR_PASSWORD=' "$env_pending"; then
+        # Upgrade an existing installation: keep existing keyring/secrets and append a separate migrator secret.
+        append_env_line "$env_pending" MONGO_MIGRATOR_PASSWORD "$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
+    fi
+    chmod 600 "$env_pending"
+}
+prepare_env_pending
+
 payload="$state/runtime"
 mkdir -p "$payload/deploy" "$payload/docker/mongo"
 cp "$source_dir/deploy/compose.yml" "$source_dir/deploy/mongo-ready.js" "$source_dir/deploy/setup.mjs" "$payload/deploy/"
@@ -200,7 +234,7 @@ if [ -f "$source_dir/deploy/images.env" ]; then
         fi
         validate_pinned_ref "$key" "$value"
     done
-    if ! docker_cmd compose --env-file "$images_pending" --env-file "$install_env" \
+    if ! docker_cmd compose --env-file "$images_pending" --env-file "$env_pending" \
         -f "$payload/deploy/compose.yml" pull mongodb api client; then
         printf 'Could not download Gurach images. Check network access and free disk space, then run the installer again. Existing data was not changed.\n' >&2
         exit 1
@@ -219,7 +253,7 @@ else
     validate_pinned_ref GURACH_MONGO_IMAGE "$mongo_image"
     printf 'GURACH_NODE_IMAGE=%s\nGURACH_MONGO_IMAGE=%s\n' "$node_image" "$mongo_image" > "$images_pending"
     chmod 600 "$images_pending"
-    if ! docker_cmd compose --env-file "$images_pending" --env-file "$install_env" \
+    if ! docker_cmd compose --env-file "$images_pending" --env-file "$env_pending" \
         -f "$source_dir/deploy/compose.yml" -f "$source_dir/deploy/compose.build.yml" build api client; then
         printf 'Could not build Gurach images. Check network access, free disk space and Docker, then run the installer again. Existing data was not changed.\n' >&2
         exit 1
@@ -228,6 +262,10 @@ fi
 chmod 600 "$images_pending"
 mv "$images_pending" "$images_env"
 chmod 600 "$images_env"
+chmod 600 "$env_pending"
+mv "$env_pending" "$install_env"
+chmod 600 "$install_env"
+validate_install_env
 
 if [ -n "${GURACH_WEB_PORT:-}" ]; then validate_port GURACH_WEB_PORT "$GURACH_WEB_PORT"; fi
 if [ -n "${GURACH_API_PORT:-}" ]; then validate_port GURACH_API_PORT "$GURACH_API_PORT"; fi

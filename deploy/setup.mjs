@@ -5,11 +5,13 @@ import { createTargetFingerprint } from './dist/scripts/lib/migration-context.js
 import { MigrationRunner } from './dist/scripts/lib/migration-runner.js';
 import { migrationDefinitions } from './dist/scripts/migrations/registry.js';
 
+// This service runs before any application writers on the installer's private MongoDB.
+// Schema DDL uses the separate database-scoped migrator account, never the runtime user.
+const migrationUri = process.env.MIGRATOR_MONGODB_URI;
+if (!migrationUri) throw new Error('MIGRATOR_MONGODB_URI is required for installer schema bootstrap');
 mkdirSync('/data/staging', { recursive: true, mode: 0o700 });
 chmodSync('/data/staging', 0o700);
-
-// This service runs before any application writers on the installer's private MongoDB.
-const client = new MongoClient(process.env.MONGODB_URI, { serverSelectionTimeoutMS: 10_000 });
+const client = new MongoClient(migrationUri, { serverSelectionTimeoutMS: 10_000 });
 await client.connect();
 try {
   const db = client.db('gurach');
