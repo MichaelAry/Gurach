@@ -43,6 +43,10 @@ const FIELD_TARGETS: readonly {
   { collection: 'users', field: 'recoveryEmail', purpose: 'users.recoveryEmail', context: (row) => `user:${String(row._id)}` },
   { collection: 'recoverytokens', field: 'email', purpose: 'recoverytokens.email', context: (row) => `user:${String(row.userId)}:${String(row.purpose)}` },
   { collection: 'musicfindingentries', field: 'note', purpose: 'musicfindings.note', context: (row) => `musicfinding:${String(row._id)}` },
+  // Future PROD-08 common version (678e20d5) protects operator TOTP secrets with
+  // the same PROD-07 AEAD envelope and user:<id> context.
+  { collection: 'users', field: 'mfaSecret', purpose: 'users.mfaSecret', context: (row) => `user:${String(row._id)}` },
+  { collection: 'users', field: 'mfaPendingSecret', purpose: 'users.mfaPendingSecret', context: (row) => `user:${String(row._id)}` },
 ];
 
 export interface BackupFileEntry {
@@ -195,6 +199,23 @@ export interface RestoreBackupOptions {
   restoredKeyringFile: string;
   restoredQuarantineDir?: string;
   allowSameDatabaseName?: boolean;
+  /** Restore-time policy timestamp; defaults to the start of restore. */
+  now?: Date;
+  /** Test hook used to simulate legal TTL deletion before verification. */
+  beforeVerification?: (db: Db) => Promise<void>;
+}
+
+export interface RestorePolicyReport {
+  version: 1;
+  appliedAt: string;
+  removedDocuments: Record<string, number>;
+  removedByReason: Record<string, number>;
+  removedExpiredLeases: number;
+  clearedExpiredLeaseFields: number;
+  removedExpiredQuotaReservations: number;
+  removedExpiredQuotaReservedBytes: number;
+  clearedExpiredMfaPending: number;
+  ttlDeletedDuringVerification: number;
 }
 
 export interface RestoreBackupReport {
@@ -218,6 +239,7 @@ export interface RestoreBackupReport {
   quotas: QuotaSummary;
   unfinished: UnfinishedSummary;
   links: { checked: number; issues: number };
+  policy: RestorePolicyReport;
 }
 
 export interface BackupStatusResult {
@@ -1254,7 +1276,224 @@ export async function verifyBackupArchive(
   };
 }
 
-async function restoreCollections(db: Db, backupDir: string, manifest: BackupManifest): Promise<void> {
+interface TtlField {
+  field: string;
+  seconds: number;
+}
+
+interface ExpectedCollection {
+  name: string;
+  ttlFields: TtlField[];
+  expectedCount: number;
+  expectedHash?: string;
+  ttlDocs?: Map<string, { hash: string; expiresAt: number }>;
+}
+
+function numericValue(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (value && typeof value === 'object' && 'valueOf' in value && typeof value.valueOf === 'function') {
+    const converted = Number((value as { valueOf: () => unknown }).valueOf());
+    if (Number.isFinite(converted)) return converted;
+  }
+  return undefined;
+}
+
+function collectionTtlFields(collection: CollectionManifest): TtlField[] {
+  const fields = new Map<string, number>();
+  for (const indexEjson of collection.indexes) {
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = fromEjson<Record<string, unknown>>(indexEjson);
+    } catch {
+      continue;
+    }
+    const seconds = numericValue(parsed.expireAfterSeconds);
+    const key = parsed.key;
+    if (seconds === undefined || seconds < 0 ||
+      !key || typeof key !== 'object' || Array.isArray(key)) continue;
+    const keys = Object.keys(key as Record<string, unknown>);
+    if (keys.length !== 1) continue;
+    fields.set(keys[0], seconds);
+  }
+  return [...fields.entries()].map(([field, seconds]) => ({ field, seconds }));
+}
+
+function nestedFieldValue(document: Document, field: string): unknown {
+  let current: unknown = document;
+  for (const part of field.split('.')) {
+    if (!current || typeof current !== 'object' || Array.isArray(current)) return undefined;
+    current = (current as Document)[part];
+  }
+  return current;
+}
+
+function dateValue(value: unknown): Date | undefined {
+  return value instanceof Date && Number.isFinite(value.getTime()) ? value : undefined;
+}
+
+function isFutureDate(value: unknown, nowMs: number): boolean {
+  const date = dateValue(value);
+  return Boolean(date && date.getTime() > nowMs);
+}
+
+function earliestTtlExpiry(document: Document, ttlFields: readonly TtlField[]): number {
+  let earliest = Number.POSITIVE_INFINITY;
+  for (const ttl of ttlFields) {
+    const value = dateValue(nestedFieldValue(document, ttl.field));
+    if (value) earliest = Math.min(earliest, value.getTime() + ttl.seconds * 1000);
+  }
+  return earliest;
+}
+
+function emptyRestorePolicy(now: Date): RestorePolicyReport {
+  return {
+    version: 1,
+    appliedAt: now.toISOString(),
+    removedDocuments: {},
+    removedByReason: {},
+    removedExpiredLeases: 0,
+    clearedExpiredLeaseFields: 0,
+    removedExpiredQuotaReservations: 0,
+    removedExpiredQuotaReservedBytes: 0,
+    clearedExpiredMfaPending: 0,
+    ttlDeletedDuringVerification: 0,
+  };
+}
+
+function recordPolicyRemoval(stats: RestorePolicyReport, collectionName: string, reason: string): void {
+  stats.removedDocuments[collectionName] = (stats.removedDocuments[collectionName] ?? 0) + 1;
+  stats.removedByReason[reason] = (stats.removedByReason[reason] ?? 0) + 1;
+}
+
+function validateProtectedDocument(
+  collectionName: string,
+  document: Document,
+  encryption: FieldEncryption,
+): void {
+  for (const target of FIELD_TARGETS) {
+    if (target.collection !== collectionName) continue;
+    const value: unknown = document[target.field];
+    if (typeof value !== 'string' || value === '' || !value.startsWith('enc:')) continue;
+    try {
+      encryption.decrypt(value, target.purpose, target.context(document));
+    } catch {
+      throw new Error(`Restored encrypted field ${collectionName}.${target.field} could not be decrypted`);
+    }
+  }
+}
+
+function applyRestorePolicy(
+  collectionName: string,
+  document: Document,
+  nowMs: number,
+  ttlFields: readonly TtlField[],
+  stats: RestorePolicyReport,
+): Document | null {
+  if (collectionName === 'sessions') {
+    // Revoked sessions keep revokedAt and therefore stay invalid; expired or
+    // malformed sessions must not be restored as usable credentials.
+    if (!isFutureDate(document.expiresAt, nowMs)) {
+      recordPolicyRemoval(stats, collectionName, 'expired-session');
+      return null;
+    }
+  } else if (collectionName === 'recoverytokens') {
+    if (!isFutureDate(document.expiresAt, nowMs)) {
+      recordPolicyRemoval(stats, collectionName, 'expired-one-time-token');
+      return null;
+    }
+  } else if (collectionName === 'mfa_challenges') {
+    if (!isFutureDate(document.expiresAt, nowMs)) {
+      recordPolicyRemoval(stats, collectionName, 'expired-mfa-challenge');
+      return null;
+    }
+  } else if (collectionName === 'auth_confirmations') {
+    if (!isFutureDate(document.expiresAt, nowMs)) {
+      recordPolicyRemoval(stats, collectionName, 'expired-auth-confirmation');
+      return null;
+    }
+  } else if (collectionName === 'users') {
+    if (Array.isArray(document.quotaEntries)) {
+      const kept: unknown[] = [];
+      let removedCount = 0;
+      let removedBytes = 0;
+      for (const rawEntry of document.quotaEntries as unknown[]) {
+        if (rawEntry && typeof rawEntry === 'object' && !Array.isArray(rawEntry)) {
+          const entry = rawEntry as Record<string, unknown>;
+          if (entry.state === 'reserved' && !isFutureDate(entry.expiresAt, nowMs)) {
+            removedCount += 1;
+            const bytes = numericValue(entry.bytes);
+            if (bytes !== undefined && Number.isSafeInteger(bytes) && bytes >= 0) removedBytes += bytes;
+            continue;
+          }
+        }
+        kept.push(rawEntry);
+      }
+      if (removedCount > 0) {
+        document.quotaEntries = kept;
+        stats.removedExpiredQuotaReservations += removedCount;
+        stats.removedExpiredQuotaReservedBytes += removedBytes;
+      }
+    }
+    if ((document.mfaPendingSecret !== undefined || document.mfaPendingExpiresAt !== undefined) &&
+      !isFutureDate(document.mfaPendingExpiresAt, nowMs)) {
+      delete document.mfaPendingSecret;
+      delete document.mfaPendingExpiresAt;
+      stats.clearedExpiredMfaPending += 1;
+    }
+  } else if (collectionName === '_gurach_upload_slots') {
+    if (Array.isArray(document.leases)) {
+      const kept: Document[] = [];
+      let removed = 0;
+      let maxExpiry = 0;
+      for (const rawLease of document.leases as unknown[]) {
+        if (rawLease && typeof rawLease === 'object' && !Array.isArray(rawLease) &&
+          isFutureDate((rawLease as Document).expiresAt, nowMs)) {
+          const lease = rawLease as Document;
+          kept.push(lease);
+          const expiresAt = dateValue(lease.expiresAt)!.getTime();
+          if (expiresAt > maxExpiry) maxExpiry = expiresAt;
+        } else {
+          removed += 1;
+        }
+      }
+      if (removed > 0) stats.removedExpiredLeases += removed;
+      if (kept.length === 0) {
+        recordPolicyRemoval(stats, collectionName, 'expired-upload-slot');
+        return null;
+      }
+      if (removed > 0) {
+        document.leases = kept;
+        document.expireAt = new Date(maxExpiry);
+      }
+    }
+  } else if (collectionName === 'mediaoperations' || collectionName === 'cacheevents') {
+    if ((document.leaseOwner !== undefined || document.leaseToken !== undefined || document.leaseUntil !== undefined) &&
+      !isFutureDate(document.leaseUntil, nowMs)) {
+      delete document.leaseOwner;
+      delete document.leaseToken;
+      delete document.leaseUntil;
+      stats.clearedExpiredLeaseFields += 1;
+    }
+  } else if (collectionName === 'metadata_provider_slots') {
+    if (document.token !== undefined && !isFutureDate(document.next, nowMs)) {
+      delete document.token;
+      stats.clearedExpiredLeaseFields += 1;
+    }
+  }
+  if (ttlFields.length > 0 && earliestTtlExpiry(document, ttlFields) <= nowMs) {
+    recordPolicyRemoval(stats, collectionName, 'ttl-expired');
+    return null;
+  }
+  return document;
+}
+
+async function restoreCollections(
+  db: Db,
+  backupDir: string,
+  manifest: BackupManifest,
+  policy: { nowMs: number; stats: RestorePolicyReport; encryption: FieldEncryption },
+): Promise<Map<string, ExpectedCollection>> {
+  const expectedCollections = new Map<string, ExpectedCollection>();
   for (const collection of manifest.collections) {
     const exists = await db.listCollections({ name: collection.name }, { nameOnly: true }).hasNext();
     if (!exists) {
@@ -1269,11 +1508,30 @@ async function restoreCollections(db: Db, backupDir: string, manifest: BackupMan
     const target = db.collection(collection.name);
     const filePath = resolveInside(backupDir, collection.file, 'Backup collection archive');
     const reader = createInterface({ input: createReadStream(filePath, { encoding: 'utf8' }), crlfDelay: Infinity });
+    const ttlFields = collectionTtlFields(collection);
+    const ttlDocs = ttlFields.length > 0
+      ? new Map<string, { hash: string; expiresAt: number }>()
+      : undefined;
+    const expectedHash = createHash('sha256');
+    let expectedCount = 0;
     let batch: Document[] = [];
     try {
       for await (const line of reader) {
         if (!line) continue;
-        batch.push(fromEjson<Document>(line));
+        const raw = fromEjson<Document>(line);
+        validateProtectedDocument(collection.name, raw, policy.encryption);
+        const document = applyRestorePolicy(collection.name, raw, policy.nowMs, ttlFields, policy.stats);
+        if (!document) continue;
+        expectedCount += 1;
+        if (ttlDocs) {
+          ttlDocs.set(toEjson(document._id), {
+            hash: sha256Hex(toEjson(document)),
+            expiresAt: earliestTtlExpiry(document, ttlFields),
+          });
+        } else {
+          expectedHash.update(`${toEjson(document)}\n`);
+        }
+        batch.push(document);
         if (batch.length >= 500) {
           await target.insertMany(batch, { ordered: true });
           batch = [];
@@ -1283,6 +1541,12 @@ async function restoreCollections(db: Db, backupDir: string, manifest: BackupMan
     } finally {
       reader.close();
     }
+    expectedCollections.set(collection.name, {
+      name: collection.name,
+      ttlFields,
+      expectedCount,
+      ...(ttlDocs ? { ttlDocs } : { expectedHash: expectedHash.digest('hex') }),
+    });
     for (const indexEjson of collection.indexes) {
       const parsedIndex = fromEjson<Record<string, unknown>>(indexEjson);
       if (parsedIndex.name === '_id_') continue;
@@ -1296,11 +1560,15 @@ async function restoreCollections(db: Db, backupDir: string, manifest: BackupMan
       await target.createIndex(key, indexOptions as CreateIndexesOptions);
     }
   }
+  return expectedCollections;
 }
 
-async function verifyRestoredCollections(db: Db, manifest: BackupManifest): Promise<{
-  collections: { name: string; documents: number; indexes: number }[];
-}> {
+async function verifyRestoredCollections(
+  db: Db,
+  manifest: BackupManifest,
+  expectedCollections: Map<string, ExpectedCollection>,
+  policy: RestorePolicyReport,
+): Promise<{ collections: { name: string; documents: number; indexes: number }[] }> {
   const actualNames = (await listUserCollections(db)).map((collection) => collection.name);
   const expectedNames = manifest.collections.map((collection) => collection.name).sort();
   if (actualNames.join('\n') !== expectedNames.join('\n')) {
@@ -1308,15 +1576,44 @@ async function verifyRestoredCollections(db: Db, manifest: BackupManifest): Prom
   }
   const result: { name: string; documents: number; indexes: number }[] = [];
   for (const collection of manifest.collections) {
-    const hash = createHash('sha256');
+    const expected = expectedCollections.get(collection.name);
+    if (!expected) throw new Error(`Expected state for restored collection ${collection.name} is missing`);
     let count = 0;
-    const cursor = db.collection(collection.name).find({}, { promoteValues: false }).sort({ _id: 1 });
-    for await (const document of cursor) {
-      hash.update(`${toEjson(document)}\n`);
-      count += 1;
-    }
-    if (count !== collection.documentCount || hash.digest('hex') !== collection.sha256) {
-      throw new Error(`Restored collection ${collection.name} does not match the backup checksum`);
+    if (expected.ttlDocs) {
+      const remaining = new Map(expected.ttlDocs);
+      const cursor = db.collection(collection.name).find({}, { promoteValues: false }).sort({ _id: 1 });
+      for await (const document of cursor) {
+        count += 1;
+        const idKey = toEjson(document._id);
+        const expectedDocument = remaining.get(idKey);
+        if (!expectedDocument) {
+          throw new Error(`Restored collection ${collection.name} contains an unexpected document`);
+        }
+        if (sha256Hex(toEjson(document)) !== expectedDocument.hash) {
+          throw new Error(`Restored collection ${collection.name} contains a changed document`);
+        }
+        remaining.delete(idKey);
+      }
+      const verifyNow = Date.now();
+      for (const expectedDocument of remaining.values()) {
+        if (expectedDocument.expiresAt <= verifyNow) {
+          // MongoDB TTL monitor legally removed an already expired document
+          // during restore verification; this is not archive corruption.
+          policy.ttlDeletedDuringVerification += 1;
+          continue;
+        }
+        throw new Error(`Restored collection ${collection.name} is missing an unexpired document`);
+      }
+    } else {
+      const hash = createHash('sha256');
+      const cursor = db.collection(collection.name).find({}, { promoteValues: false }).sort({ _id: 1 });
+      for await (const document of cursor) {
+        hash.update(`${toEjson(document)}\n`);
+        count += 1;
+      }
+      if (!expected.expectedHash || count !== expected.expectedCount || hash.digest('hex') !== expected.expectedHash) {
+        throw new Error(`Restored collection ${collection.name} does not match the expected restore policy checksum`);
+      }
     }
     const indexes = await readIndexesEjson(db, collection.name);
     if (indexes.join('\n') !== [...collection.indexes].sort().join('\n')) {
@@ -1423,6 +1720,7 @@ async function verifyRestoredLinks(
   staticDir: string,
   stagingDir: string,
   manifest: BackupManifest,
+  policy: RestorePolicyReport,
 ): Promise<{ checked: number; issues: string[] }> {
   const issues = new Map<string, number>();
   let checked = 0;
@@ -1491,6 +1789,8 @@ async function verifyRestoredLinks(
   };
   await checkUserId('sessions', 'userId');
   await checkUserId('recoverytokens', 'userId');
+  await checkUserId('mfa_challenges', 'userId');
+  await checkUserId('auth_confirmations', 'userId');
   await checkUserId('accountfavorites', 'userId');
   await checkUserId('accountlistens', 'userId');
   await checkUserId('queues', 'userId');
@@ -1617,8 +1917,14 @@ async function verifyRestoredLinks(
   }
   addDangling(issues, 'users.quotaEntries', quotaIssues);
   const quotas = await captureQuotaSummary(db);
-  if (JSON.stringify(quotas) !== JSON.stringify(manifest.quotas)) {
-    throw new Error('Restored quota summary does not match the backup');
+  const expectedReservedEntries = manifest.quotas.reservedEntries - policy.removedExpiredQuotaReservations;
+  const expectedReservedBytes = manifest.quotas.reservedBytes - policy.removedExpiredQuotaReservedBytes;
+  if (quotas.usersWithQuotaReady !== manifest.quotas.usersWithQuotaReady ||
+    quotas.committedEntries !== manifest.quotas.committedEntries ||
+    quotas.committedBytes !== manifest.quotas.committedBytes ||
+    quotas.reservedEntries !== expectedReservedEntries ||
+    quotas.reservedBytes !== expectedReservedBytes) {
+    throw new Error('Restored quota summary does not match the backup after expiration policy');
   }
   return {
     checked: checked + mediaRefs,
@@ -1729,15 +2035,26 @@ export async function restoreBackup(options: RestoreBackupOptions): Promise<Rest
       quarantineFiles = quarantineManifest.fileCount;
     }
 
+    const policyNow = options.now ?? new Date();
+    if (!(policyNow instanceof Date) || !Number.isFinite(policyNow.getTime())) {
+      throw new Error('Restore policy timestamp is invalid');
+    }
+    const policyStats = emptyRestorePolicy(policyNow);
+    const encryption = new FieldEncryption(parseFieldKeyring(keyringBytes.data.toString('utf8')));
     databaseTouched = true;
-    await restoreCollections(db, backupDir, manifest);
-    const restoredCollections = await verifyRestoredCollections(db, manifest);
+    const expectedCollections = await restoreCollections(db, backupDir, manifest, {
+      nowMs: policyNow.getTime(),
+      stats: policyStats,
+      encryption,
+    });
+    if (options.beforeVerification) await options.beforeVerification(db);
+    const restoredCollections = await verifyRestoredCollections(db, manifest, expectedCollections, policyStats);
     const migration = await verifyMigrationSummary(db, manifest, targetFingerprint);
     const fields = await verifyProtectedFields(db, restoredKeyringReal);
     if (fields.unreadable > 0) {
       throw new Error(`Restored encrypted fields could not be decrypted: ${fields.unreadable}`);
     }
-    const links = await verifyRestoredLinks(db, targetStatic, targetStaging, manifest);
+    const links = await verifyRestoredLinks(db, targetStatic, targetStaging, manifest, policyStats);
     if (links.issues.length > 0) {
       throw new Error(`Restored data has broken references: ${links.issues.join('; ')}`);
     }
@@ -1773,6 +2090,7 @@ export async function restoreBackup(options: RestoreBackupOptions): Promise<Rest
       quotas,
       unfinished,
       links: { checked: links.checked, issues: links.issues.length },
+      policy: policyStats,
     };
   } catch (error) {
     if (databaseTouched) await client.db(options.targetDatabase).dropDatabase().catch(() => undefined);

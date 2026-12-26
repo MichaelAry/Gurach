@@ -10,10 +10,11 @@ import type { INestApplication } from '@nestjs/common';
 import { ValidationPipe } from '@nestjs/common';
 import { getConnectionToken } from '@nestjs/mongoose';
 import { Test } from '@nestjs/testing';
-import { MongoClient, ObjectId, type Db } from 'mongodb';
+import { MongoClient, ObjectId, type Db, type Document } from 'mongodb';
 import rawRequest from 'supertest';
 import sharp from 'sharp';
 import { assertIsolatedTestDatabase } from '../src/common/test-database.js';
+import { FieldEncryption, loadFieldKeyringFile } from '../src/common/field-encryption.js';
 import {
   backupStatus,
   createBackup,
@@ -113,6 +114,11 @@ describe('coordinated backup and restore rehearsal (isolated Mongo and media)', 
   let postRestoreAudioFixture = '';
   let pictureFixture = '';
   let quarantineFileSha = '';
+  let restorePolicyTime: Date;
+  let pendingExpiredUserId: ObjectId;
+  const mfaSecretPlain = 'JBSWY3DPEHPK3PXP';
+  const mfaPendingPlain = 'KRSXG5CTMVRXEZLU';
+  const activeRecoveryEmail = 'active-token@example.test';
   const note = 'Synthetic private note for restore access rehearsal';
 
   beforeAll(async () => {
@@ -290,6 +296,166 @@ describe('coordinated backup and restore rehearsal (isolated Mongo and media)', 
     await sourceApp.close();
     sourceApp = undefined;
 
+    // Future PROD-08/PROD-21 common version fixtures: encrypted MFA secrets,
+    // TTL-bound auth artifacts, stale leases/reservations and a document that
+    // expires between policy transformation and verification.
+    restorePolicyTime = new Date(Date.now() - 60_000);
+    const expiredAt = new Date(restorePolicyTime.getTime() - 60_000);
+    const activeAt = new Date(restorePolicyTime.getTime() + 600_000);
+    const ttlDuringVerifyAt = new Date(restorePolicyTime.getTime() + 30_000);
+    const policyDb = rootClient.db(sourceDatabase);
+    const ownerObjectId = new ObjectId(ownerId);
+    const encryption = new FieldEncryption(loadFieldKeyringFile(sourceKeyring));
+    const tokenHash = (value: string): string => sha256(Buffer.from(value));
+    const activeRecoveryCipher = encryption.encrypt(
+      activeRecoveryEmail, 'recoverytokens.email', `user:${ownerId}:verify`,
+    );
+    const expiredRecoveryCipher = encryption.encrypt(
+      'expired-token@example.test', 'recoverytokens.email', `user:${ownerId}:reset`,
+    );
+    const userPolicyUpdate: Document = {
+      $set: {
+        mfaEnabled: true,
+        mfaEnabledAt: new Date(restorePolicyTime.getTime()),
+        mfaSecret: encryption.encrypt(mfaSecretPlain, 'users.mfaSecret', `user:${ownerId}`),
+        mfaPendingSecret: encryption.encrypt(mfaPendingPlain, 'users.mfaPendingSecret', `user:${ownerId}`),
+        mfaPendingExpiresAt: activeAt,
+        mfaLastStep: 123456,
+        mfaRecoveryHashes: [tokenHash('synthetic-recovery-code')],
+      },
+      $push: {
+        quotaEntries: {
+          operationId: 'expired-quota-reservation',
+          bytes: 999,
+          state: 'reserved',
+          expiresAt: expiredAt,
+        },
+      },
+    };
+    await policyDb.collection('users').updateOne({ _id: ownerObjectId }, userPolicyUpdate);
+    pendingExpiredUserId = new ObjectId();
+    await policyDb.collection('users').insertOne({
+      _id: pendingExpiredUserId,
+      username: `backup_mfa_expired_${runId}`,
+      displayName: 'Expired MFA Pending Fixture',
+      role: 'user',
+      disabled: false,
+      quotaReady: false,
+      createdAt: new Date(restorePolicyTime.getTime()),
+      updatedAt: new Date(restorePolicyTime.getTime()),
+      mfaEnabled: false,
+      mfaPendingSecret: encryption.encrypt(
+        'EXPIREDPENDINGTOTPSECRET', 'users.mfaPendingSecret', `user:${pendingExpiredUserId.toHexString()}`,
+      ),
+      mfaPendingExpiresAt: expiredAt,
+    });
+    await policyDb.collection('sessions').insertOne({
+      userId: ownerObjectId,
+      tokenHash: tokenHash('expired-session-token'),
+      role: 'user',
+      expiresAt: expiredAt,
+      revokedAt: null,
+    });
+    await policyDb.collection('sessions').insertOne({
+      userId: ownerObjectId,
+      tokenHash: tokenHash('ttl-during-verify-session'),
+      role: 'user',
+      expiresAt: ttlDuringVerifyAt,
+      revokedAt: null,
+    });
+    await policyDb.collection('recoverytokens').insertMany([
+      {
+        userId: ownerObjectId,
+        purpose: 'verify',
+        email: activeRecoveryCipher,
+        tokenHash: tokenHash('active-recovery-token'),
+        expiresAt: activeAt,
+      },
+      {
+        userId: ownerObjectId,
+        purpose: 'reset',
+        email: expiredRecoveryCipher,
+        tokenHash: tokenHash('expired-recovery-token'),
+        expiresAt: expiredAt,
+      },
+    ]);
+    await policyDb.collection('mfa_challenges').insertMany([
+      {
+        _id: new ObjectId(),
+        tokenHash: tokenHash('active-mfa-challenge'),
+        userId: ownerObjectId,
+        role: 'user',
+        expectedRevision: 1,
+        expiresAt: activeAt,
+        attempts: 0,
+        createdAt: new Date(restorePolicyTime.getTime()),
+      },
+      {
+        _id: new ObjectId(),
+        tokenHash: tokenHash('expired-mfa-challenge'),
+        userId: ownerObjectId,
+        role: 'user',
+        expectedRevision: 1,
+        expiresAt: expiredAt,
+        attempts: 0,
+        createdAt: expiredAt,
+      },
+    ]);
+    await policyDb.collection('auth_confirmations').insertMany([
+      {
+        tokenHash: tokenHash('active-auth-confirmation'),
+        userId: ownerObjectId,
+        sessionTokenHash: tokenHash(validToken),
+        role: 'user',
+        expiresAt: activeAt,
+      },
+      {
+        tokenHash: tokenHash('expired-auth-confirmation'),
+        userId: ownerObjectId,
+        sessionTokenHash: tokenHash(validToken),
+        role: 'user',
+        expiresAt: expiredAt,
+      },
+    ]);
+    await policyDb.collection<{ _id: string; leases: Document[]; expireAt: Date }>('_gurach_upload_slots').updateOne({ _id: 'global' }, {
+      $set: {
+        leases: [
+          { token: 'expired-upload-lease', ownerId, expiresAt: expiredAt },
+          { token: 'active-upload-lease', ownerId, expiresAt: activeAt },
+        ],
+        expireAt: activeAt,
+      },
+    });
+    await policyDb.collection<{ _id: string; hits: number; windowEndsAt: Date; blockedUntil: Date; expireAt: Date; isBlocked: boolean; timeToExpire: number; timeToBlockExpire: number }>('_gurach_rate_limits').insertOne({
+      _id: 'expired-rate-limit',
+      hits: 9,
+      windowEndsAt: expiredAt,
+      blockedUntil: expiredAt,
+      expireAt: expiredAt,
+      isBlocked: true,
+      timeToExpire: 0,
+      timeToBlockExpire: 0,
+    });
+    await policyDb.collection('mediaoperations').updateOne({ operationId: pendingOperationId }, {
+      $set: {
+        leaseOwner: 'old-worker',
+        leaseToken: 'expired-media-operation-lease',
+        leaseUntil: expiredAt,
+      },
+    });
+    await policyDb.collection('cacheevents').updateMany({ state: 'pending' }, {
+      $set: {
+        leaseOwner: 'old-worker',
+        leaseToken: 'expired-cache-event-lease',
+        leaseUntil: expiredAt,
+      },
+    });
+    await policyDb.collection<{ _id: string; next: Date; token: string }>('metadata_provider_slots').insertOne({
+      _id: 'synthetic-provider',
+      next: expiredAt,
+      token: 'stale-provider-token',
+    });
+
     source = await createBackup({
       sourceUri,
       database: sourceDatabase,
@@ -377,6 +543,14 @@ describe('coordinated backup and restore rehearsal (isolated Mongo and media)', 
       targetStagingDir: targetStaging,
       restoredKeyringFile: restoredKeyring,
       restoredQuarantineDir: targetQuarantine,
+      now: restorePolicyTime,
+      beforeVerification: async (db) => {
+        const deleted = await db.collection('sessions').deleteMany({
+          expiresAt: { $lte: new Date() },
+          revokedAt: null,
+        });
+        expect(deleted.deletedCount).toBe(1);
+      },
     });
     expect(restoreReport.backupId).toBe(source.backupId);
     expect(restoreReport.collections.map((collection) => collection.name))
@@ -385,18 +559,85 @@ describe('coordinated backup and restore rehearsal (isolated Mongo and media)', 
         '_gurach_rate_limits', '_gurach_upload_slots',
       ]));
     expect(restoreReport.media).toMatchObject({ staticFiles: source.manifest.media.static.fileCount, quarantineFiles: 1 });
-    expect(restoreReport.keyring).toMatchObject({ activeKeyId: 'v1', encryptedFields: 1, legacyFields: 0 });
+    expect(restoreReport.keyring).toMatchObject({ activeKeyId: 'v1', encryptedFields: 4, legacyFields: 0 });
     expect(restoreReport.migration.journalDigestBeforeRebind).toBe(source.manifest.migration.journalDigest);
     expect(restoreReport.migration.reboundStates).toBeGreaterThan(0);
     expect(restoreReport.links.issues).toBe(0);
     expect(restoreReport.restoreDurationMs).toBeGreaterThan(0);
     expect(restoreReport.restoreDurationMs).toBeLessThanOrEqual(Date.now() - restoreStart);
 
+    expect(restoreReport.policy).toMatchObject({
+      removedExpiredLeases: 1,
+      clearedExpiredLeaseFields: 3,
+      removedExpiredQuotaReservations: 1,
+      removedExpiredQuotaReservedBytes: 999,
+      clearedExpiredMfaPending: 1,
+      ttlDeletedDuringVerification: 1,
+    });
+    expect(restoreReport.policy.removedDocuments).toMatchObject({
+      sessions: 1,
+      recoverytokens: 1,
+      mfa_challenges: 1,
+      auth_confirmations: 1,
+      _gurach_rate_limits: 1,
+    });
+
     const targetDb = rootClient.db(targetDatabase);
     expect(await targetDb.collection<{ _id: string }>('_gurach_rate_limits').findOne({ _id: 'synthetic-rate-limit' }))
       .toMatchObject({ hits: 1, isBlocked: false });
-    expect(await targetDb.collection<{ _id: string }>('_gurach_upload_slots').findOne({ _id: 'global' }))
-      .toMatchObject({ leases: [] });
+    expect(await targetDb.collection<{ _id: string }>('_gurach_rate_limits').findOne({ _id: 'expired-rate-limit' }))
+      .toBeNull();
+    const restoredSlot = await targetDb.collection<{ _id: string; leases: { token: string; expiresAt: Date }[]; expireAt: Date }>('_gurach_upload_slots')
+      .findOne({ _id: 'global' });
+    expect(restoredSlot?.leases.map((lease) => lease.token)).toEqual(['active-upload-lease']);
+    expect(restoredSlot?.leases[0]?.expiresAt).toEqual(new Date(restorePolicyTime.getTime() + 600_000));
+    expect(restoredSlot?.expireAt).toEqual(new Date(restorePolicyTime.getTime() + 600_000));
+    expect(await targetDb.collection('sessions').findOne({ tokenHash: sha256(Buffer.from('expired-session-token')) })).toBeNull();
+    expect(await targetDb.collection('sessions').findOne({ tokenHash: sha256(Buffer.from('ttl-during-verify-session')) })).toBeNull();
+    const restoredRevoked = await targetDb.collection('sessions').findOne({ tokenHash: sha256(Buffer.from(revokedToken)) });
+    expect(restoredRevoked?.revokedAt).toBeInstanceOf(Date);
+    expect(await targetDb.collection('recoverytokens').findOne({ tokenHash: sha256(Buffer.from('expired-recovery-token')) })).toBeNull();
+    expect(await targetDb.collection('recoverytokens').findOne({ tokenHash: sha256(Buffer.from('active-recovery-token')) }))
+      .toMatchObject({ purpose: 'verify' });
+    expect(await targetDb.collection('mfa_challenges').findOne({ tokenHash: sha256(Buffer.from('expired-mfa-challenge')) })).toBeNull();
+    expect(await targetDb.collection('mfa_challenges').findOne({ tokenHash: sha256(Buffer.from('active-mfa-challenge')) }))
+      .toMatchObject({ attempts: 0 });
+    expect(await targetDb.collection('auth_confirmations').findOne({ tokenHash: sha256(Buffer.from('expired-auth-confirmation')) })).toBeNull();
+    expect(await targetDb.collection('auth_confirmations').findOne({ tokenHash: sha256(Buffer.from('active-auth-confirmation')) }))
+      .toMatchObject({ role: 'user' });
+    const restoredPendingOperation = await targetDb.collection('mediaoperations').findOne({ operationId: pendingOperationId });
+    expect(restoredPendingOperation).toMatchObject({ state: 'queued', stageDirectory: pendingOperationId });
+    expect(restoredPendingOperation).not.toHaveProperty('leaseOwner');
+    expect(restoredPendingOperation).not.toHaveProperty('leaseToken');
+    expect(restoredPendingOperation).not.toHaveProperty('leaseUntil');
+    expect(await targetDb.collection('cacheevents').countDocuments({
+      $or: [{ leaseOwner: { $exists: true } }, { leaseToken: { $exists: true } }, { leaseUntil: { $exists: true } }],
+    })).toBe(0);
+    expect(await targetDb.collection<{ _id: string }>('metadata_provider_slots').findOne({ _id: 'synthetic-provider' }))
+      .not.toHaveProperty('token');
+    const restoredOwner = await targetDb.collection('users').findOne({ _id: new ObjectId(ownerId) });
+    expect(String(restoredOwner?.mfaSecret)).toMatch(/^enc:v1:/);
+    expect(String(restoredOwner?.mfaPendingSecret)).toMatch(/^enc:v1:/);
+    expect(JSON.stringify(restoredOwner)).not.toContain(mfaSecretPlain);
+    expect(JSON.stringify(restoredOwner)).not.toContain(mfaPendingPlain);
+    const restoredEncryption = new FieldEncryption(loadFieldKeyringFile(restoredKeyring));
+    expect(restoredEncryption.decrypt(String(restoredOwner?.mfaSecret), 'users.mfaSecret', `user:${ownerId}`))
+      .toBe(mfaSecretPlain);
+    expect(restoredEncryption.decrypt(String(restoredOwner?.mfaPendingSecret), 'users.mfaPendingSecret', `user:${ownerId}`))
+      .toBe(mfaPendingPlain);
+    const restoredExpiredPendingUser = await targetDb.collection('users').findOne({ _id: pendingExpiredUserId });
+    expect(restoredExpiredPendingUser).not.toHaveProperty('mfaPendingSecret');
+    expect(restoredExpiredPendingUser).not.toHaveProperty('mfaPendingExpiresAt');
+    const restoredToken = await targetDb.collection<{ tokenHash: string; email?: string }>('recoverytokens')
+      .findOne({ tokenHash: sha256(Buffer.from('active-recovery-token')) });
+    expect(restoredEncryption.decrypt(String(restoredToken?.email), 'recoverytokens.email', `user:${ownerId}:verify`))
+      .toBe(activeRecoveryEmail);
+    const restoredQuotaEntries = Array.isArray(restoredOwner?.quotaEntries)
+      ? restoredOwner.quotaEntries as { operationId: string }[]
+      : [];
+    expect(restoredQuotaEntries.map((entry) => entry.operationId))
+      .not.toContain('expired-quota-reservation');
+    expect(restoredQuotaEntries.map((entry) => entry.operationId)).toContain(pendingOperationId);
     const rateIndexes = await targetDb.collection('_gurach_rate_limits').listIndexes().toArray();
     const slotIndexes = await targetDb.collection('_gurach_upload_slots').listIndexes().toArray();
     expect(rateIndexes.some((index) => index.name === 'rate_limit_expiry' && index.expireAfterSeconds === 0)).toBe(true);
