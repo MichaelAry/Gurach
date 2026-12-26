@@ -35,7 +35,8 @@ export interface AudioFingerprints {
  * >=30 seconds and >=95% coverage of BOTH recordings, and compare every channel.
  */
 export function similarAudio(a: AudioFingerprint, b: AudioFingerprint): boolean {
-  if (a.chromaprintVersion !== CHROMAPRINT_VERSION || b.chromaprintVersion !== a.chromaprintVersion
+  if (a.version !== AUDIO_FINGERPRINT_VERSION || b.version !== a.version
+    || a.chromaprintVersion !== CHROMAPRINT_VERSION || b.chromaprintVersion !== a.chromaprintVersion
     || a.channels !== b.channels || a.layout !== b.layout
     || Math.min(a.duration, b.duration) < 30
     || Math.abs(a.duration - b.duration) > Math.min(2, Math.max(a.duration, b.duration) * 0.01)

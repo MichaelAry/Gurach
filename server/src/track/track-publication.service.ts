@@ -133,6 +133,7 @@ export class TrackPublicationService {
           state: 'uploading',
           attempts: 0,
           nextAttemptAt: new Date(),
+          startedAt: new Date(),
         });
         intentCreated = true;
 
@@ -196,7 +197,7 @@ export class TrackPublicationService {
           const completed = await this.operationModel.updateOne(
             { operationId, trackId, state: job ? 'processing' : 'publishing', leaseToken, ...(job ? { leaseUntil: { $gt: new Date() } } : {}) },
             {
-              $set: { state: 'done', ...(job ? { result: 'published', metadata: validatedMetadata } : {}), nextAttemptAt: new Date() },
+              $set: { state: 'done', ...(job ? { result: 'published', metadata: validatedMetadata } : {}), nextAttemptAt: new Date(), completedAt: new Date() },
               $unset: { leaseOwner: '', leaseToken: '', leaseUntil: '' },
             },
             { session },

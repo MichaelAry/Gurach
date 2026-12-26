@@ -14,6 +14,7 @@ import { Track, TrackDocument } from '../track/schemas/track.schema.js';
 import { deliverCacheEvent } from './cache-event-delivery.js';
 import { LostMaintenanceLeaseError, type ClaimedOperation } from './claimed-media-operation.js';
 import { MediaCleanup } from './media-cleanup.js';
+import { MAX_UPLOAD_ATTEMPTS } from './media-operation-constants.js';
 
 const LEASE_DURATION_MS = 30_000;
 const LEASE_HEARTBEAT_MS = 10_000;
@@ -133,6 +134,7 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
           leaseToken,
           leaseUntil: new Date(now.getTime() + LEASE_DURATION_MS),
         },
+        $min: { startedAt: now },
         $inc: { attempts: 1 },
       },
       { returnDocument: 'after', sort: { nextAttemptAt: 1, createdAt: 1 } },
@@ -257,7 +259,7 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
           { $set: { state: 'processing' } }, { returnDocument: 'after' }).lean().exec();
         if (!started) throw new LostMaintenanceLeaseError();
         operation.state = 'processing';
-        if (operation.attempts > 3) throw new BadRequestException('Upload retry limit reached');
+        if (operation.attempts > MAX_UPLOAD_ATTEMPTS) throw new BadRequestException('Upload retry limit reached');
         await this.uploadJobs.processUpload(started, this.staging);
         return true;
       }
@@ -302,7 +304,7 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
         {
           $set: {
             ...(operation.upload && operation.state !== 'cleanup'
-              ? operation.attempts >= 3 || error instanceof BadRequestException || (error as { getStatus?: () => number }).getStatus?.() === 409
+              ? operation.attempts >= MAX_UPLOAD_ATTEMPTS || error instanceof BadRequestException || (error as { getStatus?: () => number }).getStatus?.() === 409
                 ? { state: 'cleanup', result: 'failed' }
                 : { state: 'queued' } : {}),
             nextAttemptAt: new Date(Date.now() + delay),

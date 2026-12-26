@@ -38,6 +38,8 @@
     "privacy:export": "npm run tools:build && node .tools/src/scripts/privacy.js privacy:export",
     "privacy:delete": "npm run tools:build && node .tools/src/scripts/privacy.js privacy:delete",
     "privacy:reapply": "npm run tools:build && node .tools/src/scripts/privacy.js privacy:reapply",
+    "operations:report": "npm run tools:build && node .tools/src/scripts/operations.js report",
+    "operations:retry": "npm run tools:build && node .tools/src/scripts/operations.js retry",
     "test:integration": "vitest run --config ./vitest.config.e2e.ts",
     "auth:provision": "npm run tools:build && node .tools/src/scripts/auth-provision.js",
     "security:migrate-fields": "npm run tools:build && node .tools/src/scripts/field-encryption-migrate.js"

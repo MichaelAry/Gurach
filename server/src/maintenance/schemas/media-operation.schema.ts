@@ -117,6 +117,14 @@ export class MediaOperation {
   @Prop({ type: Date, required: true, default: Date.now })
   nextAttemptAt: Date;
 
+  /** First claim time; wait duration is startedAt - createdAt. */
+  @Prop({ type: Date })
+  startedAt?: Date;
+
+  /** Terminal cleanup/publication time; processing duration is completedAt - startedAt. */
+  @Prop({ type: Date })
+  completedAt?: Date;
+
   @Prop({ type: String, maxlength: 64 })
   lastErrorCode?: string;
 }
