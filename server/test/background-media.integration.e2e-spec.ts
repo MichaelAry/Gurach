@@ -458,7 +458,10 @@ describe('durable background media operations (Mongo integration)', () => {
     expect(failed).toMatchObject({ completed: 1, eventsRetried: 1 });
     expect(await db.collection('cacheevents').findOne({ eventId }))
       .toMatchObject({ state: 'pending', attempts: 1, lastErrorCode: 'CACHE_CALLBACK_503' });
-    await db.collection('cacheevents').updateOne({ eventId }, { $set: { nextAttemptAt: new Date(0) } });
+    await db.collection('cacheevents').updateOne(
+      { eventId },
+      { $set: { nextAttemptAt: new Date(0), 'deliveries.$[].nextAttemptAt': new Date(0) } },
+    );
 
     const other = makeWorker();
     const [first, second] = await Promise.all([worker.runOnce(1), other.runOnce(1)]);

@@ -51,6 +51,10 @@ const synthetic = {
   GURACH_MONGO_APP_PASSWORD: randomBytes(24).toString('base64url'),
   GURACH_CACHE_SECRET: randomBytes(32).toString('base64url'),
   GURACH_INITIAL_PASSWORD: randomBytes(24).toString('base64url'),
+  GURACH_FIELD_KEYRING_B64: Buffer.from(JSON.stringify({
+    active: 'v1',
+    keys: { v1: randomBytes(32).toString('hex') },
+  })).toString('base64'),
   GURACH_METRICS_TOKEN: randomBytes(32).toString('base64url'),
 };
 const env = {
