@@ -40,7 +40,7 @@ export class MigrationJournal {
   private readonly states: Collection<MigrationState>;
   private readonly records: Collection<MigrationJournalRecord>;
 
-  constructor(private readonly db: Db) {
+  constructor(db: Db) {
     this.states = db.collection<MigrationState>('_gurach_migration_state');
     this.records = db.collection<MigrationJournalRecord>('_gurach_migration_journal');
   }

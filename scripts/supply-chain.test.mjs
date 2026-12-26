@@ -319,7 +319,7 @@ test('image inspection policy enforces non-root, pinned base, tool versions and 
     fpcalc: 'fpcalc version 1.5.1',
     prlimit: 'prlimit from util-linux 2.38.1',
     lddMissing: '',
-    sharp: '0.35.5',
+    sharp: '0.35.6',
     envFiles: '',
   };
   assert.deepEqual(evaluateImageInspection({
