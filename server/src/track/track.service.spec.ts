@@ -1,15 +1,26 @@
 import { describe, expect, it, vi } from 'vitest';
-import { Connection, Model } from 'mongoose';
-import { FileService } from '../file/file.service.js';
-import { MediaValidatorService } from '../file/media-validator.service.js';
-import { TrackDocument } from './schemas/track.schema.js';
-import { MediaOperationDocument } from '../maintenance/schemas/media-operation.schema.js';
-import { CacheEventDocument } from '../maintenance/schemas/cache-event.schema.js';
+import type { Connection, Model } from 'mongoose';
+import type { TrackDocument } from './schemas/track.schema.js';
 import { TrackService } from './track.service.js';
+import type { TrackPublicationService } from './track-publication.service.js';
+import type { TrackUploadJobsService } from './track-upload-jobs.service.js';
+import type { TrackEditService } from './track-edit.service.js';
+import type { TrackDeletionService } from './track-deletion.service.js';
 import { decodeScopedCursor, encodeCursor, encodeScopedCursor } from '../common/cursor.js';
 import { searchCursorScope } from './dto/search-tracks-query.dto.js';
 
 const id = '507f1f77bcf86cd799439011';
+
+function serviceWithTrackModel(model: unknown): TrackService {
+  return new TrackService(
+    model as Model<TrackDocument>,
+    {} as Connection,
+    {} as TrackPublicationService,
+    {} as TrackUploadJobsService,
+    {} as TrackEditService,
+    {} as TrackDeletionService,
+  );
+}
 
 function fixture() {
   const query = {
@@ -26,14 +37,7 @@ function fixture() {
     findByIdAndUpdate: vi.fn(() => query),
     findOneAndUpdate: vi.fn(() => query),
   };
-  const service = new TrackService(
-    model as unknown as Model<TrackDocument>,
-    {} as Model<MediaOperationDocument>,
-    {} as Model<CacheEventDocument>,
-    {} as Connection,
-    {} as FileService,
-    {} as MediaValidatorService,
-  );
+  const service = serviceWithTrackModel(model);
   return { service, model, query };
 }
 
@@ -118,14 +122,7 @@ describe('TrackService search pagination', () => {
       exec: vi.fn().mockResolvedValue(records),
     };
     const model = { find: vi.fn((_filter: unknown) => query) };
-    const service = new TrackService(
-      model as unknown as Model<TrackDocument>,
-      {} as Model<MediaOperationDocument>,
-      {} as Model<CacheEventDocument>,
-      {} as Connection,
-      {} as FileService,
-      {} as MediaValidatorService,
-    );
+    const service = serviceWithTrackModel(model);
     const filters = { query: 'prefix.+' };
     const result = await service.search({ ...filters, count: 2 });
 
@@ -150,14 +147,7 @@ describe('TrackService search pagination', () => {
       exec: vi.fn().mockResolvedValue([]),
     };
     const model = { find: vi.fn((_filter: unknown) => query) };
-    const service = new TrackService(
-      model as unknown as Model<TrackDocument>,
-      {} as Model<MediaOperationDocument>,
-      {} as Model<CacheEventDocument>,
-      {} as Connection,
-      {} as FileService,
-      {} as MediaValidatorService,
-    );
+    const service = serviceWithTrackModel(model);
     const filters = { artist: 'Artist' };
     const scope = searchCursorScope(filters);
     const cursor = encodeScopedCursor({ after: id, scope });

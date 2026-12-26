@@ -1,0 +1,90 @@
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { InjectConnection, InjectModel } from '@nestjs/mongoose';
+import { Types, type Connection, type Model } from 'mongoose';
+import { randomUUID } from 'node:crypto';
+import { PermissionService } from '../auth/permission.service.js';
+import type { Actor } from '../auth/session.service.js';
+import { DeletionAccepted } from '../contracts/track.contract.js';
+import { CacheEvent, type CacheEventDocument } from '../maintenance/schemas/cache-event.schema.js';
+import { MediaOperation, type MediaOperationDocument } from '../maintenance/schemas/media-operation.schema.js';
+import { Track, type TrackDocument } from './schemas/track.schema.js';
+import { assertValidTrackId } from './track-id.js';
+
+@Injectable()
+export class TrackDeletionService {
+  constructor(
+    @InjectModel(Track.name) private readonly trackModel: Model<TrackDocument>,
+    @InjectModel(MediaOperation.name) private readonly operationModel: Model<MediaOperationDocument>,
+    @InjectModel(CacheEvent.name) private readonly cacheEventModel: Model<CacheEventDocument>,
+    @InjectConnection() private readonly connection: Connection,
+  ) {}
+
+  async unpublish(id: string, reason: string, actor: Actor): Promise<DeletionAccepted> {
+    if (actor.role !== 'admin') throw new ForbiddenException('Moderator access required');
+    if (!reason.trim()) throw new BadRequestException('A moderation reason is required');
+    return this.deleteOne(id, actor, reason.trim());
+  }
+
+  async deleteOne(id: string, actor?: Actor, moderationReason?: string): Promise<DeletionAccepted> {
+    const identity = new PermissionService().requireActor(actor);
+    if (moderationReason && identity.role !== 'admin') throw new ForbiddenException('Moderator access required');
+    assertValidTrackId(id);
+    const trackId = new Types.ObjectId(id);
+    const newOperationId = randomUUID();
+    let operationId: string | undefined;
+    const session = await this.connection.startSession();
+    try {
+      await session.withTransaction(async () => {
+        const current = await this.trackModel.findById(trackId).session(session).lean().exec();
+        if (!current) throw new NotFoundException(`Track with id "${id}" was not found`);
+
+        new PermissionService().assertOwner(identity, current.ownerId);
+        if (moderationReason) {
+          await this.trackModel.updateOne({ _id: trackId }, { $set: {
+            moderationRemovedAt: new Date(), moderationActorId: new Types.ObjectId(identity.id), moderationReason,
+          } }, { session });
+          await this.connection.collection('trackreports').updateMany({ trackId, state: 'open' },
+            { $set: { state: 'removed', resolvedAt: new Date(), moderatorId: new Types.ObjectId(identity.id) } }, { session });
+        }
+        if (current.lifecycle !== 'active') {
+          const existing = await this.operationModel.findOne({ kind: 'delete', trackId }).session(session).lean().exec();
+          if (!existing) throw new Error('Track lifecycle has no matching delete operation');
+          operationId = existing.operationId;
+          return;
+        }
+
+        const transitioned = await this.trackModel.updateOne(
+          { _id: trackId, lifecycle: 'active', ...(identity.role === 'admin' ? {} : { ownerId: new Types.ObjectId(identity.id) }) },
+          { $set: { lifecycle: 'deleting' } },
+          { session },
+        ).exec();
+        if (transitioned.matchedCount !== 1) throw new Error('Track lifecycle changed while accepting deletion');
+
+        operationId = newOperationId;
+        await this.operationModel.create([{
+          operationId,
+          kind: 'delete',
+          trackId,
+          ...(current.audio ? { audioKey: current.audio } : {}),
+          ...(current.picture ? { pictureKey: current.picture } : {}),
+          ownerId: current.ownerId ?? null,
+          state: 'cleanup',
+          attempts: 0,
+          nextAttemptAt: new Date(),
+        }], { session });
+        await this.cacheEventModel.create([{
+          eventId: `track.deleted:${id}`,
+          type: 'track.deleted',
+          trackId,
+          state: 'pending',
+          attempts: 0,
+          nextAttemptAt: new Date(),
+        }], { session });
+      });
+    } finally {
+      await session.endSession();
+    }
+    if (!operationId) throw new Error('Delete transaction committed without returning its operation');
+    return Object.assign(new DeletionAccepted(), { _id: id, operationId, status: 'accepted' as const });
+  }
+}
