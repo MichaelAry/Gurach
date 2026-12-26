@@ -439,11 +439,9 @@ async function reloadIngress(configContent) {
 
 function weightedConfig(baseConfig, { totalWeight, baselineWeight, candidateWeight }) {
   const config = structuredClone(baseConfig);
+  assert.deepEqual(config.internalPolicy, baseConfig.internalPolicy, 'candidate config must keep the startup network policy');
   config.upstreams['next-candidate'] = { protocol: 'http', host: 'client-candidate', port: 3000 };
   config.upstreams['nest-candidate'] = { protocol: 'http', host: 'api-candidate', port: 5000 };
-  config.internalPolicy.allowedInsecureHosts = [
-    ...new Set([...(config.internalPolicy.allowedInsecureHosts ?? []), 'api-candidate', 'client-candidate']),
-  ];
   assert.equal(baselineWeight + candidateWeight, totalWeight);
   for (const route of config.routes) {
     if (!ROUTE_IDS.has(route.id)) continue;
@@ -769,7 +767,11 @@ async function createTrack(session) {
 
 async function exerciseBaseline() {
   currentPhase = 'baseline';
-  const upResult = runNode('scripts/stand.mjs', ['up', '--name', standName, '--mode', 'tls']);
+  const upResult = runNode('scripts/stand.mjs', [
+    'up', '--name', standName, '--mode', 'tls',
+    '--ingress-allow-host', 'api-candidate',
+    '--ingress-allow-host', 'client-candidate',
+  ]);
   const stateResult = runNode('scripts/stand.mjs', ['state', '--name', standName]);
   const state = JSON.parse(stateResult.stdout);
   assert.equal(state.name, standName);
@@ -945,6 +947,7 @@ async function switchTrafficAndExercise() {
   const baseConfigText = readFileSync(standCtx.state.ingress.configFile, 'utf8');
   const baseConfig = JSON.parse(baseConfigText);
   validateIngressConfig(baseConfig);
+  assert.deepEqual(baseConfig.internalPolicy.allowedInsecureHosts, ['api', 'client', 'api-candidate', 'client-candidate']);
   standCtx.baseConfigText = baseConfigText;
   standCtx.baseConfig = baseConfig;
 
@@ -968,7 +971,9 @@ async function switchTrafficAndExercise() {
     assert.equal(await ingressUpstreamFor(beforeReload.requestId), 'next');
 
     await reloadIngress(candidateConfig);
-    pass('ingress-weighted-config-reloaded', `totalWeight=${split.totalWeight} baselineWeight=${split.baselineWeight} candidateWeight=${split.candidateWeight} upstreams=4 routes=${candidateConfig.routes.length}`);
+    const activeAfterReload = JSON.parse(readFileSync(standCtx.state.ingress.configFile, 'utf8'));
+    assert.deepEqual(activeAfterReload.internalPolicy, baseConfig.internalPolicy, 'hot reload must not change allowed network policy');
+    pass('ingress-weighted-config-reloaded', `totalWeight=${split.totalWeight} baselineWeight=${split.baselineWeight} candidateWeight=${split.candidateWeight} upstreams=4 routes=${candidateConfig.routes.length} networkPolicy=unchanged`);
 
     const afterReload = await traced('GET', '/api/auth/me', {
       headers: cookieHeaders(keepAliveToken),

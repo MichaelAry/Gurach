@@ -60,11 +60,16 @@ node scripts/ingress/serve.mjs --config deploy/ingress/stand.config.json
 reloadConfig(config), certificateStatus(now), close() }`. `close()`
 перестаёт принимать новые соединения, ждёт активные запросы до
 `limits.shutdownTimeoutMs` и затем принудительно закрывает оставшиеся.
-`reloadConfig()` и `SIGHUP` в CLI перечитывают сертификаты и полный
-ingress-конфиг (upstreams/routes/internalPolicy) без перезапуска и без обрыва
-keep-alive соединений; менять listeners/TLS/edge-секрет/limits при reload
-запрещено, ошибка валидации или загрузки оставляет прежнюю конфигурацию,
-выведенные из работы upstream-агенты закрываются после окна ожидания.
+`reloadConfig()` и `SIGHUP` в CLI перечитывают сертификаты и конфиг
+upstreams/routes без перезапуска и без обрыва keep-alive соединений. При
+reload запрещено менять listeners, TLS, edge-секрет, limits и
+`internalPolicy` (допустимую сетевую политику: loopback-исключение и список
+разрешённых сервисных хостов); ошибка валидации, включая попытку изменить
+политику, оставляет прежнюю конфигурацию и маршруты. `additionalAllowedInsecureHosts`
+в `prepareStandIngressConfig(...)` и повторяемый `--ingress-allow-host <name>`
+у `stand.mjs up --mode tls` заранее разрешают нужные сервисные хосты на старте
+контейнера ingress, а не через hot reload. Выведенные из работы
+upstream-агенты закрываются после окна ожидания.
 Успешные proxy-запросы пишут структурированное событие `ingress.request` с
 `requestId`, `method`, `route`, `upstream`, `status`, `durationMs` без
 query/cookie/секретов. `SIGTERM`/`SIGINT` выполняют graceful shutdown.
@@ -98,7 +103,10 @@ TLS-прокси перед production Next/Nest и выполнить скво�
 - `prepareStandIngressConfig(...)` — пишет `edge.secret` и
   `ingress.config.json` с правами `0600` в приватный каталог ingress-стенда,
   поддерживает режим `loopback` и `stand-network` (upstream
-  `client:3000`/`api:5000` в частной сети Docker стенда);
+  `client:3000`/`api:5000` в частной сети Docker стенда); параметр
+  `additionalAllowedInsecureHosts` (в CLI стенда — `--ingress-allow-host`
+  на `up --mode tls`) заранее добавляет разрешённые сервисные хосты в
+  стартовую `internalPolicy`;
 - `node scripts/ingress/stand-config.mjs --name <id> --check` и
   `... --mode stand-network --generate-local-pki` — CLI для проверки и
   генерации конфига.
@@ -233,8 +241,8 @@ node scripts/verify-ingress.mjs
 8. Weighted backends: валидация весов/дублей/суммы, выбор по bucket сессии,
    закрепление, оба backend получают трафик, `ingress.request` содержит
    upstream/route/status/durationMs без query/cookie; `reloadConfig` добавляет
-   и удаляет upstream/routes, отклоняет смену listeners/limits и сохраняет
-   прежние маршруты при ошибке.
+   и удаляет upstream/routes, отклоняет смену listeners/limits/`internalPolicy`
+   и сохраняет прежние маршруты и сетевую политику при ошибке.
 9. Graceful close дожидается активного потокового запроса и закрывает порт.
 10. Совместимость с интерфейсом PROD-04: прямой `direct-loopback` стенд
     распознаётся с перечнем необходимых изменений; адаптированные origin
@@ -242,7 +250,8 @@ node scripts/verify-ingress.mjs
     совпадает с `GURACH_EDGE_PROXY_SECRET`, BFF-секрет остаётся отдельным,
     CLI `--check`/`--generate-local-pki` и overlay соответствуют контракту.
 11. CLI `serve.mjs`: старт, безопасный JSON без секретов, `SIGHUP`-перезагрузка
-    сертификатов и маршрутов, `SIGTERM` graceful shutdown.
+    сертификатов и маршрутов с отказом при изменении сетевой политики,
+    `SIGTERM` graceful shutdown.
 
 Дополнительно вручную проверен `docker compose config` с реальными
 `deploy/stand/compose.yml`, `compose.build.yml` из `58eec523` и нашим

@@ -591,7 +591,7 @@ export async function createIngressProxy(rawConfig, options = {}) {
     reloadCertificates: () => certificates.reload(),
     reloadConfig: (nextRawConfig) => {
       const updated = validateIngressConfig(nextRawConfig);
-      for (const key of ['version', 'environment', 'listeners', 'tls', 'edgeSecretFile', 'limits']) {
+      for (const key of ['version', 'environment', 'listeners', 'tls', 'edgeSecretFile', 'internalPolicy', 'limits']) {
         if (JSON.stringify(updated[key]) !== JSON.stringify(config[key])) {
           throw new IngressConfigError(`Ingress reload cannot change ${key}`);
         }
@@ -621,7 +621,6 @@ export async function createIngressProxy(rawConfig, options = {}) {
       for (const agent of newAgents) agents.push(agent);
       upstreams = nextUpstreams;
       config.upstreams = updated.upstreams;
-      config.internalPolicy = updated.internalPolicy;
       config.routes = updated.routes;
       if (retiredAgents.length) {
         const graceMs = Math.min(120_000, Math.max(config.limits.upstreamTimeoutMs, config.limits.requestTimeoutMs) + 1000);

@@ -420,7 +420,7 @@ async function chownTree(target, uid, gid) {
   }
 }
 
-async function ensureIngressSetup(stand) {
+async function ensureIngressSetup(stand, { ingressAllowHosts = [] } = {}) {
   if (stand.state.mode !== 'tls') return;
   const ingress = stand.state.ingress;
   if (!ingress || ingress.ingressDir !== path.join(root, '.local', 'ingress', stand.name)) {
@@ -458,6 +458,7 @@ async function ensureIngressSetup(stand) {
     ingressDir: ingress.ingressDir,
     certificates: [{ host: ingress.publicHost, certFile: ingress.certFile, keyFile: ingress.keyFile }],
     configPathPrefix: '/run/ingress',
+    additionalAllowedInsecureHosts: ingressAllowHosts,
   });
   const uid = Number(stand.env.GURACH_INGRESS_UID);
   const gid = Number(stand.env.GURACH_INGRESS_GID);
@@ -763,7 +764,7 @@ async function up(stand, options = {}) {
   assertOwnership(stand);
   assertNewStandCollisions(stand);
   await ensureImages(stand, options);
-  await ensureIngressSetup(stand);
+  await ensureIngressSetup(stand, { ingressAllowHosts: options.ingressAllowHosts ?? [] });
   const existing = containerMap(stand);
   const running = ['mongodb', 'api', 'client'].some((service) => existing[service]?.State?.Running);
   if (!running) await assertPortsFree(stand);
@@ -1529,6 +1530,7 @@ Commands:
 Options:
   --name <id>       Unique stand name (default: generated staging-xxxxxxxx)
   --mode <mode>     direct (default direct loopback) or tls (opt-in TLS ingress)
+  --ingress-allow-host <name>  Pre-approve a stand-network upstream host at ingress start (TLS mode; repeatable)
   --build           Build stand-unique images before starting
   --rebuild         Remove and rebuild stand-unique images
   --json            JSON output for status/state/verify
@@ -1540,16 +1542,21 @@ Options:
 
 function parseCli(argv) {
   const [command, ...rest] = argv;
-  const options = { name: undefined, mode: undefined, build: false, rebuild: false, json: false, tail: 100, envFile: undefined, positional: [] };
+  const addIngressAllowHost = (options, value) => {
+    if (!/^[a-z][a-z0-9-]{0,32}$/.test(value)) fail('--ingress-allow-host must be a simple stand service host name');
+    if (!options.ingressAllowHosts.includes(value)) options.ingressAllowHosts.push(value);
+  };
+  const options = { name: undefined, mode: undefined, ingressAllowHosts: [], build: false, rebuild: false, json: false, tail: 100, envFile: undefined, positional: [] };
   for (let index = 0; index < rest.length; index += 1) {
     const arg = rest[index];
-    if (arg === '--name' || arg === '--env-file' || arg === '--tail' || arg === '--mode') {
+    if (arg === '--name' || arg === '--env-file' || arg === '--tail' || arg === '--mode' || arg === '--ingress-allow-host') {
       const value = rest[index + 1];
       if (!value) fail(`${arg} requires a value`);
       index += 1;
       if (arg === '--name') options.name = value;
       else if (arg === '--env-file') options.envFile = path.resolve(value);
       else if (arg === '--mode') options.mode = value;
+      else if (arg === '--ingress-allow-host') addIngressAllowHost(options, value);
       else {
         const tail = Number(value);
         if (!Number.isInteger(tail) || tail < 1 || tail > 5000) fail('--tail must be an integer between 1 and 5000');
@@ -1557,6 +1564,7 @@ function parseCli(argv) {
       }
     } else if (arg.startsWith('--name=')) options.name = arg.slice('--name='.length);
     else if (arg.startsWith('--mode=')) options.mode = arg.slice('--mode='.length);
+    else if (arg.startsWith('--ingress-allow-host=')) addIngressAllowHost(options, arg.slice('--ingress-allow-host='.length));
     else if (arg.startsWith('--env-file=')) options.envFile = path.resolve(arg.slice('--env-file='.length));
     else if (arg.startsWith('--tail=')) {
       const tail = Number(arg.slice('--tail='.length));
@@ -1601,9 +1609,13 @@ async function main() {
         await destroyCommand(await loadStand(options.name));
       }
     }
+    const willCreate = !options.name || !existsSync(statePaths(options.name).stateDir);
+    if (options.ingressAllowHosts.length && willCreate && (options.mode ?? 'direct') !== 'tls') {
+      fail('--ingress-allow-host requires --mode tls');
+    }
     let stand;
     if (options.name) {
-      if (existsSync(statePaths(options.name).stateDir)) {
+      if (!willCreate) {
         stand = await loadStand(options.name);
         if (options.mode && options.mode !== stand.state.mode) {
           fail(`Stand ${stand.name} is already in ${stand.state.mode} mode; use reset --mode ${options.mode} to recreate it`);
@@ -1614,7 +1626,10 @@ async function main() {
     } else {
       stand = await createStand(newStandName(), options.mode ?? 'direct');
     }
-    await up(stand, { build: options.build || command === 'reset', rebuild: options.rebuild });
+    if (options.ingressAllowHosts.length && stand.state.mode !== 'tls') {
+      fail('--ingress-allow-host requires a TLS stand');
+    }
+    await up(stand, { build: options.build || command === 'reset', rebuild: options.rebuild, ingressAllowHosts: options.ingressAllowHosts });
     return;
   }
 

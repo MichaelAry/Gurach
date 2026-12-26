@@ -1025,6 +1025,11 @@ await test('weighted-backends-and-config-reload', async () => {
   const immutableChange = structuredClone(reloaded);
   immutableChange.limits.maxConcurrentRequests += 1;
   assert.throws(() => weightedProxy.reloadConfig(immutableChange), /cannot change limits/);
+  const policyChange = structuredClone(reloaded);
+  policyChange.internalPolicy.allowedInsecureHosts = ['api'];
+  assert.throws(() => weightedProxy.reloadConfig(policyChange), /cannot change internalPolicy/);
+  assert.equal(weightedProxy.config.internalPolicy.allowInsecureLoopback, true);
+  assert.deepEqual(weightedProxy.config.internalPolicy.allowedInsecureHosts, []);
   const missingUpstream = structuredClone(reloaded);
   missingUpstream.upstreams.wc.host = '127.0.0.1';
   missingUpstream.routes.find((route) => route.id === 'reload-wc').upstream = 'missing';
@@ -1043,7 +1048,7 @@ await test('weighted-backends-and-config-reload', async () => {
   assert.ok(!logsText.includes('not-logged'), 'query leaked into weighted routing logs');
   assert.ok(!logsText.includes('weighted-session-0'), 'session cookie leaked into weighted routing logs');
   await weightedProxy.close();
-  return 'weighted backends route by session bucket, logs record upstream/latency, hot config reload adds/removes upstreams and rejects immutable changes';
+  return 'weighted backends route by session bucket, logs record upstream/latency, hot config reload adds/removes upstreams and rejects immutable network policy and settings';
 });
 
 await test('manual-and-manual-graceful-close', async () => {
@@ -1228,6 +1233,20 @@ await test('stand-interface-compatibility', async () => {
   assert.equal(preparedNetwork.config.edgeSecretFile, '/run/ingress/edge.secret');
   assert.equal(preparedNetwork.config.listeners.https.host, '0.0.0.0');
   assert.ok(preparedNetwork.config.tls.certificates[0].certFile.startsWith('/run/ingress/pki/'));
+  const preparedExtraNetwork = await prepareStandIngressConfig({
+    state: adaptedState,
+    env: adapted.env,
+    publicHost: standHost,
+    publicOrigin,
+    httpsPort: standHttpsPort,
+    httpPort: 18080,
+    mode: 'stand-network',
+    ingressDir: networkIngressDir,
+    certificates: [{ host: standHost, certFile: networkCert.certFile, keyFile: networkCert.keyFile }],
+    configPathPrefix: '/run/ingress',
+    additionalAllowedInsecureHosts: ['api-candidate', 'client-candidate'],
+  });
+  assert.deepEqual(preparedExtraNetwork.config.internalPolicy.allowedInsecureHosts, ['api', 'client', 'api-candidate', 'client-candidate']);
 
   const checkCli = await runNode([
     path.join(root, 'scripts/ingress/stand-config.mjs'),
@@ -1295,19 +1314,36 @@ await test('cli-entrypoint-and-signals', async () => {
     assert.ok(started.addresses.https.port > 0);
     assert.equal(started.exposure.publicListeners.length, 2);
     assert.ok(!stdout.includes(secretValue) && !stderr.includes(secretValue));
+    const changedPolicy = baseConfig();
+    changedPolicy.internalPolicy = { allowInsecureLoopback: true, allowedInsecureHosts: ['api'] };
+    await writeFile(configPath, JSON.stringify(changedPolicy, null, 2), { mode: 0o600 });
     child.kill('SIGHUP');
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    assert.ok(!child.exitCode, 'CLI exited on SIGHUP');
+    let reloadEvent = null;
+    const reloadDeadline = Date.now() + 5000;
+    while (Date.now() < reloadDeadline && !reloadEvent) {
+      for (const line of stderr.split(/\r?\n/)) {
+        if (!line.startsWith('{')) continue;
+        try {
+          const parsed = JSON.parse(line);
+          if (parsed.event === 'ingress.reload_requested') reloadEvent = parsed;
+        } catch { /* ignore partial log lines */ }
+      }
+      if (!reloadEvent) await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.ok(reloadEvent, 'CLI did not report SIGHUP reload');
+    assert.equal(reloadEvent.ok, false, 'SIGHUP reload must reject policy changes');
+    assert.match(reloadEvent.error ?? '', /cannot change internalPolicy/);
+    assert.ok(!child.exitCode, 'CLI exited on rejected SIGHUP reload');
+    assert.match(stderr, /ingress.reload_requested/);
     child.kill('SIGTERM');
     const code = await new Promise((resolve) => child.once('exit', (exitCode) => resolve(exitCode)));
     assert.equal(code, 0);
-    assert.match(stderr, /ingress.reload_requested/);
     assert.match(stderr, /ingress.stopping/);
     assert.ok(!stderr.includes(secretValue), 'CLI leaked secret');
   } finally {
     if (!child.exitCode) child.kill('SIGKILL');
   }
-  return 'CLI starts, emits only safe exposure/certificate info, reloads on SIGHUP and drains on SIGTERM';
+  return 'CLI starts, emits only safe exposure/certificate info, rejects SIGHUP network-policy changes and drains on SIGTERM';
 });
 
 let failed = 0;

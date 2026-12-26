@@ -273,6 +273,7 @@ export function prepareStandIngressConfig({
   certificates,
   configPathPrefix = null,
   limits,
+  additionalAllowedInsecureHosts = [],
 }) {
   const state = normalizeState(rawState);
   const origin = publicOrigin ?? publicOriginFor(publicHost, httpsPort);
@@ -284,6 +285,11 @@ export function prepareStandIngressConfig({
     );
   }
   if (!['stand-network', 'loopback'].includes(mode)) throw new StandCompatibilityError('Stand ingress mode must be stand-network or loopback');
+  if (!Array.isArray(additionalAllowedInsecureHosts)) {
+    throw new StandCompatibilityError('additionalAllowedInsecureHosts must be an array');
+  }
+  const baseAllowedInsecureHosts = mode === 'stand-network' ? ['api', 'client'] : [];
+  const allowedInsecureHosts = [...new Set([...baseAllowedInsecureHosts, ...additionalAllowedInsecureHosts])];
   if (!ingressDir || !path.isAbsolute(ingressDir)) throw new StandCompatibilityError('ingressDir must be an absolute path');
   assertPrivateDirectory(ingressDir);
   const edgeSecretHostFile = path.join(ingressDir, 'edge.secret');
@@ -338,8 +344,8 @@ export function prepareStandIngressConfig({
     edgeSecretFile: mapPath(edgeSecretHostFile),
     upstreams,
     internalPolicy: mode === 'stand-network'
-      ? { allowInsecureLoopback: false, allowedInsecureHosts: ['api', 'client'] }
-      : { allowInsecureLoopback: true, allowedInsecureHosts: [] },
+      ? { allowInsecureLoopback: false, allowedInsecureHosts }
+      : { allowInsecureLoopback: true, allowedInsecureHosts },
     routes: defaultStandRoutes(),
     limits: {
       maxConnections: 256,
