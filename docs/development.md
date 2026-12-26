@@ -337,10 +337,14 @@ sidecar-манифест, отпечатки и SHA-256. Подробности,
 - `012-controlled-registration` — квоты, восстановление и индексы модерации.
 - `013-service-indexes` — индексы `accountfavorites`/`accountlistens` и TTL-индексы
   `rate_limit_expiry`/`upload_admission_expiry` служебных коллекций PROD-10.
+- `014-auth-mfa-indexes` — уникальные и TTL-индексы MFA-вызовов/подтверждений и индекс
+  `admin_audit_recent` журнала административных действий.
+- `015-activity-indexes` — индексы `comment_author_timeline` и `track_owner_timeline`
+  для ограниченной ленты активности PROD-20.
 - `012-controlled-registration` — миграция для управляемой регистрации, см.
   [инструкцию для оператора](implementation/controlled-registration.md).
 
-В [реестре](../server/src/scripts/migrations/registry.ts) 12 миграций в порядке 001, 002, 003, 004, 006–013. Номера 005 в реестре нет. Первые три готовят жизненный цикл треков, родителей комментариев и удаление старых обратных массивов. Runtime не создаёт коллекции и индексы при старте (`autoIndex: false`, `autoCreate: false`); DDL входит только в миграции. Проверка готовности в [HealthController](../server/src/health/health.controller.ts) читает состояние/индексы и не заменяет журнал миграций. Порядок ролей, инициализации и обновления существующей базы — в [schema-evolution](execution/schema-evolution.md).
+В [реестре](../server/src/scripts/migrations/registry.ts) 14 миграций в порядке 001, 002, 003, 004, 006–015. Номера 005 в реестре нет. Первые три готовят жизненный цикл треков, родителей комментариев и удаление старых обратных массивов. Runtime не создаёт коллекции и индексы при старте (`autoIndex: false`, `autoCreate: false`); DDL входит только в миграции. Проверка готовности в [HealthController](../server/src/health/health.controller.ts) читает состояние/индексы и не заменяет журнал миграций. Порядок ролей, инициализации и обновления существующей базы — в [schema-evolution](execution/schema-evolution.md).
 
 | Окружение | Как подготовить базу |
 |---|---|

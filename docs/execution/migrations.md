@@ -66,7 +66,7 @@ published-file cleanup retain the existing upload lifecycle.
 
 The ordered release manifest is `migrationDefinitions`: 001, 002, 003, 004,
 006, 007-social-relations, 008-track-identity, 009-audio-fingerprint-indexes,
-010-notification-indexes, 011-playlist-indexes, 012-controlled-registration, 013-service-indexes. There is no registered 005.
+010-notification-indexes, 011-playlist-indexes, 012-controlled-registration, 013-service-indexes, 014-auth-mfa-indexes, 015-activity-indexes. There is no registered 005.
 Runtime never applies migrations. Readiness requires every manifest version to
 be completed and checks track, comment, maintenance, auth, queue, social, audio, inbox and playlist indexes.
 Readiness also checks index options, including session TTL, without scanning
@@ -80,7 +80,7 @@ separate database-scoped migration user, `GURACH_MIGRATOR_USER` confirms its nam
 and `GURACH_STAGING_DATABASE` confirms the database. The normal `MONGODB_URI`
 continues to identify the distinct runtime account. Grant migrator readWrite
 and dbAdmin on this staging database only; do not grant cluster or production
-roles. The readiness check only reads migration state and index metadata. Runtime no longer issues index/collection DDL: account and shared coordination indexes (including `_gurach_rate_limits` and `_gurach_upload_slots` TTL) are installed by `013-service-indexes`. Use the minimal runtime role from [schema-evolution.md](schema-evolution.md); readiness only verifies state/index metadata. Existing installed/production updates use the explicit `--existing` workflow there, not automatic startup.
+roles. The readiness check only reads migration state and index metadata. Runtime no longer issues index/collection DDL: account and shared coordination indexes (including `_gurach_rate_limits` and `_gurach_upload_slots` TTL) are installed by `013-service-indexes`, MFA/confirmation TTL and audit indexes by `014-auth-mfa-indexes`, activity timeline indexes by `015-activity-indexes`. Use the minimal runtime role from [schema-evolution.md](schema-evolution.md); readiness only verifies state/index metadata. Existing installed/production updates use the explicit `--existing` workflow there, not automatic startup.
 
 Preflight: run `db:audit` and each `db:migrate:plan` with `--staging`, a fresh
 `--report .local/migration-private/<release>-<id>-plan.json`, and the explicit
@@ -146,7 +146,7 @@ or restoration.
 
 ### Verification performed for this release workflow
 
-The ten-migration exercises below predate `012-controlled-registration` and `013-service-indexes`. The current manifest has 12 entries (001–013 without 005); PROD-11/12 rehearsed all 12 on an isolated copy, including quota verification and retained media. See [schema-evolution](schema-evolution.md) and the [current assessment](acceptance-report.md).
+The ten-migration exercises below predate `012-controlled-registration`, `013-service-indexes`, `014-auth-mfa-indexes` and `015-activity-indexes`. The current manifest has 14 entries (001–015 without 005); PROD-11/12 rehearsed all definitions on an isolated copy, including quota verification and retained media. See [schema-evolution](schema-evolution.md) and the [current assessment](acceptance-report.md).
 
 On 2026-11-16, an ephemeral authenticated Mongo replica set was provisioned
 using the existing isolated runner bootstrap. A new empty staging database and

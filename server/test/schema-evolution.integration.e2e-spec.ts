@@ -171,6 +171,33 @@ describe('schema evolution on isolated copies', () => {
         { _id: '011-playlist-indexes' as never }, { $set: { status: 'completed' } },
       );
       await expect(health.ready()).resolves.toEqual({ status: 'ok' });
+      expect((await runner.verify(migrationDefinitions.find(({ id }) => id === '014-auth-mfa-indexes')!, {
+        targetFingerprint: fingerprint, batchSize: 2,
+      })).issueCount).toBe(0);
+      expect((await db.collection('mfa_challenges').listIndexes().toArray()).some(index =>
+        index.name === 'mfa_challenge_token_unique' && index.unique === true)).toBe(true);
+      expect((await db.collection('mfa_challenges').listIndexes().toArray()).some(index =>
+        index.name === 'mfa_challenge_expiry' && index.expireAfterSeconds === 0)).toBe(true);
+      expect((await db.collection('auth_confirmations').listIndexes().toArray()).some(index =>
+        index.name === 'auth_confirmation_expiry' && index.expireAfterSeconds === 0)).toBe(true);
+      expect((await db.collection('adminaudit').listIndexes().toArray()).some(index =>
+        index.name === 'admin_audit_recent')).toBe(true);
+      await db.collection('mfa_challenges').dropIndex('mfa_challenge_expiry');
+      await expect(health.ready()).rejects.toMatchObject({ status: 503 });
+      await runner.apply(migrationDefinitions.find(({ id }) => id === '014-auth-mfa-indexes')!, {
+        targetFingerprint: fingerprint, batchSize: 2,
+      });
+      await expect(health.ready()).resolves.toEqual({ status: 'ok' });
+      expect((await db.collection('comments').listIndexes().toArray()).some(index =>
+        index.name === 'comment_author_timeline')).toBe(true);
+      expect((await db.collection('tracks').listIndexes().toArray()).some(index =>
+        index.name === 'track_owner_timeline')).toBe(true);
+      await db.collection('tracks').dropIndex('track_owner_timeline');
+      await expect(health.ready()).rejects.toMatchObject({ status: 503 });
+      await runner.apply(migrationDefinitions.find(({ id }) => id === '015-activity-indexes')!, {
+        targetFingerprint: fingerprint, batchSize: 2,
+      });
+      await expect(health.ready()).resolves.toEqual({ status: 'ok' });
       await expect(runner.verify(serviceIndexesMigration, {
         targetFingerprint: 'f'.repeat(64), batchSize: 2,
       })).rejects.toThrow(/different target/);
