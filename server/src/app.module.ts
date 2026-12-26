@@ -1,5 +1,6 @@
 import { MetadataModule } from './metadata/metadata.module.js';
 import { MediaAccessMiddleware } from './file/media-access.middleware.js';
+import { SecurityHeadersMiddleware } from './common/http-security.js';
 import { BoundaryThrottlerGuard } from './auth/boundary-throttler.guard.js';
 import { PlaylistsModule } from './playlists/playlists.module.js';
 import { NotificationsModule } from './notifications/notifications.module.js';
@@ -61,6 +62,7 @@ import { AuthModule } from './auth/auth.module.js';
 })
 export class AppModule implements NestModule {
   configure(consumer: MiddlewareConsumer) {
+    consumer.apply(SecurityHeadersMiddleware).forRoutes('{*path}');
     consumer.apply(MediaAccessMiddleware).forRoutes('static/{*path}');
   }
 }

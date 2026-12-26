@@ -1,12 +1,31 @@
 import { NextResponse, type NextRequest } from 'next/server'
+import {
+  applySecurityHeaders,
+  buildContentSecurityPolicy,
+  isSharedPlaylistPath,
+  normalizeApiOrigin,
+  resolveCspMode,
+} from '@/lib/security-headers'
 import { REQUEST_ID_HEADER, normalizeWebRoute, resolveRequestId, writeWebLog } from '@/lib/server/observability'
 
 export function proxy(request: NextRequest): NextResponse {
   const requestId = resolveRequestId(request.headers.get(REQUEST_ID_HEADER))
+  const nonce = Buffer.from(crypto.randomUUID()).toString('base64')
+  const production = process.env.NODE_ENV === 'production'
+  const apiOrigin = normalizeApiOrigin(process.env.API_URL, production)
+  const mode = resolveCspMode()
+  const sharedPath = isSharedPlaylistPath(request.nextUrl.pathname)
+  const contentSecurityPolicy = buildContentSecurityPolicy({ nonce, apiOrigin, production })
+
   const requestHeaders = new Headers(request.headers)
   requestHeaders.set(REQUEST_ID_HEADER, requestId)
+  requestHeaders.set('x-nonce', nonce)
+  // Next extracts the nonce from the request CSP and applies it to framework scripts.
+  requestHeaders.set('Content-Security-Policy', contentSecurityPolicy)
+
   const response = NextResponse.next({ request: { headers: requestHeaders } })
   response.headers.set(REQUEST_ID_HEADER, requestId)
+  applySecurityHeaders(response.headers, { nonce, apiOrigin, production, mode, sharedPath })
   if (!request.nextUrl.pathname.startsWith('/_next/')) {
     writeWebLog('info', 'web.request', {
       requestId,
@@ -19,6 +38,6 @@ export function proxy(request: NextRequest): NextResponse {
 
 export const config = {
   matcher: [
-    '/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|avif|ico|css|js|map|woff2?|txt|xml)$).*)',
+    '/((?!_next/static|_next/image|favicon.ico|.*\.(?:svg|png|jpg|jpeg|gif|webp|avif|ico|css|js|map|woff2?|txt|xml)$).*)',
   ],
 }

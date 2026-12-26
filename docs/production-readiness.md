@@ -210,6 +210,8 @@ Keyring читается из приватного файла `0600` (`FIELD_ENC
 
 Проверить Origin и CSRF при мутациях, CORS только для известных origin, экранирование пользовательского текста и безопасные переходы. Ввести CSP сначала с отчётами, затем с применением после проверки Next/MUI, локальных шрифтов, blob-превью, worker и аудио. Проверить `frame-ancestors`, `nosniff`, Referrer-Policy и Permissions-Policy. Токен общей ссылки не попадает в аналитику, Referer и логи. Проверить смену и отзыв ссылки.
 
+Матрица доступа по субъектам и маршрутам, правила Origin/CSRF/CORS, CSP Report-Only/Enforce и перечень локальных проверок приведены в [access-control-matrix.md](implementation/access-control-matrix.md).
+
 <a id="prod-10"></a>
 ### PROD-10. Лимиты и злоупотребления
 

@@ -69,6 +69,36 @@ export function validateOriginList(name: string, values: readonly string[]): str
   return origins;
 }
 
+export function validateCorsOrigin(name: string, raw: string): string {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error(`Environment variable ${name} must contain exact HTTP(S) origins`);
+  }
+  if (
+    !HTTP_PROTOCOLS.has(url.protocol) ||
+    !url.hostname ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    url.pathname !== '/' ||
+    url.origin !== raw
+  ) {
+    throw new Error(`Environment variable ${name} must contain exact HTTP(S) origins without paths, credentials, query, or fragments`);
+  }
+  return url.origin;
+}
+
+export function parseCorsOrigins(name: string, raw: string | undefined, fallback: readonly string[]): string[] {
+  const values = raw === undefined
+    ? [...fallback]
+    : raw.split(',').map((item) => item.trim()).filter(Boolean);
+  if (values.length === 0) throw new Error(`Environment variable ${name} must list at least one exact origin`);
+  return [...new Set(values.map((value) => validateCorsOrigin(name, value)))];
+}
+
 export function validateMongoUri(name: string, raw: string): string {
   let url: URL;
   try {

@@ -8,6 +8,7 @@ import { RedactingLogger } from './common/redacting-logger.js';
 import { ApiErrorFilter } from './common/api-error.filter.js';
 import { RequestIdMiddleware } from './common/request-id.middleware.js';
 import { configureBodyParsers } from './common/body-parsers.js';
+import { configureHttpSecurity } from './common/http-security.js';
 import { fieldEncryption } from './common/field-encryption-config.js';
 import { ShutdownState } from './health/shutdown-state.service.js';
 import type { NextFunction, Request, Response } from 'express';
@@ -20,6 +21,9 @@ const start = async () => {
     const logger = new RedactingLogger();
     app.useLogger(logger);
     const shutdownState = app.get(ShutdownState);
+    // Не `*`: браузерные запросы идут только с фронтенда (см. README),
+    // медиа (<audio>/<img>) CORS не требуют. Точные origin проверяются при чтении env.
+    configureHttpSecurity(app);
     configureBodyParsers(app);
     const requestIdMiddleware = new RequestIdMiddleware();
     app.use(requestIdMiddleware.use.bind(requestIdMiddleware));
@@ -44,15 +48,6 @@ const start = async () => {
       next();
     });
     app.useGlobalFilters(new ApiErrorFilter());
-
-    app.enableCors({
-      // Не `*`: браузерные запросы идут только с фронтенда (см. README),
-      // медиа (<audio>/<img>) CORS не требуют.
-      origin: env.corsOrigins,
-      methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'],
-      // The audio worker reads byte-range metadata when warming the resume cache.
-      exposedHeaders: ['Content-Range', 'Accept-Ranges'],
-    });
 
     // Глобальная валидация DTO: whitelist срезает лишние поля,
     // transform приводит типы, ошибки без декораторов → 400.

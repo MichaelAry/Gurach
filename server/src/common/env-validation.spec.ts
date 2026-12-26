@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  parseCorsOrigins,
   parseSafeInteger,
   redactSecrets,
+  validateCorsOrigin,
   validateHttpUrl,
   validateMongoUri,
   validateOrigin,
@@ -40,10 +42,22 @@ describe('environment validators', () => {
     expect(() => validateMongoUri('MONGODB_URI', 'http://user:secret@localhost')).toThrow(/MongoDB URI/);
   });
 
-  it('redacts Mongo credentials and password-like values', () => {
-    const message = redactSecrets('failed mongodb://user:secret@db:27017/gurach password=another-secret');
+  it('requires exact HTTP(S) CORS origins and rejects wildcards or paths', () => {
+    expect(parseCorsOrigins('CORS_ORIGINS', 'https://app.example, https://app.example', [])).toEqual(['https://app.example']);
+    expect(parseCorsOrigins('CORS_ORIGINS', undefined, ['http://localhost:3000'])).toEqual(['http://localhost:3000']);
+    for (const invalid of ['*', 'https://app.example/', 'https://app.example/path', 'https://user:pass@app.example', 'ftp://app.example', 'app.example', '']) {
+      expect(() => validateCorsOrigin('CORS_ORIGINS', invalid)).toThrow(/exact HTTP\(S\) origins/);
+    }
+    expect(() => parseCorsOrigins('CORS_ORIGINS', ' , ', [])).toThrow(/at least one exact origin/);
+  });
+
+  it('redacts Mongo credentials, password-like values and shared playlist tokens', () => {
+    const token = 't'.repeat(43);
+    const message = redactSecrets(`failed mongodb://user:secret@db:27017/gurach password=another-secret GET /api/playlists/shared/${token}?token=${token}`);
     expect(message).not.toContain('secret');
+    expect(message).not.toContain(token);
     expect(message).toContain('[REDACTED]');
+    expect(message).toContain('[REDACTED_LINK_TOKEN]');
   });
 
   it('redacts authorization, cookies, shared tokens, recovery addresses and JSON fields', () => {

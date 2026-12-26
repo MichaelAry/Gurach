@@ -94,7 +94,7 @@ cp client/.env.example client/.env.local # опционально: адрес Ne
 | `HOST`                  | интерфейс, который слушает Nest                        | `localhost` (`0.0.0.0` в prod) |
 | `PORT`                  | порт Nest                                              | `5000`                    |
 | `PUBLIC_URL`            | публичный адрес API для ссылок на `static/...`         | `http://localhost:5000`   |
-| `CORS_ORIGINS`          | whitelist браузерных запросов через запятую             | `http://localhost:3000`   |
+| `CORS_ORIGINS`          | точные HTTP(S)-origin браузерных запросов через запятую; без `*`, путей и credentials | `http://localhost:3000`   |
 | `MONGODB_URI`           | полная строка подключения (приоритетная)               | для dev topology берётся из `.local/mongo/app.env` |
 | `MONGODB_HOST`          | хост MongoDB (если нет `MONGODB_URI`)                   | `localhost`               |
 | `MONGODB_PORT`          | порт MongoDB                                           | `27017`                   |
@@ -127,6 +127,8 @@ cp client/.env.example client/.env.local # опционально: адрес Ne
 | ---------- | ----------------------------------------- | ----------------------- |
 | `API_URL`  | адрес Nest (server components и прокси `/api/*`) | `http://localhost:5000` |
 | `APP_ORIGIN` | точный origin браузера без завершающего `/`, для проверки мутаций | `http://localhost:3000` в dev; в production обязателен |
+| `CSP_MODE` | `enforce` (по умолчанию) или `report-only` для поэтапного включения/отката CSP | `enforce` |
+| `CSP_REPORT_ONLY` | `true` — временный алиас для `report-only` | не задан |
 | `CACHE_EVENT_SECRET` | тот же приватный секрет, что у Nest; `_PREVIOUS` — ограниченное окно ротации | не задан |
 | `DEPLOYMENT_ID` | необязательный идентификатор одного выпуска; одинаковый на всех репликах сборки для защиты от расхождения версий | не задан |
 
@@ -148,6 +150,8 @@ cp client/.env.example client/.env.local # опционально: адрес Ne
 `NAME_PREVIOUS_FILE`; текущий секрет обязателен, третьей версии нет. Порядок
 ротации, роли читателей и экстренный отзыв описаны в
 [секретах и ротации](implementation/secrets-rotation.md).
+
+Клиентский прокси `client/proxy.ts` выставляет `Content-Security-Policy` с nonce, `X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options`, `Permissions-Policy`, а в production — HSTS. Для общей ссылки `/playlists/shared/:token` дополнительно действуют `Referrer-Policy: no-referrer`, `Cache-Control: no-store` (BFF — `private, no-store`) и `X-Robots-Tag: noindex, nofollow, noarchive`. Перед применением новой CSP можно временно включить `CSP_MODE=report-only`; матрица прав и политик описана в [access-control-matrix.md](implementation/access-control-matrix.md).
 
 Изменения `client/.env.local` применяются только после перезапуска `next dev`.
 
