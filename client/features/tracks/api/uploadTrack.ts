@@ -33,7 +33,10 @@ export async function uploadTrack(body: FormData, signal: AbortSignal, backgroun
   try {
     response = await fetch('/api/tracks', {
       method: 'POST', body, signal, credentials: 'same-origin',
-      headers: { 'X-Gurach-Request': '1', ...(background ? { 'X-Gurach-Upload-Mode': 'background' } : {}) },
+      headers: {
+        'X-Gurach-Request': '1',
+        ...(background ? { 'X-Gurach-Upload-Mode': 'background', 'X-Upload-Mode': 'background' } : {}),
+      },
     })
   } catch (error) {
     if (signal.aborted) throw error

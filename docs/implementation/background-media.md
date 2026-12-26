@@ -1,7 +1,10 @@
 # Durable audio processing (task 22)
 
 The browser opts into background processing with `X-Gurach-Upload-Mode:
-background` on `POST /api/tracks`. The BFF streams the bounded multipart body to
+background` on `POST /api/tracks`. The same header may also be supplied as
+`X-Upload-Mode: background` (sent by the web client) so ingress proxies that
+strip unknown `x-gurach-*` headers preserve the mode; conflicting or other
+values are rejected with 400. The BFF streams the bounded multipart body to
 `POST /tracks/uploads`, which returns **202** with `operationId`, `trackId` and
 `status: queued` after fsync of the private inputs and durable Mongo intent.
 `GET /api/tracks/uploads/:operationId` proxies the authenticated, owner-only
