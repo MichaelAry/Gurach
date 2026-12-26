@@ -39,7 +39,7 @@ function SiteShell({ pathname, children }: { pathname: string; children: ReactNo
  <Box component="header" sx={{ borderBottom: '1px solid', borderColor: 'divider' }}>
   <Box sx={{ ...container, display: 'flex', alignItems: 'center', gap: 2, minHeight: 64 }}>
    <Typography component={Link} href="/" sx={{ fontSize: 24, fontWeight: 600, letterSpacing: '-.04em', color: 'text.primary', textDecoration: 'none', mr: 'auto' }}>{'Gurach'}</Typography>
-   <Stack direction="row" sx={{ display: { xs: 'none', md: 'flex' }, alignItems: 'center', gap: 2 }}><Stack direction="row" sx={{ alignItems: 'center', gap: .5 }}><LanguageSwitcher /><ThemeSwitcher /></Stack><SessionControls /></Stack>
+   <Stack direction="row" sx={{ display: { xs: 'none', md: 'flex' }, alignItems: 'center', gap: 2 }}><SessionControls /><Stack direction="row" sx={{ alignItems: 'center', gap: .5, flexShrink: 0 }}><LanguageSwitcher /><ThemeSwitcher /></Stack></Stack>
    <Box sx={{ display: { xs: 'flex', md: 'none' }, alignItems: 'center' }}>{viewer.confirmed && viewer.user && <NotificationIndicator compact />}<IconButton aria-label={lt('openMenu')} aria-expanded={menu} aria-controls={menu ? 'mobile-menu' : undefined} onClick={() => setMenu(true)}><MenuRounded /></IconButton></Box>
   </Box>
   <Box sx={{ ...container, display: { xs: 'none', md: 'block' } }}><Suspense fallback={null}><Navbar /></Suspense></Box>
