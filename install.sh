@@ -23,11 +23,6 @@ env_value() {
     sed -n "s/^$2=//p" "$1" | sed -n '1p'
 }
 
-field_keyring_b64() {
-    key=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
-    printf '{"active":"v1","keys":{"v1":"%s"}}' "$key" | base64 | tr -d '\n'
-}
-
 validate_port() {
     _name=$1
     _value=$2
@@ -43,6 +38,25 @@ validate_port() {
     fi
 }
 
+field_keyring_b64() {
+    key=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+    printf '{"active":"v1","keys":{"v1":"%s"}}' "$key" | base64 | tr -d '\n'
+}
+
+validate_keyring_value() {
+    _value=$1
+    case "$_value" in
+        ''|*[!A-Za-z0-9+/=]*) return 1 ;;
+    esac
+    if [ $(( ${#_value} % 4 )) -ne 0 ]; then return 1; fi
+    if ! printf '%s' "$_value" | base64 -d >/dev/null 2>&1; then return 1; fi
+    _decoded=$(printf '%s' "$_value" | base64 -d 2>/dev/null || true)
+    case "$_decoded" in
+        *'"active"'*'"keys"'*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 validate_install_env() {
     for key in MONGO_KEY MONGO_ROOT_PASSWORD MONGO_APP_PASSWORD CACHE_SECRET INITIAL_PASSWORD; do
         value=$(env_value "$install_env" "GURACH_$key")
@@ -55,19 +69,33 @@ validate_install_env() {
         value=$(env_value "$install_env" "$key")
         if [ -n "$value" ]; then validate_port "$key" "$value"; fi
     done
+    if grep -q '^GURACH_FIELD_KEYRING_B64=' "$install_env"; then
+        keyring=$(env_value "$install_env" GURACH_FIELD_KEYRING_B64)
+        if ! validate_keyring_value "$keyring"; then
+            printf 'Invalid GURACH_FIELD_KEYRING_B64 in %s. Restore the file from backup or move it aside before a new installation.\n' "$install_env" >&2
+            exit 1
+        fi
+    fi
 }
 
 if [ ! -s "$install_env" ]; then
     for key in MONGO_KEY MONGO_ROOT_PASSWORD MONGO_APP_PASSWORD CACHE_SECRET INITIAL_PASSWORD; do
         printf 'GURACH_%s=%s\n' "$key" "$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
     done > "$state/install.env.tmp"
+    printf 'GURACH_FIELD_KEYRING_B64=%s\n' "$(field_keyring_b64)" >> "$state/install.env.tmp"
     mv "$state/install.env.tmp" "$install_env"
-fi
-if ! grep -q '^GURACH_FIELD_KEYRING_B64=' "$install_env"; then
-    printf 'GURACH_FIELD_KEYRING_B64=%s\n' "$(field_keyring_b64)" >> "$install_env"
 fi
 chmod 600 "$install_env"
 validate_install_env
+if ! grep -q '^GURACH_FIELD_KEYRING_B64=' "$install_env"; then
+    # Upgrade an existing installation: keep every existing secret and append one keyring.
+    cp "$install_env" "$state/install.env.tmp"
+    if [ -n "$(tail -c 1 "$install_env")" ]; then printf '\n' >> "$state/install.env.tmp"; fi
+    printf 'GURACH_FIELD_KEYRING_B64=%s\n' "$(field_keyring_b64)" >> "$state/install.env.tmp"
+    chmod 600 "$state/install.env.tmp"
+    mv "$state/install.env.tmp" "$install_env"
+    chmod 600 "$install_env"
+fi
 
 admin() {
     if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi

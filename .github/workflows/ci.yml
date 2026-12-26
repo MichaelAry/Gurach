@@ -58,6 +58,16 @@ jobs:
           npm run contracts:check --prefix server
           npm run api:check --prefix client
           git diff --exit-code -- server/openapi.json client/lib/api/schema.d.ts client/tsconfig.json
+      - name: Verify production configuration requires the field keyring
+        working-directory: server
+        run: |
+          keyring=$(node -e "process.stdout.write(Buffer.from(JSON.stringify({active:'v1',keys:{v1:require('node:crypto').randomBytes(32).toString('hex')}})).toString('base64'))")
+          cache_secret=$(node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('base64url'))")
+          if NODE_ENV=production PUBLIC_URL=https://api.example.invalid MONGODB_URI=mongodb://db.example.invalid/gurach CACHE_EVENT_URL=https://web.example.invalid/api/internal/cache-events CACHE_EVENT_SECRET="$cache_secret" node .tools/src/scripts/check-config.js >/dev/null 2>&1; then
+            echo 'Production configuration must fail without FIELD_ENCRYPTION_KEYRING' >&2
+            exit 1
+          fi
+          NODE_ENV=production PUBLIC_URL=https://api.example.invalid MONGODB_URI=mongodb://db.example.invalid/gurach CACHE_EVENT_URL=https://web.example.invalid/api/internal/cache-events CACHE_EVENT_SECRET="$cache_secret" FIELD_ENCRYPTION_KEYRING_BASE64="$keyring" node .tools/src/scripts/check-config.js
 
   integration:
     name: Authenticated Mongo replica-set integration

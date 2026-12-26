@@ -53,6 +53,27 @@ function Get-EnvValue {
     return $null
 }
 
+function Test-EnvKey {
+    param([string] $Path, [string] $Key)
+    $line = Get-Content -LiteralPath $Path | Where-Object { $_.StartsWith("$Key=") } | Select-Object -Last 1
+    return [bool]$line
+}
+
+function Assert-KeyringValue {
+    param([string] $Value, [string] $Path)
+    if ([string]::IsNullOrEmpty($Value) -or ($Value -notmatch '^[A-Za-z0-9+/]+={0,2}$') -or (($Value.Length % 4) -ne 0)) {
+        throw "Invalid GURACH_FIELD_KEYRING_B64 in $Path. Restore the file from backup or move it aside before a new installation."
+    }
+    try {
+        $decoded = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Value))
+    } catch {
+        throw "Invalid GURACH_FIELD_KEYRING_B64 in $Path. Restore the file from backup or move it aside before a new installation."
+    }
+    if (($decoded -notmatch '"active"') -or ($decoded -notmatch '"keys"')) {
+        throw "Invalid GURACH_FIELD_KEYRING_B64 in $Path. Restore the file from backup or move it aside before a new installation."
+    }
+}
+
 function Assert-InstallEnv {
     param([string] $Path)
     foreach ($key in $script:envKeys) {
@@ -69,6 +90,20 @@ function Assert-InstallEnv {
             }
         }
     }
+    if (Test-EnvKey -Path $Path -Key 'GURACH_FIELD_KEYRING_B64') {
+        Assert-KeyringValue -Value (Get-EnvValue -Path $Path -Key 'GURACH_FIELD_KEYRING_B64') -Path $Path
+    }
+}
+
+function Ensure-FieldKeyring {
+    param([string] $Path)
+    if (Test-EnvKey -Path $Path -Key 'GURACH_FIELD_KEYRING_B64') { return }
+    $text = [IO.File]::ReadAllText($Path)
+    $suffix = if ($text.Length -gt 0 -and -not $text.EndsWith("`n")) { "`n" } else { '' }
+    $temp = "$Path.tmp"
+    [IO.File]::WriteAllText($temp, $text + $suffix + "GURACH_FIELD_KEYRING_B64=$(New-FieldKeyring)`n")
+    Protect-PrivatePath -Path $temp
+    Move-Item -LiteralPath $temp -Destination $Path -Force
 }
 
 function Assert-ImagesEnv {
@@ -132,12 +167,13 @@ try {
         $secrets = foreach ($key in $script:envKeys) {
             "GURACH_${key}=$(New-Secret)"
         }
+        $secrets += "GURACH_FIELD_KEYRING_B64=$(New-FieldKeyring)"
         [IO.File]::WriteAllLines("$state\install.env.tmp", [string[]]$secrets)
         Move-Item -LiteralPath "$state\install.env.tmp" -Destination "$state\install.env" -Force
     }
-    if (!(Get-Content -LiteralPath "$state\install.env" | Where-Object { $_ -match '^GURACH_FIELD_KEYRING_B64=' })) {
-        Add-Content -LiteralPath "$state\install.env" -Value "GURACH_FIELD_KEYRING_B64=$(New-FieldKeyring)"
-    }
+    Protect-PrivatePath -Path "$state\install.env"
+    Assert-InstallEnv -Path "$state\install.env"
+    Ensure-FieldKeyring -Path "$state\install.env"
     Protect-PrivatePath -Path "$state\install.env"
     Assert-InstallEnv -Path "$state\install.env"
 

@@ -25,19 +25,9 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const keep = process.argv.includes('--keep');
 const json = process.argv.includes('--json');
 const results = [];
-const secretNames = ['MONGO_KEY', 'MONGO_ROOT_PASSWORD', 'MONGO_APP_PASSWORD', 'CACHE_SECRET', 'INITIAL_PASSWORD'];
+const hexSecretNames = ['MONGO_KEY', 'MONGO_ROOT_PASSWORD', 'MONGO_APP_PASSWORD', 'CACHE_SECRET', 'INITIAL_PASSWORD'];
 const keyringName = 'FIELD_KEYRING_B64';
-const privateEnvNames = [...secretNames, keyringName];
-const privateEnvKeys = privateEnvNames.map((key) => `GURACH_${key}`).sort();
-const testKeyring = Buffer.from(JSON.stringify({ active: 'v1', keys: { v1: 'a'.repeat(64) } })).toString('base64');
-
-function assertFieldKeyring(value) {
-  assert.match(value, /^[A-Za-z0-9+/]+=*$/, 'field keyring is not base64');
-  const decoded = JSON.parse(Buffer.from(value, 'base64').toString('utf8'));
-  assert.equal(decoded.active, 'v1');
-  assert.deepEqual(Object.keys(decoded.keys), ['v1']);
-  assert.match(decoded.keys.v1, /^[0-9a-f]{64}$/, 'field keyring key is not 256-bit hex');
-}
+const secretNames = [...hexSecretNames, keyringName];
 
 const fakeDockerScript = `#!/bin/sh
 set -eu
@@ -197,8 +187,17 @@ async function readEnv(file) {
   return entries;
 }
 
+function assertKeyring(value, label = 'keyring') {
+  assert.match(value, /^[A-Za-z0-9+/]+={0,2}$/, `${label} is not base64`);
+  assert.equal(value.length % 4, 0, `${label} base64 length`);
+  const decoded = Buffer.from(value, 'base64').toString('utf8');
+  const ring = JSON.parse(decoded);
+  assert.equal(ring.active, 'v1', `${label} active key`);
+  assert.match(ring.keys?.v1 ?? '', /^[0-9a-f]{64}$/, `${label} key material format`);
+}
+
 function assertSecretSafety(text, env, label) {
-  for (const key of privateEnvNames) {
+  for (const key of secretNames) {
     const value = env[`GURACH_${key}`];
     assert.ok(value, `missing GURACH_${key}`);
     assert.ok(!text.includes(value), `secret GURACH_${key} leaked into ${label}`);
@@ -254,13 +253,10 @@ await test('static-installer-contracts', async () => {
   const cmd = await readFile(path.join(root, 'install.cmd'), 'utf8');
   const compose = await readFile(path.join(root, 'deploy', 'compose.yml'), 'utf8');
 
-  for (const key of privateEnvNames) {
+  for (const key of secretNames) {
     assert.ok(sh.includes(key), `install.sh does not mention ${key}`);
     assert.ok(ps.includes(key), `install.ps1 does not mention ${key}`);
   }
-  assert.ok(sh.includes('field_keyring_b64'), 'Linux field keyring generator missing');
-  assert.ok(ps.includes('function New-FieldKeyring'), 'Windows field keyring generator missing');
-  assert.ok(compose.includes('FIELD_ENCRYPTION_KEYRING_BASE64: ${GURACH_FIELD_KEYRING_B64:?}'), 'compose does not require field keyring');
   assert.ok(sh.includes('flock -n 9'), 'Linux single-run lock missing');
   assert.ok(ps.includes("'OpenOrCreate', 'ReadWrite', 'None'"), 'Windows single-run lock missing');
   assert.ok(sh.includes('chmod 600 "$install_env"'), 'Linux install.env hardening missing');
@@ -270,8 +266,11 @@ await test('static-installer-contracts', async () => {
   assert.ok(sh.includes('Could not build Gurach images'), 'Linux build diagnostic missing');
   assert.ok(sh.includes('Existing data was not deleted'), 'Linux failure data-safety diagnostic missing');
   assert.ok(sh.includes('--wait --wait-timeout 180'), 'Linux compose wait flags missing');
+  assert.ok(sh.includes('GURACH_FIELD_KEYRING_B64') && sh.includes('validate_keyring_value'), 'Linux keyring validation/migration missing');
+  assert.ok(sh.includes('Upgrade an existing installation'), 'Linux legacy keyring append missing');
   assert.ok(ps.includes('function Protect-PrivatePath'), 'Windows ACL hardening missing');
   assert.ok(ps.includes('function Assert-InstallEnv'), 'Windows install.env validation missing');
+  assert.ok(ps.includes('function Assert-KeyringValue') && ps.includes('function Ensure-FieldKeyring'), 'Windows keyring validation/migration missing');
   assert.ok(ps.includes('function Assert-ImagesEnv'), 'Windows images.env validation missing');
   assert.ok(ps.includes('images.env.pending'), 'Windows atomic images.env staging missing');
   assert.ok(ps.includes('Length -eq 0'), 'Windows empty install.env regeneration missing');
@@ -284,6 +283,7 @@ await test('static-installer-contracts', async () => {
   assert.ok(cmd.includes('install.ps1') && cmd.includes('GURACH_INSTALL_EXIT') && cmd.includes('exit /b'), 'install.cmd exit propagation missing');
   assert.ok(compose.includes('127.0.0.1:${GURACH_API_PORT:-5000}:5000'), 'API port is not loopback-only');
   assert.ok(compose.includes('127.0.0.1:${GURACH_WEB_PORT:-3000}:3000'), 'web port is not loopback-only');
+  assert.ok(compose.includes('FIELD_ENCRYPTION_KEYRING_BASE64: ${GURACH_FIELD_KEYRING_B64:?}'), 'compose keyring wiring missing');
   assert.ok(!/GURACH_(MONGO_KEY|MONGO_ROOT_PASSWORD|MONGO_APP_PASSWORD|CACHE_SECRET|INITIAL_PASSWORD)=[0-9a-f]{32}/i.test(sh + ps), 'hardcoded installer secret found');
   return 'lock, permissions, validation, pinned wait, diagnostics and loopback checks';
 });
@@ -298,13 +298,14 @@ await test('compose-config-isolation', async () => {
   await mkdir(envDir, { mode: 0o700 });
   const installFile = path.join(envDir, 'install.env');
   const imagesFile = path.join(envDir, 'images.env');
+  const fieldKeyring = Buffer.from(JSON.stringify({ active: 'v1', keys: { v1: 'a'.repeat(64) } })).toString('base64');
   await writeFile(installFile, [
     'GURACH_MONGO_KEY=test-key-material-not-a-secret',
     'GURACH_MONGO_ROOT_PASSWORD=test-root-password',
     'GURACH_MONGO_APP_PASSWORD=test-app-password',
     'GURACH_CACHE_SECRET=test-cache-secret',
     'GURACH_INITIAL_PASSWORD=test-initial-password',
-    `GURACH_FIELD_KEYRING_B64=${testKeyring}`,
+    `GURACH_FIELD_KEYRING_B64=${fieldKeyring}`,
     'GURACH_WEB_PORT=33123',
     'GURACH_API_PORT=55123',
   ].join('\n') + '\n', { mode: 0o600 });
@@ -330,6 +331,9 @@ await test('compose-config-isolation', async () => {
     assert.equal(config.services.api.ports[0].target, 5000);
     for (const service of ['mongodb', 'setup']) assert.ok(!config.services[service].ports, `${service} must not publish ports`);
     assert.equal(config.services.mongodb.image, 'mongo@sha256:0f64db83d5926400d1cbcbaf35fbf2b0dfa6a4eaa71e04a26481a38cd803b27b');
+    assert.equal(config.services.api.environment.FIELD_ENCRYPTION_KEYRING_BASE64, fieldKeyring);
+    assert.equal(config.services.setup.environment.FIELD_ENCRYPTION_KEYRING_BASE64, fieldKeyring);
+    assert.equal(config.services.client.environment.FIELD_ENCRYPTION_KEYRING_BASE64, undefined);
     if (extra.length) {
       assert.ok(config.services.api.build && config.services.client.build, 'build override missing');
     }
@@ -352,11 +356,11 @@ await test('linux-release-clean-install', async () => {
   assert.equal((await stat(envFile)).mode & 0o777, 0o600);
   assert.equal((await stat(imagesFile)).mode & 0o777, 0o600);
   assert.equal((await stat(path.join(sandbox.state, 'install.lock'))).mode & 0o777, 0o600);
-  assert.deepEqual(Object.keys(env).sort(), privateEnvKeys);
-  for (const key of secretNames) {
+  assert.deepEqual(Object.keys(env).sort(), secretNames.map((key) => `GURACH_${key}`).sort());
+  for (const key of hexSecretNames) {
     assert.match(env[`GURACH_${key}`], /^[0-9a-f]{64}$/, `GURACH_${key} is not 256-bit hex`);
   }
-  assertFieldKeyring(env.GURACH_FIELD_KEYRING_B64);
+  assertKeyring(env.GURACH_FIELD_KEYRING_B64, 'clean-install keyring');
   assert.equal(await readFile(imagesFile, 'utf8'), await readFile(path.join(pkg, 'deploy', 'images.env'), 'utf8'));
   assertSecretSafety(`${result.stdout}\n${result.stderr}`, env, 'installer output');
 
@@ -443,14 +447,62 @@ await test('linux-invalid-env-fails-without-write', async () => {
     assert.equal((await readCalls(sandbox)).length, callsBefore, 'invalid-port failure continued to docker');
   }
 
+  for (const badKeyringValue of ['', 'not-base64!', Buffer.from('{"active":"v1"}').toString('base64')]) {
+    const invalidKeyring = good.split('\n').map((line) => line.startsWith('GURACH_FIELD_KEYRING_B64=')
+      ? `GURACH_FIELD_KEYRING_B64=${badKeyringValue}` : line).join('\n');
+    await writeFile(envFile, invalidKeyring, { mode: 0o600 });
+    const badKeyring = runInstall(pkg, sandbox);
+    assert.notEqual(badKeyring.status, 0, `keyring ${JSON.stringify(badKeyringValue)} accepted`);
+    assert.match(badKeyring.stderr, /Invalid GURACH_FIELD_KEYRING_B64 in .*install\.env/);
+    assert.equal(await readFile(envFile, 'utf8'), invalidKeyring, 'invalid keyring rewrote install.env');
+    assert.equal((await readCalls(sandbox)).length, callsBefore, 'invalid-keyring failure continued to docker');
+  }
+
   await writeFile(envFile, '', { mode: 0o644 });
   const regenerated = runInstall(pkg, sandbox);
   assert.equal(regenerated.status, 0, regenerated.stderr);
   const newEnv = await readEnv(envFile);
-  assert.deepEqual(Object.keys(newEnv).sort(), privateEnvKeys);
-  assertFieldKeyring(newEnv.GURACH_FIELD_KEYRING_B64);
+  assert.deepEqual(Object.keys(newEnv).sort(), secretNames.map((key) => `GURACH_${key}`).sort());
+  assertKeyring(newEnv.GURACH_FIELD_KEYRING_B64, 'regenerated keyring');
   assert.equal((await stat(envFile)).mode & 0o777, 0o600);
-  return 'missing secret and invalid ports rejected before Docker; empty file regenerated safely';
+  return 'missing secret, invalid ports and invalid keyring rejected before Docker; empty file regenerated safely';
+});
+
+await test('linux-legacy-install-keyring-migration', async () => {
+  const sandbox = await sandboxFor('legacy-keyring');
+  const pkg = path.join(sandbox.base, 'package');
+  await copyPackage(pkg, { release: true });
+  const initial = runInstall(pkg, sandbox);
+  assert.equal(initial.status, 0, initial.stderr);
+  const envFile = path.join(sandbox.state, 'install.env');
+  const full = await readFile(envFile, 'utf8');
+  const legacyLines = full.split('\n').filter((line) => !line.startsWith('GURACH_FIELD_KEYRING_B64='));
+  const legacy = legacyLines.join('\n').trimEnd();
+  const legacySecrets = await readEnv(envFile);
+  delete legacySecrets.GURACH_FIELD_KEYRING_B64;
+  await writeFile(envFile, legacy, { mode: 0o644 });
+  await writeFile(path.join(sandbox.state, 'data-marker'), 'existing-data', { mode: 0o600 });
+  const callsBefore = (await readCalls(sandbox)).length;
+
+  const migrated = runInstall(pkg, sandbox);
+  assert.equal(migrated.status, 0, migrated.stderr);
+  const after = await readEnv(envFile);
+  for (const key of hexSecretNames) {
+    assert.equal(after[`GURACH_${key}`], legacySecrets[`GURACH_${key}`], `legacy GURACH_${key} regenerated`);
+  }
+  assertKeyring(after.GURACH_FIELD_KEYRING_B64, 'migrated keyring');
+  assert.ok(after.GURACH_FIELD_KEYRING_B64, 'legacy install did not receive a keyring');
+  assert.equal((await stat(envFile)).mode & 0o777, 0o600);
+  assert.equal(await readFile(path.join(sandbox.state, 'data-marker'), 'utf8'), 'existing-data');
+  assert.ok((await readCalls(sandbox)).length > callsBefore, 'legacy migration did not complete install');
+
+  const migratedText = await readFile(envFile, 'utf8');
+  const repeated = runInstall(pkg, sandbox);
+  assert.equal(repeated.status, 0, repeated.stderr);
+  assert.equal(await readFile(envFile, 'utf8'), migratedText, 'repeat regenerated migrated keyring or secrets');
+  assert.equal(await readFile(path.join(sandbox.state, 'data-marker'), 'utf8'), 'existing-data');
+  assertSecretSafety(`${initial.stdout}\n${initial.stderr}\n${migrated.stdout}\n${migrated.stderr}\n${repeated.stdout}\n${repeated.stderr}`, after, 'legacy keyring output');
+  return 'legacy install.env without keyring gains one keyring, preserves secrets/data and stays unchanged on repeat';
 });
 
 await test('linux-pull-failure-and-retry', async () => {
@@ -613,6 +665,7 @@ await test('documented-manual-procedure', async () => {
     'install.sh',
     'install.env',
     'GURACH_WEB_PORT',
+    'GURACH_FIELD_KEYRING_B64',
     'node scripts/dev-db.mjs',
   ]) {
     assert.ok(doc.includes(required), `procedure is missing ${required}`);
