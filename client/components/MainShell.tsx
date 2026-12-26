@@ -44,9 +44,9 @@ function SiteShell({ pathname, children }: { pathname: string; children: ReactNo
   </Box>
   <Box sx={{ ...container, display: { xs: 'none', md: 'block' } }}><Suspense fallback={null}><Navbar /></Suspense></Box>
  </Box>
- <Drawer open={menu} onClose={() => setMenu(false)} slotProps={{ paper: { sx: { width: 'min(320px, calc(100vw - 32px))', p: 2, pb: 'max(24px, env(safe-area-inset-bottom))' } } }}>
+ <Drawer open={menu} onClose={() => setMenu(false)} slotProps={{ paper: { 'aria-label': lt('menu'), sx: { width: 'min(320px, calc(100vw - 32px))', p: 2, pb: 'max(24px, env(safe-area-inset-bottom))' } } }}>
   <Stack id="mobile-menu" spacing={2}>
-   <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between' }}><Typography variant="h6">{'Gurach'}</Typography><IconButton aria-label={lt('closeMenu')} onClick={() => setMenu(false)}><CloseRounded /></IconButton></Stack>
+   <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between' }}><Typography component="p" variant="h6" sx={{ m: 0 }}>{'Gurach'}</Typography><IconButton aria-label={lt('closeMenu')} onClick={() => setMenu(false)}><CloseRounded /></IconButton></Stack>
    <Suspense fallback={null}><Navbar onNavigate={() => setMenu(false)} /></Suspense>
    <Box onClick={event => { if ((event.target as HTMLElement).closest('a')) setMenu(false) }}><SessionControls /></Box>
    <Stack direction="row" sx={{ alignItems: 'center', gap: .5 }}><LanguageSwitcher /><ThemeSwitcher /></Stack>

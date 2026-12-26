@@ -10,6 +10,7 @@
     "api:generate": "openapi-typescript ../server/openapi.json --output lib/api/schema.d.ts",
     "api:check": "node scripts/check-api-contracts.mjs",
     "test:e2e": "playwright test",
+    "test:e2e:prod23": "node scripts/prod23-acceptance.mjs",
     "typecheck": "tsc --noEmit --incremental false",
     "test": "npm run i18n:check && vitest run",
     "test:e2e:https": "playwright test --config playwright.https.config.ts",

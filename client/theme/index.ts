@@ -119,7 +119,7 @@ export function createAppTheme(mode: ThemeMode) {
         styleOverrides: {
           root: ({ theme }) => ({
             fontWeight: theme.typography.fontWeightMedium,
-            ...(dark && { '&.Mui-focusVisible': { outline: `2px solid ${focus}`, outlineOffset: 3 } }),
+            '&.Mui-focusVisible': { outline: `2px solid ${focus}`, outlineOffset: 3 },
             '&[aria-pressed="true"]:not(.Mui-disabled)': {
               backgroundColor: colors.pressed,
               color: colors.text,

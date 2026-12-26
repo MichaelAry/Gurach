@@ -344,7 +344,6 @@ function Library({ identity, confirmed }: { identity: string; confirmed: boolean
   }
 
   return <Box hidden={!confirmed}>
-    <PageHeader title={lt('myPlaylists')} />
     <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: '280px minmax(0, 1fr)' }, gap: 4, alignItems: 'start' }}>
       <Stack spacing={2} sx={{ minWidth: 0 }}>
         <TextField label={lt('newPlaylistTitle')} value={name} disabled={busy || editor.busy} onChange={e => setName(e.target.value)} slotProps={{ htmlInput: { maxLength: 200 } }} />
@@ -369,10 +368,11 @@ export function Playlists() {
   const lt = useText()
   const { user, confirmed } = useViewer()
   return <>
+    <PageHeader title={lt('myPlaylists')} />
     {!confirmed && <Typography>{lt('checkingSession')}</Typography>}
     {user
       ? <Library key={user.id} identity={user.id} confirmed={confirmed} />
-      : confirmed && <Button component={Link} href="/login?returnTo=/playlists">{lt('signIn')}</Button>}
+      : confirmed && <Box sx={{ display: 'flex', justifyContent: 'flex-start' }}><Button component={Link} href="/login?returnTo=/playlists">{lt('signIn')}</Button></Box>}
   </>
 }
 export function SharedPlaylist({ token }: { token: string }) {

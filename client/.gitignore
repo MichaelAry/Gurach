@@ -14,6 +14,7 @@
 /coverage
 /test-results/
 /test-results-https/
+/test-results-prod23/
 /playwright-report/
 /blob-report/
 

@@ -471,7 +471,18 @@ npm run check:cache-replicas --prefix server
 (cd client && npx playwright install --with-deps chromium)
 env -u API_URL CI=1 npm run test:e2e --prefix client
 env -u API_URL CI=1 npm run test:e2e:https --prefix client
+env -u API_URL CI=1 npm run test:e2e:prod23 --prefix client
 ```
+
+`test:e2e:prod23` последовательно запускает матрицу доступности и палитры
+PROD-23 для доступных движков Playwright, выделяя каждому отдельные порты
+Next и fixture API (по умолчанию 3270–3290 и 5370–5390). Обычный `test:e2e`
+исключает `accessibility-acceptance.spec.ts` и не запускает эту дорогую
+матрицу; отдельная конфигурация PROD-23 содержит `testMatch` только на неё.
+Недоступный или незапускаемый движок пропускается с причиной в
+`test-results-prod23/summary.json`; порты можно сдвинуть через
+`PROD23_PORT_BASE` и `PROD23_API_PORT_BASE`.
+Результаты и границы проверок — в [акте PROD-23](execution/prod23-accessibility-acceptance.md).
 
 Дополнительно типы клиента сверяются командой `npm run api:check --prefix client`.
 `check:cache-replicas` требует Docker и локально доступный образ Mongo из
