@@ -1,8 +1,9 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, mkdir, open, readFile, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { ObjectId, type Db, type Document } from 'mongodb';
+import { fieldEncryption } from '../../common/field-encryption-config.js';
 
 export const ISOLATED_PRIVACY_DATABASE = /^gurach_test_[a-zA-Z0-9_-]+$/;
 export const PRIVACY_USERNAME = /^[a-z0-9_]{3,32}$/;
@@ -96,7 +97,6 @@ export interface AccountDeletionRequest {
 
 export interface DeletionPlan {
   targetUserId: string;
-  usernameHash: string | null;
   counts: Record<string, number>;
   ownedTrackIds: string[];
 }
@@ -111,13 +111,12 @@ export interface DeletionExecution {
 export interface DeletionLedgerEntry {
   deletionId: string;
   userId: string;
-  usernameHash: string;
   deletedAt: string;
   sourceDatabase: string;
 }
 
 export interface DeletionLedger {
-  version: 1;
+  version: 2;
   deletions: DeletionLedgerEntry[];
 }
 
@@ -131,10 +130,6 @@ export function normalizePrivacyUsername(raw: string): string {
   const value = raw.trim().toLowerCase();
   if (!PRIVACY_USERNAME.test(value)) throw new Error('Invalid privacy request username');
   return value;
-}
-
-export function hashPrivacyUsername(username: string): string {
-  return createHash('sha256').update(normalizePrivacyUsername(username)).digest('hex');
 }
 
 function iso(value: unknown): string | null {
@@ -167,6 +162,18 @@ function textValue(value: unknown, fallback = ''): string {
 
 function rowId(value: unknown): string {
   return value instanceof ObjectId ? value.toHexString() : textValue(value);
+}
+
+function decryptProtectedExportField(value: unknown, purpose: string, context: string): string | null {
+  if (typeof value !== 'string') return null;
+  if (value === '') return '';
+  const encryption = fieldEncryption();
+  if (!encryption) return value;
+  try {
+    return encryption.decrypt(value, purpose, context);
+  } catch {
+    throw new Error('Unable to decrypt protected export field');
+  }
 }
 
 function objectIdOrThrow(userId: string): ObjectId {
@@ -233,7 +240,9 @@ export async function collectAccountExport(db: Db, rawUsername: string): Promise
     db.collection<Row>('recoverytokens').find({ userId }).project({ tokenHash: 0 }).sort({ _id: 1 }).toArray(),
   ]);
 
-  const prefixLength = userId.toHexString().length + 1;
+  const userIdHex = userId.toHexString();
+  const recoveryEmail = decryptProtectedExportField(user.recoveryEmail, 'users.recoveryEmail', `user:${userIdHex}`);
+  const prefixLength = userIdHex.length + 1;
   const findingTrackIds = findings.map((row) => textValue(row._id).slice(prefixLength))
     .filter((id) => ObjectId.isValid(id)).map((id) => new ObjectId(id));
   const findingTracks = findingTrackIds.length
@@ -271,7 +280,7 @@ export async function collectAccountExport(db: Db, rawUsername: string): Promise
       disabled: user.disabled === true,
       createdAt: iso(user.createdAt),
       updatedAt: iso(user.updatedAt),
-      recoveryEmail: stringOrNull(user.recoveryEmail),
+      recoveryEmail,
       recoveryVerifiedAt: iso(user.recoveryVerifiedAt),
     },
     playlists: playlists.map((playlist) => ({
@@ -298,7 +307,7 @@ export async function collectAccountExport(db: Db, rawUsername: string): Promise
       const lifecycle = trackLifecycle.get(trackId);
       return {
         trackId,
-        note: textValue(entry.note),
+        note: decryptProtectedExportField(entry.note, 'musicfindings.note', `musicfinding:${textValue(entry._id)}`) ?? '',
         stamps: stringArray(entry.stamps),
         trackStatus: lifecycle === 'active' ? 'active' : lifecycle ? 'inactive' : 'missing',
       };
@@ -380,11 +389,14 @@ export async function collectAccountExport(db: Db, rawUsername: string): Promise
         readAt: iso(notification.readAt),
       };
     }),
-    recoveryChallenges: challenges.map((challenge) => ({
-      purpose: textValue(challenge.purpose),
-      email: textValue(challenge.email),
-      expiresAt: iso(challenge.expiresAt),
-    })),
+    recoveryChallenges: challenges.map((challenge) => {
+      const purpose = textValue(challenge.purpose);
+      return {
+        purpose,
+        email: decryptProtectedExportField(challenge.email, 'recoverytokens.email', `user:${userIdHex}:${purpose}`) ?? '',
+        expiresAt: iso(challenge.expiresAt),
+      };
+    }),
   };
 }
 
@@ -444,7 +456,6 @@ export async function planAccountDeletion(db: Db, request: AccountDeletionReques
   const { counts, ownedTrackIds } = await scopedCounts(db, userId);
   return {
     targetUserId: userId.toHexString(),
-    usernameHash: typeof user.username === 'string' ? hashPrivacyUsername(user.username) : null,
     counts,
     ownedTrackIds: ownedTrackIds.map((id) => id.toHexString()),
   };
@@ -637,6 +648,11 @@ export async function applyAccountDeletion(db: Db, request: AccountDeletionReque
   return deleteScopedAccountData(db, objectIdOrThrow(rowId(user._id)));
 }
 
+function sameOwner(stats: { uid: number }): boolean {
+  const getuid = process.getuid;
+  return typeof getuid !== 'function' || stats.uid === getuid();
+}
+
 export async function ensureOwnerOnlyDirectory(directory: string): Promise<void> {
   const resolved = path.resolve(directory);
   try {
@@ -645,7 +661,7 @@ export async function ensureOwnerOnlyDirectory(directory: string): Promise<void>
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
   }
   const stats = await lstat(resolved);
-  if (!stats.isDirectory() || stats.isSymbolicLink() || (stats.mode & 0o077) !== 0) {
+  if (!stats.isDirectory() || stats.isSymbolicLink() || (stats.mode & 0o077) !== 0 || !sameOwner(stats)) {
     throw new Error('Private directory must be owner-only and cannot be a symlink');
   }
 }
@@ -654,44 +670,97 @@ export async function assertPrivateFileParent(filePath: string): Promise<string>
   const resolved = path.resolve(filePath);
   const directory = path.dirname(resolved);
   const dirStats = await lstat(directory);
-  if (!dirStats.isDirectory() || dirStats.isSymbolicLink() || (dirStats.mode & 0o077) !== 0) {
+  if (!dirStats.isDirectory() || dirStats.isSymbolicLink() || (dirStats.mode & 0o077) !== 0 || !sameOwner(dirStats)) {
     throw new Error('Private file parent must be an owner-only real directory');
   }
   const fileStats = await lstat(resolved).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return null;
     throw error;
   });
-  if (fileStats && (!fileStats.isFile() || fileStats.isSymbolicLink())) {
-    throw new Error('Private file must be a regular non-symlink file');
+  if (fileStats && (!fileStats.isFile() || fileStats.isSymbolicLink() || (fileStats.mode & 0o077) !== 0 || !sameOwner(fileStats))) {
+    throw new Error('Private file must be a regular non-symlink owner-only file');
   }
   return resolved;
 }
 
-export async function writePrivateJsonFile(filePath: string, value: unknown): Promise<void> {
-  const resolved = await assertPrivateFileParent(filePath);
-  const handle = await open(resolved, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+async function syncDirectory(directory: string): Promise<void> {
+  const handle = await open(directory, constants.O_RDONLY | constants.O_DIRECTORY);
   try {
-    await handle.writeFile(`${JSON.stringify(value, null, 2)}\n`, 'utf8');
     await handle.sync();
   } finally {
     await handle.close();
   }
 }
 
+export async function writePrivateJsonFile(filePath: string, value: unknown): Promise<void> {
+  const resolved = await assertPrivateFileParent(filePath);
+  const payload = `${JSON.stringify(value, null, 2)}\n`;
+  const handle = await open(resolved, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  try {
+    await handle.writeFile(payload, 'utf8');
+    await handle.sync();
+  } catch (error) {
+    await handle.close().catch(() => undefined);
+    await unlink(resolved).catch(() => undefined);
+    throw error;
+  }
+  await handle.close();
+  await syncDirectory(path.dirname(resolved));
+}
+
 export async function rewritePrivateJsonFile(filePath: string, value: unknown): Promise<void> {
   const resolved = await assertPrivateFileParent(filePath);
+  const payload = `${JSON.stringify(value, null, 2)}\n`;
   const temporary = path.join(path.dirname(resolved), `.tmp-${randomUUID()}`);
   const handle = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
   try {
-    await handle.writeFile(`${JSON.stringify(value, null, 2)}\n`, 'utf8');
+    await handle.writeFile(payload, 'utf8');
     await handle.sync();
-    await handle.close();
-    await rename(temporary, resolved);
   } catch (error) {
     await handle.close().catch(() => undefined);
     await unlink(temporary).catch(() => undefined);
     throw error;
   }
+  await handle.close();
+  try {
+    await rename(temporary, resolved);
+  } catch (error) {
+    await unlink(temporary).catch(() => undefined);
+    throw error;
+  }
+  await syncDirectory(path.dirname(resolved));
+}
+
+function parseLedgerEntry(raw: unknown, index: number): DeletionLedgerEntry {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error(`Deletion ledger entry ${index} is invalid`);
+  }
+  const record = raw as Record<string, unknown>;
+  const allowed = new Set(['deletionId', 'userId', 'deletedAt', 'sourceDatabase', 'usernameHash']);
+  if (Object.keys(record).some((key) => !allowed.has(key))) {
+    throw new Error(`Deletion ledger entry ${index} has unknown fields`);
+  }
+  if (typeof record.deletionId !== 'string' || !/^[A-Za-z0-9-]{8,64}$/.test(record.deletionId)) {
+    throw new Error(`Deletion ledger entry ${index} has an invalid deletionId`);
+  }
+  if (typeof record.userId !== 'string' || !/^[a-f0-9]{24}$/.test(record.userId)) {
+    throw new Error(`Deletion ledger entry ${index} must reference an immutable user id`);
+  }
+  if (typeof record.deletedAt !== 'string' || Number.isNaN(Date.parse(record.deletedAt))) {
+    throw new Error(`Deletion ledger entry ${index} has an invalid timestamp`);
+  }
+  if (typeof record.sourceDatabase !== 'string' || !/^[A-Za-z0-9_-]{1,63}$/.test(record.sourceDatabase)) {
+    throw new Error(`Deletion ledger entry ${index} has an invalid source database`);
+  }
+  if (record.usernameHash !== undefined && (typeof record.usernameHash !== 'string' || !/^[a-f0-9]{64}$/.test(record.usernameHash))) {
+    throw new Error(`Deletion ledger entry ${index} has an invalid legacy username hash`);
+  }
+  return {
+    deletionId: record.deletionId,
+    userId: record.userId,
+    deletedAt: record.deletedAt,
+    sourceDatabase: record.sourceDatabase,
+  };
 }
 
 export async function readDeletionLedger(ledgerPath: string): Promise<DeletionLedger> {
@@ -700,50 +769,76 @@ export async function readDeletionLedger(ledgerPath: string): Promise<DeletionLe
     if (error.code === 'ENOENT') return null;
     throw error;
   });
-  if (!stats) return { version: 1, deletions: [] };
+  if (!stats) return { version: 2, deletions: [] };
   if ((stats.mode & 0o077) !== 0) throw new Error('Deletion ledger must be owner-only');
-  const parsed: unknown = JSON.parse(await readFile(resolved, 'utf8'));
-  if (!parsed || typeof parsed !== 'object' || !Array.isArray((parsed as { deletions?: unknown }).deletions)) {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(await readFile(resolved, 'utf8'));
+  } catch {
+    throw new Error('Deletion ledger is not valid JSON');
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('Deletion ledger has an invalid format');
   }
-  const deletions = (parsed as { deletions: unknown[] }).deletions.filter((entry): entry is DeletionLedgerEntry =>
-    Boolean(entry) && typeof entry === 'object' &&
-    typeof (entry as DeletionLedgerEntry).deletionId === 'string' &&
-    typeof (entry as DeletionLedgerEntry).userId === 'string' &&
-    typeof (entry as DeletionLedgerEntry).usernameHash === 'string' &&
-    typeof (entry as DeletionLedgerEntry).deletedAt === 'string' &&
-    typeof (entry as DeletionLedgerEntry).sourceDatabase === 'string');
-  return { version: 1, deletions };
+  const record = parsed as Record<string, unknown>;
+  if (Object.keys(record).some((key) => key !== 'version' && key !== 'deletions')) {
+    throw new Error('Deletion ledger has unknown fields');
+  }
+  if (record.version !== 1 && record.version !== 2) {
+    throw new Error('Deletion ledger has an unsupported version');
+  }
+  if (!Array.isArray(record.deletions)) {
+    throw new Error('Deletion ledger deletions must be an array');
+  }
+  const seenIds = new Set<string>();
+  const seenUsers = new Set<string>();
+  const deletions = record.deletions.map((raw, index) => {
+    const entry = parseLedgerEntry(raw, index);
+    if (seenIds.has(entry.deletionId) || seenUsers.has(entry.userId)) {
+      throw new Error('Deletion ledger contains duplicate entries');
+    }
+    seenIds.add(entry.deletionId);
+    seenUsers.add(entry.userId);
+    return entry;
+  });
+  return { version: 2, deletions };
 }
 
 export async function appendDeletionLedger(ledgerPath: string, entry: DeletionLedgerEntry): Promise<DeletionLedger> {
-  await assertPrivateFileParent(ledgerPath);
-  const ledger = await readDeletionLedger(ledgerPath);
-  const existing = ledger.deletions.find((item) => item.userId === entry.userId || item.usernameHash === entry.usernameHash);
-  if (existing) return ledger;
-  const updated: DeletionLedger = { version: 1, deletions: [...ledger.deletions, entry] };
-  await rewritePrivateJsonFile(ledgerPath, updated);
-  return updated;
+  const resolved = await assertPrivateFileParent(ledgerPath);
+  const validated = parseLedgerEntry({ ...entry, deletionId: entry.deletionId }, 0);
+  const lockPath = `${resolved}.lock`;
+  const lock = await open(lockPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600)
+    .catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'EEXIST') throw new Error('Deletion ledger is locked; review and remove the stale lock manually');
+      throw error;
+    });
+  try {
+    const ledger = await readDeletionLedger(resolved);
+    const existing = ledger.deletions.find((item) => item.userId === validated.userId);
+    if (existing) return ledger;
+    if (ledger.deletions.some((item) => item.deletionId === validated.deletionId)) {
+      throw new Error('Deletion ledger already contains this deletionId');
+    }
+    const updated: DeletionLedger = { version: 2, deletions: [...ledger.deletions, validated] };
+    await rewritePrivateJsonFile(resolved, updated);
+    return updated;
+  } finally {
+    await lock.close().catch(() => undefined);
+    await unlink(lockPath).catch(() => undefined);
+  }
 }
 
 export async function planLedgerReapplication(db: Db, ledger: DeletionLedger): Promise<DeletionPlan[]> {
   const plans: DeletionPlan[] = [];
+  const seen = new Set<string>();
   for (const entry of ledger.deletions) {
     const userId = objectIdOrThrow(entry.userId);
-    const candidateUsers = await db.collection<Row>('users').find({}).project({ _id: 1, username: 1 }).toArray();
-    const userIds = new Map<string, string>();
-    userIds.set(userId.toHexString(), entry.usernameHash);
-    for (const candidate of candidateUsers) {
-      if (typeof candidate.username === 'string' &&
-          hashPrivacyUsername(candidate.username) === entry.usernameHash) {
-        userIds.set(rowId(candidate._id), entry.usernameHash);
-      }
-    }
-    for (const [targetId, usernameHash] of userIds) {
-      const targetObjectId = objectIdOrThrow(targetId);
-      const { counts, ownedTrackIds } = await scopedCounts(db, targetObjectId);
-      plans.push({ targetUserId: targetId, usernameHash, counts, ownedTrackIds: ownedTrackIds.map((id) => id.toHexString()) });
-    }
+    const userIdHex = userId.toHexString();
+    if (seen.has(userIdHex)) continue;
+    seen.add(userIdHex);
+    const { counts, ownedTrackIds } = await scopedCounts(db, userId);
+    plans.push({ targetUserId: userIdHex, counts, ownedTrackIds: ownedTrackIds.map((id) => id.toHexString()) });
   }
   return plans;
 }
@@ -759,13 +854,18 @@ export async function reapplyLedgerDeletions(db: Db, ledger: DeletionLedger): Pr
 
 export function createDeletionLedgerEntry(input: {
   userId: string;
-  username: string;
   databaseName: string;
 }): DeletionLedgerEntry {
+  const userId = input.userId;
+  if (!/^[a-f0-9]{24}$/.test(userId) || new ObjectId(userId).toHexString() !== userId) {
+    throw new Error('Deletion ledger requires a canonical immutable account id');
+  }
+  if (!/^[A-Za-z0-9_-]{1,63}$/.test(input.databaseName)) {
+    throw new Error('Deletion ledger source database is invalid');
+  }
   return {
     deletionId: randomUUID(),
-    userId: input.userId,
-    usernameHash: hashPrivacyUsername(input.username),
+    userId,
     deletedAt: new Date().toISOString(),
     sourceDatabase: input.databaseName,
   };

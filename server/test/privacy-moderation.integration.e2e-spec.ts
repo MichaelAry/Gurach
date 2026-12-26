@@ -4,12 +4,14 @@ import { ValidationPipe, type INestApplication } from '@nestjs/common';
 import { getConnectionToken } from '@nestjs/mongoose';
 import { ObjectId, type Db, type Filter } from 'mongodb';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { chmod, lstat, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { chmod, lstat, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import request from 'supertest';
 import { AppModule } from '../src/app.module.js';
 import { ApiErrorFilter } from '../src/common/api-error.filter.js';
+import { env } from '../src/common/env.js';
+import { fieldEncryption } from '../src/common/field-encryption-config.js';
 import { assertIsolatedTestDatabase } from '../src/common/test-database.js';
 import {
   appendDeletionLedger,
@@ -30,6 +32,10 @@ type Row = { _id?: ObjectId | string; [key: string]: unknown };
 let app: INestApplication;
 let db: Db;
 let tempRoot: string;
+let encryptionKeyHex: string;
+let encryptionKeyBase64: string;
+let keyringFile: string;
+const originalFieldEncryption = { ...env.fieldEncryption };
 
 const suffix = randomBytes(4).toString('hex');
 const ownerUsername = `privacy_owner_${suffix}`;
@@ -50,6 +56,16 @@ const ownerCommentOnOther = new ObjectId();
 const otherCommentOnOwner = new ObjectId();
 const ownerReportId = new ObjectId();
 const ownerFindingId = `${ownerId.toHexString()}:${ownerTrackIds[0].toHexString()}`;
+const legacyFindingId = `${ownerId.toHexString()}:${ownerTrackIds[1].toHexString()}`;
+const ownerRecoveryEmail = 'owner@example.test';
+const legacyTokenEmail = 'legacy-token@example.test';
+const ownerNote = 'Synthetic private note';
+const legacyNote = 'Legacy unencrypted private note';
+const legacyRecoveryId = new ObjectId();
+const cleanupUserIds = [ownerId, otherId, adminId];
+const cleanupTrackIds = [ownerTrackIds[0], ownerTrackIds[1], otherTrackId];
+const cleanupExtraIds: string[] = [legacyFindingId, ownerFindingId];
+
 const ownerWearId = `${ownerId.toHexString()}:${ownerTrackIds[0].toHexString()}`;
 const ownerPlaylistId = new ObjectId();
 const ownerFavoriteId = new ObjectId();
@@ -81,7 +97,7 @@ async function seedSyntheticData() {
   await db.collection<Row>('users').insertMany([
     {
       _id: ownerId, username: ownerUsername, displayName: 'Synthetic Owner', preferredLocale: 'ru', role: 'user', disabled: false,
-      recoveryEmail: 'owner@example.test', recoveryVerifiedAt: now, recoveryNextAt: now, quotaReady: true,
+      recoveryEmail: fieldEncryption()!.encrypt(ownerRecoveryEmail, 'users.recoveryEmail', `user:${ownerId.toHexString()}`), recoveryVerifiedAt: now, recoveryNextAt: now, quotaReady: true,
       quotaEntries: [{ operationId: uploadOperationId, bytes: 42, state: 'committed', trackId: ownerTrackIds[0] }],
       sessionWriteRevision: 4, passwordHash: { secret: secrets[0] },
     },
@@ -99,10 +115,17 @@ async function seedSyntheticData() {
     { _id: otherSessionId, userId: otherId, tokenHash: tokenHash(otherToken), expiresAt: new Date(Date.now() + 600000), revokedAt: null },
     { _id: adminSessionId, userId: adminId, tokenHash: tokenHash(adminToken), expiresAt: new Date(Date.now() + 600000), revokedAt: null },
   ]);
-  await db.collection<Row>('recoverytokens').insertOne({
-    _id: ownerRecoveryId, userId: ownerId, purpose: 'reset', email: 'owner@example.test',
-    tokenHash: secrets[1], expiresAt: new Date(Date.now() + 600000),
-  });
+  await db.collection<Row>('recoverytokens').insertMany([
+    {
+      _id: ownerRecoveryId, userId: ownerId, purpose: 'reset',
+      email: fieldEncryption()!.encrypt(ownerRecoveryEmail, 'recoverytokens.email', `user:${ownerId.toHexString()}:reset`),
+      tokenHash: secrets[1], expiresAt: new Date(Date.now() + 600000),
+    },
+    {
+      _id: legacyRecoveryId, userId: ownerId, purpose: 'verify', email: legacyTokenEmail,
+      tokenHash: 'f'.repeat(64), expiresAt: new Date(Date.now() + 600000),
+    },
+  ]);
   await db.collection<Row>('tracks').insertMany([
     {
       _id: ownerTrackIds[0], name: 'Owner Track One', artist: 'Synthetic Artist', album: 'Synthetic Album',
@@ -141,9 +164,14 @@ async function seedSyntheticData() {
       }], lastMutationId: null, lastMutationHash: null, createdAt: now, updatedAt: now,
     },
   ]);
-  await db.collection<Row>('musicfindingentries').insertOne({
-    _id: ownerFindingId, note: 'Synthetic private note', stamps: ['rediscovered', 'safekeeping'],
-  });
+  await db.collection<Row>('musicfindingentries').insertMany([
+    {
+      _id: ownerFindingId,
+      note: fieldEncryption()!.encrypt(ownerNote, 'musicfindings.note', `musicfinding:${ownerFindingId}`),
+      stamps: ['rediscovered', 'safekeeping'],
+    },
+    { _id: legacyFindingId, note: legacyNote, stamps: ['safekeeping'] },
+  ]);
   await db.collection<Row>('artworkwearresets').insertOne({ _id: ownerWearId, resetAt: now });
   await db.collection<Row>('comments').insertMany([
     { _id: ownerCommentOnOther, authorId: ownerId, track_id: otherTrackId, username: ownerUsername, text: 'Owner comment on other track', rating: 8, createdAt: now, updatedAt: now },
@@ -245,6 +273,13 @@ async function snapshotOwnerArchive(): Promise<Record<string, Row[]>> {
 beforeAll(async () => {
   tempRoot = await mkdtemp(path.join(os.tmpdir(), 'gurach-privacy-test-'));
   await chmod(tempRoot, 0o700);
+  encryptionKeyHex = randomBytes(32).toString('hex');
+  encryptionKeyBase64 = Buffer.from(encryptionKeyHex, 'hex').toString('base64url');
+  keyringFile = path.join(tempRoot, 'field-keyring.json');
+  await writeFile(keyringFile, JSON.stringify({ active: 'k1', keys: { k1: encryptionKeyHex } }), { mode: 0o600 });
+  await chmod(keyringFile, 0o600);
+  Object.assign(env, { fieldEncryption: { keyringFile, keyringBase64: undefined } });
+  expect(fieldEncryption()?.activeKeyId).toBe('k1');
   app = (await Test.createTestingModule({ imports: [AppModule] }).compile()).createNestApplication();
   app.useGlobalFilters(new ApiErrorFilter());
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
@@ -254,8 +289,8 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  const users = [ownerId, otherId, adminId];
-  const tracks = [...ownerTrackIds, otherTrackId];
+  const users = [...cleanupUserIds];
+  const tracks = [...cleanupTrackIds];
   const collections = [
     'compat_placeholder', 'users', 'sessions', 'recoverytokens', 'playlists', 'accountfavorites', 'accountlistens',
     'queues', 'artworkwearresets', 'musicfindingentries', 'comments', 'trackreports', 'notifications',
@@ -283,17 +318,32 @@ afterAll(async () => {
   }
   await db.collection<Row>('artworkwearresets').deleteMany({ _id: { $regex: `^(${[ownerId, otherId].map(String).join('|')}):` } });
   await db.collection<Row>('musicfindingentries').deleteMany({ _id: { $regex: `^(${[ownerId, otherId].map(String).join('|')}):` } });
+  await db.collection<Row>('musicfindingentries').deleteMany({ _id: { $in: cleanupExtraIds } });
   await db.collection<Row>('notifications').deleteMany({ eventKey: { $regex: `^privacy:` } });
+  Object.assign(env, { fieldEncryption: originalFieldEncryption });
+  fieldEncryption();
   await app.close();
   await rm(tempRoot, { recursive: true, force: true });
 });
 
-it('exports all account classes privately without password, session, recovery or share secrets', async () => {
+it('exports all account classes privately, decrypts PROD-07 fields and leaks no key material', async () => {
+  const rawOwner = await db.collection<Row>('users').findOne({ _id: ownerId });
+  expect(String(rawOwner?.recoveryEmail)).toMatch(/^enc:v1:k1:/);
+  expect(JSON.stringify(rawOwner)).not.toContain(ownerRecoveryEmail);
+  const rawToken = await db.collection<Row>('recoverytokens').findOne({ _id: ownerRecoveryId });
+  expect(String(rawToken?.email)).toMatch(/^enc:v1:k1:/);
+  expect(JSON.stringify(rawToken)).not.toContain(ownerRecoveryEmail);
+  const rawFindings = await db.collection<Row>('musicfindingentries').find({
+    _id: { $in: [ownerFindingId, legacyFindingId] },
+  }).toArray();
+  expect(String(rawFindings.find((row) => row._id === ownerFindingId)?.note)).toMatch(/^enc:v1:k1:/);
+  expect(JSON.stringify(rawFindings)).not.toContain(ownerNote);
+
   const exported = await collectAccountExport(db, ownerUsername);
   expect(exported).not.toBeNull();
   expect(exported!.account).toMatchObject({
     username: ownerUsername, displayName: 'Synthetic Owner', preferredLocale: 'ru',
-    recoveryEmail: 'owner@example.test',
+    recoveryEmail: ownerRecoveryEmail,
   });
   expect(exported!.playlists).toEqual([expect.objectContaining({
     name: 'Owner Private Playlist', visibility: 'link', hasShareToken: true, revision: 2,
@@ -303,10 +353,17 @@ it('exports all account classes privately without password, session, recovery or
   expect(exported!.queue?.entries).toEqual([expect.objectContaining({
     trackId: ownerTrackIds[0].toHexString(), display: { name: 'Owner Track One', artist: 'Synthetic Artist' },
   })]);
-  expect(exported!.musicFindings).toEqual([{
-    trackId: ownerTrackIds[0].toHexString(), note: 'Synthetic private note',
-    stamps: ['rediscovered', 'safekeeping'], trackStatus: 'active',
-  }]);
+  expect(exported!.musicFindings).toHaveLength(2);
+  expect(exported!.musicFindings).toEqual(expect.arrayContaining([
+    {
+      trackId: ownerTrackIds[0].toHexString(), note: ownerNote,
+      stamps: ['rediscovered', 'safekeeping'], trackStatus: 'active',
+    },
+    {
+      trackId: ownerTrackIds[1].toHexString(), note: legacyNote,
+      stamps: ['safekeeping'], trackStatus: 'active',
+    },
+  ]));
   expect(exported!.artworkWearResets).toHaveLength(1);
   expect(exported!.uploads).toHaveLength(2);
   expect(exported!.originalMedia).toEqual([expect.objectContaining({
@@ -321,9 +378,16 @@ it('exports all account classes privately without password, session, recovery or
     otherUserId: otherId.toHexString(), status: 'accepted', blockedByMe: false, requestedByMe: true,
   })]);
   expect(exported!.notifications).toHaveLength(2);
-  expect(exported!.recoveryChallenges).toHaveLength(1);
+  expect(exported!.recoveryChallenges).toHaveLength(2);
+  expect(exported!.recoveryChallenges).toEqual(expect.arrayContaining([
+    expect.objectContaining({ purpose: 'reset', email: ownerRecoveryEmail }),
+    expect.objectContaining({ purpose: 'verify', email: legacyTokenEmail }),
+  ]));
   const serialized = JSON.stringify(exported);
   for (const secret of secrets) expect(serialized).not.toContain(secret);
+  for (const keyMaterial of [encryptionKeyHex, encryptionKeyBase64, keyringFile, 'enc:v1:', 'FIELD_ENCRYPTION_KEYRING']) {
+    expect(serialized).not.toContain(keyMaterial);
+  }
   expect(serialized).not.toContain('quotaEntries');
   expect(serialized).not.toContain('passwordHash');
 
@@ -332,13 +396,22 @@ it('exports all account classes privately without password, session, recovery or
   expect((await lstat(report)).mode & 0o777).toBe(0o600);
   await expect(writePrivateJsonFile(report, exported)).rejects.toThrow();
   expect(await collectAccountExport(db, 'privacy_missing_account')).toBeNull();
+
+  const wrongKeyring = path.join(tempRoot, 'wrong-keyring.json');
+  await writeFile(wrongKeyring, JSON.stringify({ active: 'k1', keys: { k1: randomBytes(32).toString('hex') } }), { mode: 0o600 });
+  await chmod(wrongKeyring, 0o600);
+  Object.assign(env, { fieldEncryption: { keyringFile: wrongKeyring, keyringBase64: undefined } });
+  await expect(collectAccountExport(db, ownerUsername)).rejects.toThrow(/Unable to decrypt protected export field/);
+  Object.assign(env, { fieldEncryption: { keyringFile, keyringBase64: undefined } });
+  fieldEncryption();
+  expect((await collectAccountExport(db, ownerUsername))?.account.recoveryEmail).toBe(ownerRecoveryEmail);
 });
 
 it('deletes the account with tombstones, restores the synthetic archive, and reapplies deletion idempotently', async () => {
   const plan = await planAccountDeletion(db, { username: ownerUsername });
   expect(plan.counts).toMatchObject({
-    users: 1, sessions: 1, recoverytokens: 1, playlists: 1, accountfavorites: 1,
-    accountlistens: 1, queues: 1, artworkwearresets: 1, musicfindingentries: 1,
+    users: 1, sessions: 1, recoverytokens: 2, playlists: 1, accountfavorites: 1,
+    accountlistens: 1, queues: 1, artworkwearresets: 1, musicfindingentries: 2,
     comments: 2, trackreports: 1, notifications: 2, social_relations: 1,
     friend_request_counters: 1, tracks: 2, mediaoperations: 1,
   });
@@ -347,24 +420,26 @@ it('deletes the account with tombstones, restores the synthetic archive, and rea
 
   const snapshot = await snapshotOwnerArchive();
   expect(snapshot.tracks).toHaveLength(2);
-  expect(snapshot.musicfindingentries).toHaveLength(1);
+  expect(snapshot.musicfindingentries).toHaveLength(2);
 
   const ledgerPath = path.join(tempRoot, 'deletion-ledger.json');
   const entry = createDeletionLedgerEntry({
-    userId: ownerId.toHexString(), username: ownerUsername, databaseName: db.databaseName,
+    userId: ownerId.toHexString(), databaseName: db.databaseName,
   });
   const ledger = await appendDeletionLedger(ledgerPath, entry);
   expect(ledger.deletions).toHaveLength(1);
   expect((await lstat(ledgerPath)).mode & 0o777).toBe(0o600);
   const ledgerRaw = await readFile(ledgerPath, 'utf8');
   expect(ledgerRaw).not.toContain(ownerUsername);
-  expect(ledgerRaw).toContain(entry.usernameHash);
+  expect(ledgerRaw).not.toContain('usernameHash');
+  expect(ledgerRaw).toContain(entry.userId);
+  expect(JSON.parse(ledgerRaw)).toMatchObject({ version: 2 });
 
   const execution = await applyAccountDeletion(db, { userId: ownerId.toHexString() });
   expect(execution.scheduledTrackDeletions).toBe(2);
   expect(execution.insertedCacheEvents).toBe(2);
   expect(execution.counts).toMatchObject({
-    users: 1, sessions: 1, recoverytokens: 1, playlists: 1, accountfavorites: 1,
+    users: 1, sessions: 1, recoverytokens: 2, playlists: 1, accountfavorites: 1,
     accountlistens: 1, queues: 1, tracks: 2, social_relations: 1, friend_request_counters: 1,
   });
   expect(await collectAccountExport(db, ownerUsername)).toBeNull();
@@ -420,24 +495,80 @@ it('deletes the account with tombstones, restores the synthetic archive, and rea
   const reappliedLedger = await readDeletionLedger(ledgerPath);
   const reapplyPlan = await planLedgerReapplication(db, reappliedLedger);
   expect(reapplyPlan).toHaveLength(1);
-  expect(reapplyPlan[0].counts).toMatchObject({ users: 1, tracks: 2, playlists: 1, musicfindingentries: 1 });
+  expect(reapplyPlan[0].counts).toMatchObject({ users: 1, tracks: 2, playlists: 1, musicfindingentries: 2 });
   const reapplied = await reapplyLedgerDeletions(db, reappliedLedger);
   expect(reapplied).toHaveLength(1);
   expect(reapplied[0].scheduledTrackDeletions).toBe(2);
   expect(await db.collection<Row>('users').countDocuments({ _id: ownerId })).toBe(0);
   expect(await db.collection<Row>('tracks').countDocuments({ _id: { $in: ownerTrackIds } })).toBe(0);
   expect(await db.collection<Row>('playlists').countDocuments({ ownerId })).toBe(0);
-  expect(await db.collection<Row>('musicfindingentries').countDocuments({ _id: ownerFindingId })).toBe(0);
+  expect(await db.collection<Row>('musicfindingentries').countDocuments({ _id: { $in: [ownerFindingId, legacyFindingId] } })).toBe(0);
   expect(await db.collection<Row>('mediaoperations').findOne({ operationId: uploadOperationId })).toMatchObject({
     ownerId: null, state: 'cleanup', upload: { name: '', audioName: '', pictureName: '' },
   });
   expect((await readDeletionLedger(ledgerPath)).deletions).toHaveLength(1);
+
+  // A new account may legitimately reuse the old username; immutable-id-only
+  // tombstones must never delete it or honour a legacy username hash.
+  const reusedId = new ObjectId();
+  cleanupUserIds.push(reusedId);
+  const reusedTrackId = new ObjectId();
+  cleanupTrackIds.push(reusedTrackId);
+  const reusedNoteId = `${reusedId.toHexString()}:${reusedTrackId.toHexString()}`;
+  cleanupExtraIds.push(reusedNoteId);
+  const reusedPlaylistId = new ObjectId();
+  await db.collection<Row>('users').insertOne({
+    _id: reusedId, username: ownerUsername, displayName: 'Reused Name', role: 'user', disabled: false,
+    passwordHash: { secret: 'REUSED_PASSWORD_SECRET' },
+    recoveryEmail: fieldEncryption()!.encrypt('reused@example.test', 'users.recoveryEmail', `user:${reusedId.toHexString()}`),
+    recoveryVerifiedAt: new Date(),
+  });
+  await db.collection<Row>('sessions').insertOne({
+    userId: reusedId, tokenHash: 'e'.repeat(64), expiresAt: new Date(Date.now() + 600000), revokedAt: null,
+  });
+  await db.collection<Row>('tracks').insertOne({
+    _id: reusedTrackId, name: 'Reused Track', artist: 'Reused Artist', lifecycle: 'active', audio: 'reused.mp3',
+    ownerId: reusedId, listens: 1,
+  });
+  await db.collection<Row>('musicfindingentries').insertOne({
+    _id: reusedNoteId, note: 'Reused account note', stamps: ['handleWithCare'],
+  });
+  await db.collection<Row>('playlists').insertOne({
+    _id: reusedPlaylistId, ownerId: reusedId, name: 'Reused Playlist', trackIds: [], visibility: 'private',
+    tokenHash: null, revision: 0, createdAt: new Date(), updatedAt: new Date(),
+  });
 
   const repeat = await reapplyLedgerDeletions(db, reappliedLedger);
   expect(repeat).toHaveLength(1);
   expect(repeat[0].counts).toMatchObject({ users: 0, sessions: 0, tracks: 0, mediaoperations: 0 });
   expect(repeat[0].scheduledTrackDeletions).toBe(0);
   expect(repeat[0].insertedCacheEvents).toBe(0);
+  expect(await db.collection<Row>('users').findOne({ _id: reusedId })).toMatchObject({ username: ownerUsername });
+  expect(await db.collection<Row>('sessions').countDocuments({ userId: reusedId })).toBe(1);
+  expect(await db.collection<Row>('tracks').countDocuments({ _id: reusedTrackId, ownerId: reusedId })).toBe(1);
+  expect(await db.collection<Row>('musicfindingentries').countDocuments({ _id: reusedNoteId })).toBe(1);
+  expect(await db.collection<Row>('playlists').countDocuments({ _id: reusedPlaylistId, ownerId: reusedId })).toBe(1);
+
+  const legacyLedgerPath = path.join(tempRoot, 'legacy-v1-ledger.json');
+  const legacyLedger = {
+    version: 1,
+    deletions: [{
+      deletionId: 'f'.repeat(36),
+      userId: ownerId.toHexString(),
+      usernameHash: createHash('sha256').update(ownerUsername).digest('hex'),
+      deletedAt: new Date().toISOString(),
+      sourceDatabase: db.databaseName,
+    }],
+  };
+  await writeFile(legacyLedgerPath, `${JSON.stringify(legacyLedger)}\n`, { mode: 0o600 });
+  await chmod(legacyLedgerPath, 0o600);
+  const normalizedLegacy = await readDeletionLedger(legacyLedgerPath);
+  expect(normalizedLegacy.deletions[0]).not.toHaveProperty('usernameHash');
+  expect((await planLedgerReapplication(db, normalizedLegacy)).map((plan) => plan.targetUserId))
+    .toEqual([ownerId.toHexString()]);
+  await reapplyLedgerDeletions(db, normalizedLegacy);
+  expect(await db.collection<Row>('users').findOne({ _id: reusedId })).toMatchObject({ username: ownerUsername });
+  expect(await db.collection<Row>('tracks').countDocuments({ _id: reusedTrackId, ownerId: reusedId })).toBe(1);
 });
 
 it('handles a complaint, hides moderation fields, removes personal note with unpublish and keeps the decision journal', async () => {

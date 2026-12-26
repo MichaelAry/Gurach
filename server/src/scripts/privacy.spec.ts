@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { chmod, lstat, mkdtemp, readFile, rm, symlink } from 'node:fs/promises';
+import { chmod, lstat, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -23,6 +23,7 @@ async function tempPrivateDir(): Promise<string> {
 afterEach(async () => {
   while (tempDirs.length) {
     const directory = tempDirs.pop()!;
+    await chmod(directory, 0o700).catch(() => undefined);
     await rm(directory, { recursive: true, force: true });
   }
 });
@@ -55,7 +56,7 @@ describe('privacy CLI safety', () => {
     ])).toThrow(/lowercase SHA-256/);
     expect(() => parsePrivacyArguments([
       'privacy:reapply', '--database', 'gurach_test_01', '--username', 'owner_one',
-      '--report', '.local/migration-private/reapply.json', '--ledger', '.local/migration-private/ledger.json',
+      '--report', '.local/migration-private/reapply.json', '--ledger', '.local/migration-private/reapply-ledger.json',
     ])).toThrow(/--username is not valid/);
     expect(parsePrivacyArguments([
       'privacy:delete', '--database', 'gurach_test_01', '--username', 'owner_one',
@@ -63,7 +64,7 @@ describe('privacy CLI safety', () => {
     ])).toMatchObject({ command: 'privacy:delete', apply: false, username: 'owner_one' });
     expect(parsePrivacyArguments([
       'privacy:reapply', '--database', 'gurach_test_01',
-      '--report', '.local/migration-private/reapply.json', '--ledger', '.local/migration-private/ledger.json',
+      '--report', '.local/migration-private/reapply.json', '--ledger', '.local/migration-private/reapply-ledger.json',
       '--apply', '--expected-fingerprint', 'a'.repeat(64),
     ])).toMatchObject({ command: 'privacy:reapply', apply: true, expectedFingerprint: 'a'.repeat(64) });
   });
@@ -91,19 +92,111 @@ describe('private privacy artifacts', () => {
     await expect(writePrivateJsonFile(link, {})).rejects.toThrow(/non-symlink/);
   });
 
-  it('keeps a private deletion ledger with hashed identities and idempotent entries', async () => {
+  it('binds each deletion ledger entry only to an immutable canonical account id', async () => {
     const directory = await tempPrivateDir();
     const ledgerPath = path.join(directory, 'ledger.json');
-    const entry = createDeletionLedgerEntry({ userId: 'a'.repeat(24), username: 'Synthetic_Owner', databaseName: 'gurach_test_01' });
+    const userId = 'a'.repeat(24);
+    const entry = createDeletionLedgerEntry({ userId, databaseName: 'gurach_test_01' });
+    expect(entry).toEqual({
+      deletionId: expect.any(String), userId, deletedAt: expect.any(String), sourceDatabase: 'gurach_test_01',
+    });
+    expect(entry).not.toHaveProperty('usernameHash');
+    expect(() => createDeletionLedgerEntry({ userId: 'not-an-id', databaseName: 'gurach_test_01' }))
+      .toThrow(/immutable account id/);
+    expect(() => createDeletionLedgerEntry({ userId: 'A'.repeat(24), databaseName: 'gurach_test_01' }))
+      .toThrow(/immutable account id/);
+    expect(() => createDeletionLedgerEntry({ userId: 'g'.repeat(24), databaseName: 'gurach_test_01' }))
+      .toThrow(/immutable account id/);
     await appendDeletionLedger(ledgerPath, entry);
     expect((await lstat(ledgerPath)).mode & 0o777).toBe(0o600);
     const raw = await readFile(ledgerPath, 'utf8');
-    expect(raw).not.toContain('synthetic_owner');
-    expect(raw).toContain(entry.usernameHash);
+    expect(raw).not.toContain('usernameHash');
+    expect(raw).toContain(userId);
     const repeated = await appendDeletionLedger(ledgerPath, {
       ...entry, deletionId: 'b'.repeat(36), deletedAt: new Date().toISOString(),
     });
     expect(repeated.deletions).toHaveLength(1);
     expect((await readDeletionLedger(ledgerPath)).deletions).toEqual([entry]);
+  });
+
+  it('reads legacy v1 ledgers without trusting their username hash and drops it on rewrite', async () => {
+    const directory = await tempPrivateDir();
+    const ledgerPath = path.join(directory, 'legacy-ledger.json');
+    const legacyUserId = '1'.repeat(24);
+    const legacy = {
+      version: 1,
+      deletions: [{
+        deletionId: 'c'.repeat(36),
+        userId: legacyUserId,
+        usernameHash: 'd'.repeat(64),
+        deletedAt: '2026-12-26T10:00:00.000Z',
+        sourceDatabase: 'gurach_test_01',
+      }],
+    };
+    await writeFile(ledgerPath, `${JSON.stringify(legacy)}\n`, { mode: 0o600 });
+    const read = await readDeletionLedger(ledgerPath);
+    expect(read).toEqual({
+      version: 2,
+      deletions: [{
+        deletionId: 'c'.repeat(36),
+        userId: legacyUserId,
+        deletedAt: '2026-12-26T10:00:00.000Z',
+        sourceDatabase: 'gurach_test_01',
+      }],
+    });
+    const second = createDeletionLedgerEntry({ userId: '2'.repeat(24), databaseName: 'gurach_test_01' });
+    await appendDeletionLedger(ledgerPath, second);
+    const rewritten = await readFile(ledgerPath, 'utf8');
+    expect(rewritten).not.toContain('usernameHash');
+    expect(JSON.parse(rewritten)).toMatchObject({ version: 2 });
+  });
+
+  it('rejects corrupt, duplicate or insecure ledgers without silently dropping tombstones', async () => {
+    const directory = await tempPrivateDir();
+    const ledgerPath = path.join(directory, 'ledger.json');
+    await writeFile(ledgerPath, '{not-json', { mode: 0o600 });
+    await expect(readDeletionLedger(ledgerPath)).rejects.toThrow(/not valid JSON/);
+    const duplicate = {
+      version: 2,
+      deletions: [
+        { deletionId: 'a'.repeat(36), userId: '1'.repeat(24), deletedAt: new Date().toISOString(), sourceDatabase: 'gurach_test_01' },
+        { deletionId: 'b'.repeat(36), userId: '1'.repeat(24), deletedAt: new Date().toISOString(), sourceDatabase: 'gurach_test_01' },
+      ],
+    };
+    await writeFile(ledgerPath, `${JSON.stringify(duplicate)}\n`, { mode: 0o600 });
+    await expect(readDeletionLedger(ledgerPath)).rejects.toThrow(/duplicate/);
+    const insecure = {
+      version: 2,
+      deletions: [{ deletionId: 'a'.repeat(36), userId: '1'.repeat(24), deletedAt: new Date().toISOString(), sourceDatabase: 'gurach_test_01' }],
+    };
+    await writeFile(ledgerPath, `${JSON.stringify(insecure)}\n`, { mode: 0o600 });
+    await chmod(ledgerPath, 0o644);
+    await expect(readDeletionLedger(ledgerPath)).rejects.toThrow(/owner-only/);
+  });
+
+  it('keeps the previous ledger intact on lock, permission or serialization failure', async () => {
+    const directory = await tempPrivateDir();
+    const ledgerPath = path.join(directory, 'ledger.json');
+    const original = createDeletionLedgerEntry({ userId: '3'.repeat(24), databaseName: 'gurach_test_01' });
+    await appendDeletionLedger(ledgerPath, original);
+    const before = await readFile(ledgerPath, 'utf8');
+    const next = createDeletionLedgerEntry({ userId: '4'.repeat(24), databaseName: 'gurach_test_01' });
+
+    await writeFile(`${ledgerPath}.lock`, 'operator inspection', { mode: 0o600 });
+    await expect(appendDeletionLedger(ledgerPath, next)).rejects.toThrow(/locked/);
+    expect(await readFile(ledgerPath, 'utf8')).toBe(before);
+    await rm(`${ledgerPath}.lock`);
+
+    await chmod(directory, 0o500);
+    await expect(appendDeletionLedger(ledgerPath, next)).rejects.toThrow();
+    await chmod(directory, 0o700);
+    expect(await readFile(ledgerPath, 'utf8')).toBe(before);
+    expect((await readdir(directory)).sort()).toEqual(['ledger.json']);
+
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    await expect(rewritePrivateJsonFile(ledgerPath, circular)).rejects.toThrow();
+    expect(await readFile(ledgerPath, 'utf8')).toBe(before);
+    expect((await readdir(directory)).sort()).toEqual(['ledger.json']);
   });
 });

@@ -176,8 +176,7 @@ async function main(): Promise<void> {
           mode: 'dry-run',
           generatedAt: new Date().toISOString(),
           plan,
-          alreadyInLedger: ledger.deletions.some((entry) =>
-            entry.userId === plan.targetUserId || entry.usernameHash === plan.usernameHash),
+          alreadyInLedger: ledger.deletions.some((entry) => entry.userId === plan.targetUserId),
         };
         await writePrivateJsonFile(reportPath, report);
         process.stdout.write(`${JSON.stringify({
@@ -201,7 +200,6 @@ async function main(): Promise<void> {
       });
       const entry = createDeletionLedgerEntry({
         userId: plan.targetUserId,
-        username: options.username!,
         databaseName: options.database,
       });
       const ledger = await appendDeletionLedger(ledgerPath, entry);
