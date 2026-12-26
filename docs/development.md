@@ -131,6 +131,15 @@ cp client/.env.example client/.env.local # опционально: адрес Ne
 опциональна; без неё доставка событий инвалидации кеша не настроена.
 Эти переменные используются на сервере Next, префикс `NEXT_PUBLIC_` не нужен.
 
+Общие секреты (`CACHE_EVENT_SECRET`, `BFF_PROXY_SECRET`,
+`RECOVERY_DELIVERY_SECRET`, `EDGE_PROXY_SECRET`) можно задавать как переменной
+`NAME`, так и приватным файлом `NAME_FILE` с правами `0600`, принадлежащим
+пользователю сервиса (symlink и доступ group/other отклоняются). Для
+ограниченного окна ротации используйте `NAME_PREVIOUS` или
+`NAME_PREVIOUS_FILE`; текущий секрет обязателен, третьей версии нет. Порядок
+ротации, роли читателей и экстренный отзыв описаны в
+[секретах и ротации](implementation/secrets-rotation.md).
+
 Изменения `client/.env.local` применяются только после перезапуска `next dev`.
 
 ### Legacy Docker Compose — `.env` в корне репозитория

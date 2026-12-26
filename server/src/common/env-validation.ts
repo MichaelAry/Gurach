@@ -60,7 +60,22 @@ export function validateMongoUri(name: string, raw: string): string {
 export function redactSecrets(value: string): string {
   return value
     .replace(/mongodb(?:\+srv)?:\/\/[^\s"'<>]+/gi, '[REDACTED_MONGODB_URI]')
-    .replace(/((?:password|passwd|pwd|secret|token)\s*[=:]\s*)[^\s&,;]+/gi, '$1[REDACTED]');
+    // Never echo URI credentials, shared-link tokens, or recovery challenge tokens.
+    .replace(/\b([a-z][a-z0-9+.-]*:\/\/)([^\s/@:]+):([^\s/@]+)@/gi, '$1[REDACTED]@')
+    .replace(/(\/playlists\/shared\/)[A-Za-z0-9_-]{20,}/gi, '$1[REDACTED]')
+    .replace(/(\/recovery\/)[A-Za-z0-9._~-]{20,}/gi, '$1[REDACTED]')
+    // Authorization, cookie, shared-secret and boundary headers in text or JSON.
+    .replace(
+      /\b(authorization|proxy-authorization|cookie|set-cookie|x-gurach-cache-secret|x-gurach-edge-secret|x-gurach-boundary|x-gurach-proxy-secret|x-api-key|x-auth-token)\b(["']?\s*[:=]\s*["']?)([^\r\n"',;}]+)/gi,
+      '$1$2[REDACTED]',
+    )
+    // Key/value pairs in logs, JSON-like errors, query strings and form bodies.
+    .replace(
+      /\b(password|passwd|pwd|secret|token|access_token|refresh_token|api_key|apikey|recovery_email|recoveryEmail|email|code|signature)\b(["']?\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s&,;}\]\r\n]+)/gi,
+      '$1$2[REDACTED]',
+    )
+    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}\b/gi, '$1 [REDACTED]')
+    .replace(/[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+/g, '[REDACTED_EMAIL]');
 }
 
 export function musicBrainzUserAgent(value: string | undefined): string {

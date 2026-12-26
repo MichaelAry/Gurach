@@ -33,4 +33,26 @@ describe('environment validators', () => {
     expect(message).not.toContain('secret');
     expect(message).toContain('[REDACTED]');
   });
+
+  it('redacts authorization, cookies, shared tokens, recovery addresses and JSON fields', () => {
+    const token = 't'.repeat(43);
+    const samples = [
+      `Authorization: Bearer ${token}`,
+      `Cookie: gurach_session=${token}; theme=dark`,
+      `Set-Cookie: __Host-gurach_session=${token}; Path=/; HttpOnly; Secure`,
+      `x-gurach-cache-secret: ${token}`,
+      `x-gurach-boundary: 1700000000000|203.0.113.10|${'a'.repeat(64)}`,
+      `https://app.example/playlists/shared/${token}?token=${token}&email=person%40example.test`,
+      `{"password":"p@ssw0rd","authorization":"Bearer ${token}","recoveryEmail":"person@example.test"}`,
+      `recovery delivery failed for person@example.test at https://mail.example/recovery?token=${token}`,
+    ];
+    for (const sample of samples) {
+      const redacted = redactSecrets(sample);
+      expect(redacted).not.toContain(token);
+      expect(redacted).not.toContain('p@ssw0rd');
+      expect(redacted).not.toContain('person@example.test');
+      expect(redacted).not.toContain('person%40example.test');
+    }
+    expect(redactSecrets(`Authorization: Bearer ${token}`)).toContain('[REDACTED]');
+  });
 });

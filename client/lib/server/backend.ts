@@ -1,11 +1,12 @@
 import 'server-only'
 
-import { randomUUID, createHmac, timingSafeEqual } from 'node:crypto'
+import { randomUUID, createHmac } from 'node:crypto'
 import { isIP } from 'node:net'
 import { headers as requestHeaders } from 'next/headers'
 import { apiUrl } from '@/config/env'
 import type { ApiErrorEnvelope } from '@/lib/api/error'
 import { readApiError } from '@/lib/api/error'
+import { loadClientSecretRing, matchesClientSecret } from './secrets'
 
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/
 
@@ -88,20 +89,20 @@ export async function backendHeaders(
     if (value) headers.set(name, value)
   }
   headers.set('x-request-id', requestId)
-  const proxySecret = process.env.BFF_PROXY_SECRET
-  const edgeSecret = process.env.EDGE_PROXY_SECRET
-  if (forwardClientIp && proxySecret && edgeSecret) {
+  if (forwardClientIp) {
     try {
-      const incoming = await requestHeaders()
-      const proof = incoming.get('x-gurach-edge-secret') ?? ''
-      const ip = incoming.get('x-real-ip') ?? ''
-      const supplied = Buffer.from(proof)
-      const expected = Buffer.from(edgeSecret)
-      if (supplied.length === expected.length && timingSafeEqual(supplied, expected) && isIP(ip)) {
-        const identity = `${Date.now()}|${ip}`
-        headers.set('x-gurach-boundary', `${identity}|${createHmac('sha256', proxySecret).update(identity).digest('hex')}`)
+      const proxySecrets = loadClientSecretRing('BFF_PROXY_SECRET')
+      const edgeSecrets = loadClientSecretRing('EDGE_PROXY_SECRET')
+      if (proxySecrets.length && edgeSecrets.length) {
+        const incoming = await requestHeaders()
+        const proof = incoming.get('x-gurach-edge-secret')
+        const ip = incoming.get('x-real-ip') ?? ''
+        if (matchesClientSecret(edgeSecrets, proof) && isIP(ip)) {
+          const identity = `${Date.now()}|${ip}`
+          headers.set('x-gurach-boundary', `${identity}|${createHmac('sha256', proxySecrets[0]).update(identity).digest('hex')}`)
+        }
       }
-    } catch { /* Outside a request context, use the API's peer limit. */ }
+    } catch { /* Missing or invalid proof configuration falls back to the API peer limit. */ }
   }
   if (sessionToken && /^[A-Za-z0-9_-]{43}$/.test(sessionToken)) headers.set('authorization', `Bearer ${sessionToken}`)
   return headers

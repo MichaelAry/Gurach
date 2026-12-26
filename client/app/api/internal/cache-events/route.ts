@@ -1,5 +1,5 @@
-import { createHash, timingSafeEqual } from 'node:crypto'
 import { invalidateTrackCaches } from '@/lib/server/track-cache'
+import { loadClientSecretRing, matchesClientSecret } from '@/lib/server/secrets'
 
 const SECRET_HEADER = 'x-gurach-cache-secret'
 const MAX_BODY_BYTES = 4 * 1024
@@ -22,13 +22,6 @@ function response(status: number, body?: Record<string, boolean>) {
       ...(body ? { 'Content-Type': 'application/json; charset=utf-8' } : {}),
     },
   })
-}
-
-function matchesSecret(expected: string, supplied: string | null): boolean {
-  if (!supplied || Buffer.byteLength(supplied, 'utf8') > 512) return false
-  const expectedDigest = createHash('sha256').update(expected, 'utf8').digest()
-  const suppliedDigest = createHash('sha256').update(supplied, 'utf8').digest()
-  return timingSafeEqual(expectedDigest, suppliedDigest)
 }
 
 type BoundedJsonResult =
@@ -89,9 +82,16 @@ function parseEvent(value: unknown): CacheEventMessage | null {
 }
 
 export async function POST(request: Request): Promise<Response> {
-  const secret = process.env.CACHE_EVENT_SECRET?.trim()
-  if (!secret || !/^[A-Za-z0-9._~-]{32,256}$/.test(secret)) return response(503, { error: true })
-  if (!matchesSecret(secret, request.headers.get(SECRET_HEADER))) return response(401, { error: true })
+  let secrets: string[]
+  try {
+    secrets = loadClientSecretRing('CACHE_EVENT_SECRET')
+  } catch {
+    return response(503, { error: true })
+  }
+  if (!secrets.length) return response(503, { error: true })
+  const supplied = request.headers.get(SECRET_HEADER)
+  if (supplied && Buffer.byteLength(supplied, 'utf8') > 512) return response(401, { error: true })
+  if (!matchesClientSecret(secrets, supplied)) return response(401, { error: true })
 
   const contentType = request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase()
   if (contentType !== 'application/json') return response(415, { error: true })

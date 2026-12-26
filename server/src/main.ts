@@ -4,13 +4,15 @@ import { ValidationPipe } from '@nestjs/common';
 import { env } from './common/env.js';
 import { AppModule } from './app.module.js';
 import { redactSecrets } from './common/env-validation.js';
+import { RedactingLogger } from './common/redacting-logger.js';
 import { ApiErrorFilter } from './common/api-error.filter.js';
 import { RequestIdMiddleware } from './common/request-id.middleware.js';
 import { configureBodyParsers } from './common/body-parsers.js';
 
 const start = async () => {
   try {
-    const app = await NestFactory.create(AppModule);
+    const app = await NestFactory.create(AppModule, { logger: false });
+    app.useLogger(new RedactingLogger());
     app.enableShutdownHooks();
     configureBodyParsers(app);
     const requestIdMiddleware = new RequestIdMiddleware();

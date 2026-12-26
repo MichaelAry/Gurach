@@ -18,6 +18,7 @@ import { config as loadDotenv } from 'dotenv';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseSafeInteger, validateHttpUrl, validateMongoUri } from './env-validation.js';
+import { loadSecretRing, validateSharedSecretRing } from './secrets.js';
 
 /**
  * Корень каталога `server` и в dev (`src/common/env.ts`), и в prod
@@ -107,14 +108,13 @@ const portNumber = port('PORT', 5000);
 const publicUrl = trimTrailingSlashes(validateHttpUrl('PUBLIC_URL', str('PUBLIC_URL', `http://localhost:${portNumber}`)).toString());
 
 const cacheEventUrl = optionalStr('CACHE_EVENT_URL');
-const cacheEventSecret = optionalStr('CACHE_EVENT_SECRET');
+const cacheEventSecrets = validateSharedSecretRing('CACHE_EVENT_SECRET', loadSecretRing('CACHE_EVENT_SECRET'));
+const cacheEventSecret = cacheEventSecrets[0];
+const cacheEventPreviousSecret = cacheEventSecrets[1];
 if (Boolean(cacheEventUrl) !== Boolean(cacheEventSecret)) {
   throw new Error('CACHE_EVENT_URL and CACHE_EVENT_SECRET must be configured together');
 }
 if (cacheEventUrl) validateHttpUrl('CACHE_EVENT_URL', cacheEventUrl);
-if (cacheEventSecret && !/^[A-Za-z0-9._~-]{32,256}$/.test(cacheEventSecret)) {
-  throw new Error('CACHE_EVENT_SECRET must contain 32–256 URL-safe random characters');
-}
 if (IS_PRODUCTION && (!cacheEventUrl || !cacheEventSecret)) {
   throw new Error('CACHE_EVENT_URL and CACHE_EVENT_SECRET are required in production for durable cache invalidation');
 }
@@ -126,20 +126,22 @@ if (IS_PRODUCTION && !raw('PUBLIC_URL')) {
 }
 
 const recoveryUrl = optionalStr('RECOVERY_DELIVERY_URL');
-const recoverySecret = optionalStr('RECOVERY_DELIVERY_SECRET');
+const recoverySecrets = validateSharedSecretRing('RECOVERY_DELIVERY_SECRET', loadSecretRing('RECOVERY_DELIVERY_SECRET'));
+const recoverySecret = recoverySecrets[0];
+const recoveryPreviousSecret = recoverySecrets[1];
 if (Boolean(recoveryUrl) !== Boolean(recoverySecret)) throw new Error('Recovery delivery URL and secret must be configured together');
 if (recoveryUrl && new URL(validateHttpUrl('RECOVERY_DELIVERY_URL', recoveryUrl)).protocol !== 'https:') throw new Error('Recovery delivery requires HTTPS');
-if (recoverySecret && !/^[A-Za-z0-9._~-]{32,256}$/.test(recoverySecret)) throw new Error('Invalid recovery delivery secret');
 const publicRegistration = str('PUBLIC_REGISTRATION_ENABLED', 'false');
 if (!['true', 'false'].includes(publicRegistration)) throw new Error('PUBLIC_REGISTRATION_ENABLED must be true or false');
 if (publicRegistration === 'true' && (!recoveryUrl || !recoverySecret)) throw new Error('Public registration requires configured recovery delivery');
-const proxySecret = optionalStr('BFF_PROXY_SECRET');
-if (proxySecret && !/^[A-Za-z0-9._~-]{32,256}$/.test(proxySecret)) throw new Error('Invalid BFF proxy secret');
+const proxySecrets = validateSharedSecretRing('BFF_PROXY_SECRET', loadSecretRing('BFF_PROXY_SECRET'));
+const proxySecret = proxySecrets[0];
 
 export const env = {
   publicRegistration: publicRegistration === 'true',
-  recovery: { deliveryUrl: recoveryUrl, secret: recoverySecret, ttlMs: 15 * 60_000 },
+  recovery: { deliveryUrl: recoveryUrl, secret: recoverySecret, previousSecret: recoveryPreviousSecret, ttlMs: 15 * 60_000 },
   proxySecret,
+  proxySecrets,
   accountQuotaBytes: int('ACCOUNT_QUOTA_MB', 1024) * 1024 * 1024,
   accountQuotaTracks: int('ACCOUNT_QUOTA_TRACKS', 1000),
   isProduction: IS_PRODUCTION,
@@ -178,6 +180,7 @@ export const env = {
   cacheEvents: {
     callbackUrl: cacheEventUrl,
     secret: cacheEventSecret,
+    previousSecret: cacheEventPreviousSecret,
   },
 
   throttle: {
