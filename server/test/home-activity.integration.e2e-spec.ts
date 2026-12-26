@@ -134,3 +134,88 @@ it('applies relationship and track visibility changes to later pages', async () 
   }
   await request(app.getHttpServer()).get('/home/activity').query({ cursor: 'invalid' }).auth(viewerToken, { type: 'bearer' }).expect(400);
 });
+
+
+it('keeps the next page after more than 2000 hidden activity candidates', async () => {
+  const boundaryViewer = new ObjectId();
+  const boundaryFriend = new ObjectId();
+  const boundaryToken = randomBytes(32).toString('base64url');
+  const activeTrack = new ObjectId();
+  const deletedTrack = new ObjectId();
+  const oldVisible = new ObjectId();
+  const recentVisible: ObjectId[] = [];
+  const base = new Date(Date.UTC(2026, 10, 1, 10, 0, 0));
+  const comments: Record<string, unknown>[] = [{
+    _id: oldVisible, username: 'Boundary', text: 'old visible', track_id: activeTrack,
+    authorId: boundaryFriend, createdAt: base,
+  }];
+  for (let index = 0; index < 21; index += 1) {
+    const id = new ObjectId();
+    recentVisible.push(id);
+    comments.push({
+      _id: id, username: 'Boundary', text: `visible ${index}`, track_id: activeTrack,
+      authorId: boundaryFriend, createdAt: new Date(base.getTime() + (index + 1) * 1000),
+    });
+  }
+  for (let index = 0; index < 2005; index += 1) {
+    comments.push({
+      username: 'Boundary', text: `hidden ${index}`, track_id: deletedTrack,
+      authorId: boundaryFriend, createdAt: new Date(base.getTime() + (3000 + index) * 1000),
+    });
+  }
+  const low = boundaryViewer < boundaryFriend ? boundaryViewer : boundaryFriend;
+  const high = boundaryViewer < boundaryFriend ? boundaryFriend : boundaryViewer;
+  const session = {
+    userId: boundaryViewer, tokenHash: createHash('sha256').update(boundaryToken).digest('hex'),
+    revokedAt: null, expiresAt: new Date(Date.now() + 600_000),
+  };
+  const relation = {
+    userLowId: low, userHighId: high, status: 'accepted',
+    blockedByLow: false, blockedByHigh: false, revision: 1,
+  };
+  const fetchPage = async (cursor?: string): Promise<HomeActivityPage> => {
+    const builder = request(app.getHttpServer()).get('/home/activity');
+    if (cursor !== undefined) builder.query({ cursor });
+    return (await builder.auth(boundaryToken, { type: 'bearer' }).expect(200)).body;
+  };
+  await db.collection('users').insertMany([
+    { _id: boundaryViewer, username: `boundary_viewer_${boundaryViewer.toHexString()}`, displayName: 'Boundary viewer', role: 'user', disabled: false },
+    { _id: boundaryFriend, username: `boundary_friend_${boundaryFriend.toHexString()}`, displayName: 'Boundary', role: 'user', disabled: false },
+  ]);
+  try {
+    await db.collection('sessions').insertOne(session);
+    await db.collection('social_relations').insertOne(relation);
+    await db.collection('tracks').insertMany([
+      {
+        _id: activeTrack, name: 'Boundary active', ownerId: other, lifecycle: 'active',
+        audio: 'boundary-active.mp3', picture: 'boundary-active.jpg', listens: 0, duration: 60,
+        publishedAt: base, nameKey: 'boundary-active', artistKey: 'a',
+      },
+      {
+        _id: deletedTrack, name: 'Boundary deleted', ownerId: boundaryFriend, lifecycle: 'deleted',
+        audio: 'boundary-deleted.mp3', picture: 'boundary-deleted.jpg', listens: 0, duration: 60,
+        publishedAt: base, nameKey: 'boundary-deleted', artistKey: 'a',
+      },
+    ]);
+    await db.collection('comments').insertMany(comments);
+    const first = await fetchPage();
+    expect(first.items).toEqual([]);
+    expect(first.nextCursor).toBeTruthy();
+    const second = await fetchPage(first.nextCursor!);
+    expect(second.items).toHaveLength(20);
+    expect(second.nextCursor).toBeTruthy();
+    const third = await fetchPage(second.nextCursor!);
+    expect(third.items).toHaveLength(2);
+    expect(third.nextCursor).toBeNull();
+    const ids = [...second.items, ...third.items].map((item) => item.id);
+    expect(ids).toHaveLength(22);
+    expect(new Set(ids).size).toBe(22);
+    expect(ids).toEqual(expect.arrayContaining([String(oldVisible), ...recentVisible.map(String)]));
+  } finally {
+    await db.collection('comments').deleteMany({ authorId: boundaryFriend });
+    await db.collection('tracks').deleteMany({ _id: { $in: [activeTrack, deletedTrack] } });
+    await db.collection('social_relations').deleteOne({ userLowId: low, userHighId: high });
+    await db.collection('sessions').deleteOne({ userId: boundaryViewer });
+    await db.collection('users').deleteMany({ _id: { $in: [boundaryViewer, boundaryFriend] } });
+  }
+});

@@ -160,19 +160,28 @@ export class NotificationsService {
     const selected: VisibleRecord[] = [];
     let scanned = 0;
     let scannedBefore = after;
+    let stoppedByLimit = false;
     while (selected.length <= query.count) {
+      const remaining = LIST_SCAN_LIMIT - scanned;
+      if (remaining <= 0) { stoppedByLimit = true; break; }
+      const limit = Math.min(batchSize, remaining);
       const batch = await this.records().find({
         recipientId: recipient, ...(scannedBefore ? { _id: { $lt: scannedBefore } } : {}),
-      }).sort({ _id: -1 }).limit(batchSize).toArray();
+      }).sort({ _id: -1 }).limit(limit).toArray();
       if (!batch.length) break;
       scanned += batch.length;
-      if (scanned > LIST_SCAN_LIMIT) throw new ServiceUnavailableException('Notification visibility scan limit exceeded');
       scannedBefore = batch.at(-1)!._id;
       selected.push(...await this.evaluateBatch(recipientId, recipient, batch));
       if (selected.length > query.count) break;
-      if (batch.length < batchSize) break;
+      if (batch.length < limit) break;
+      if (scanned >= LIST_SCAN_LIMIT) { stoppedByLimit = true; break; }
     }
     const page = selected.slice(0, query.count), last = page.at(-1);
+    const nextCursor = selected.length > query.count && last
+      ? encodeScopedCursor({ after: String(last.record._id), scope })
+      : stoppedByLimit && scannedBefore
+        ? encodeScopedCursor({ after: String(scannedBefore), scope })
+        : null;
     return {
       items: page.map(({ record, actor, trackName }) => ({
         id: String(record._id), kind: record.kind,
@@ -182,26 +191,35 @@ export class NotificationsService {
         commentId: record.commentId ? String(record.commentId) : null,
         trackName,
       })),
-      nextCursor: selected.length > query.count && last
-        ? encodeScopedCursor({ after: String(last.record._id), scope }) : null,
+      nextCursor,
     };
   }
 
-  async unread(recipientId: string): Promise<UnreadNotifications> {
+  async unread(recipientId: string, scanLimit = UNREAD_SCAN_LIMIT): Promise<UnreadNotifications> {
+    if (!Number.isSafeInteger(scanLimit) || scanLimit < 1) throw new BadRequestException('Invalid notification scan limit');
     const recipient = new Types.ObjectId(recipientId);
     let count = 0;
     let scanned = 0;
     let scannedBefore: Types.ObjectId | undefined;
     for (;;) {
+      const remaining = scanLimit - scanned;
+      if (remaining <= 0) throw new ServiceUnavailableException('Notification count scan limit exceeded');
+      const limit = Math.min(UNREAD_BATCH_SIZE, remaining);
       const batch = await this.records().find({
         recipientId: recipient, readAt: null, ...(scannedBefore ? { _id: { $lt: scannedBefore } } : {}),
-      }).sort({ _id: -1 }).limit(UNREAD_BATCH_SIZE).toArray();
+      }).sort({ _id: -1 }).limit(limit).toArray();
       if (!batch.length) break;
       scanned += batch.length;
-      if (scanned > UNREAD_SCAN_LIMIT) throw new ServiceUnavailableException('Notification count scan limit exceeded');
       scannedBefore = batch.at(-1)!._id;
       count += (await this.evaluateBatch(recipientId, recipient, batch)).length;
-      if (batch.length < UNREAD_BATCH_SIZE) break;
+      if (batch.length < limit) break;
+      if (scanned >= scanLimit) {
+        const more = await this.records().find({
+          recipientId: recipient, readAt: null, ...(scannedBefore ? { _id: { $lt: scannedBefore } } : {}),
+        }).project({ _id: 1 }).limit(1).toArray();
+        if (more.length) throw new ServiceUnavailableException('Notification count scan limit exceeded');
+        break;
+      }
     }
     return { count };
   }

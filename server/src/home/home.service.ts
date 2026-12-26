@@ -2,7 +2,6 @@ import type { HomeReleasesPage, HomePopularResponse, HomeActivityPage, HomeDisco
 import {
   BadRequestException,
   Injectable,
-  ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Types, type Model } from 'mongoose';
@@ -32,7 +31,7 @@ interface ActivityTrackRow extends TrackListRecord {
 }
 interface ActivityEvent {
   sourceId: Types.ObjectId; id: string; authorId: string; kind: ActivityKind;
-  action: 'upload' | 'comment' | 'rating'; at: Date; track: TrackListRecord;
+  action: 'upload' | 'comment' | 'rating'; at: Date; track: TrackListRecord | null; visible: boolean;
 }
 interface ActivityStream {
   source: 'comments' | 'tracks';
@@ -43,6 +42,8 @@ interface ActivityStream {
   exhausted: boolean;
   firstLoad: boolean;
   pageAfter: { at: Date; id: string } | null;
+  paused: boolean;
+  deferred: boolean;
 }
 const ACTIVITY_PAGE_SIZE = 20;
 const ACTIVITY_QUERY_BATCH = 50;
@@ -145,7 +146,7 @@ export class HomeService {
     recipientId: Types.ObjectId,
     authorIds: Types.ObjectId[],
     after: ActivityPosition | null,
-    budget: { rows: number },
+    budget: { rows: number; reserved: number },
   ): Promise<void> {
     const select = stream.source === 'comments'
       ? '_id authorId track_id rating createdAt'
@@ -182,18 +183,30 @@ export class HomeService {
         filter[timeField] = range;
       }
     }
-    if (stream.source === 'comments') {
-      raw = await this.comments.find(filter).select(select).sort(sort).limit(ACTIVITY_QUERY_BATCH).lean().exec() as unknown as ActivityCommentRow[];
-    } else {
-      raw = await this.tracks.find(filter).select(select).sort(sort).limit(ACTIVITY_QUERY_BATCH).lean().exec() as unknown as ActivityTrackRow[];
+    const remaining = ACTIVITY_MAX_CANDIDATE_ROWS - budget.rows - budget.reserved;
+    if (remaining <= 0) {
+      if (ACTIVITY_MAX_CANDIDATE_ROWS - budget.rows <= 0) stream.paused = true;
+      else stream.deferred = true;
+      return;
     }
+    const limit = Math.min(ACTIVITY_QUERY_BATCH, remaining);
+    budget.reserved += limit;
+    try {
+      if (stream.source === 'comments') {
+        raw = await this.comments.find(filter).select(select).sort(sort).limit(limit).lean().exec() as unknown as ActivityCommentRow[];
+      } else {
+        raw = await this.tracks.find(filter).select(select).sort(sort).limit(limit).lean().exec() as unknown as ActivityTrackRow[];
+      }
+    } catch (error) {
+      budget.reserved -= limit;
+      throw error;
+    }
+    budget.reserved -= limit;
     budget.rows += raw.length;
-    if (budget.rows > ACTIVITY_MAX_CANDIDATE_ROWS) {
-      throw new ServiceUnavailableException('Activity scan limit exceeded');
-    }
     stream.firstLoad = false;
     const lastRaw = raw.at(-1);
-    if (raw.length < ACTIVITY_QUERY_BATCH) stream.exhausted = true;
+    if (!raw.length) stream.exhausted = true;
+    else if (raw.length < limit) stream.exhausted = true;
     if (lastRaw) {
       const at = stream.source === 'comments'
         ? ((lastRaw as ActivityCommentRow).createdAt ?? lastRaw._id.getTimestamp())
@@ -224,12 +237,13 @@ export class HomeService {
           .select('_id name artist audio picture duration listens').lean().exec()
         : [];
       const trackById = new Map(tracks.map((row) => [String(row._id), row]));
-      stream.rows = allowed.flatMap(({ row, at }) => {
-        const track = trackById.get(String(row.track_id));
-        return track ? [{
+      stream.rows = comments.map(({ row, at }) => {
+        const enabledAuthor = enabledIds.has(String(row.authorId));
+        const track = enabledAuthor ? trackById.get(String(row.track_id)) ?? null : null;
+        return {
           sourceId: row._id, id: String(row._id), authorId: String(row.authorId), kind: 'comment',
-          action: row.rating ? 'rating' : 'comment', at, track,
-        } satisfies ActivityEvent] : [];
+          action: row.rating ? 'rating' : 'comment', at, track, visible: Boolean(track),
+        } satisfies ActivityEvent;
       });
     } else {
       const tracks = (raw as ActivityTrackRow[])
@@ -240,10 +254,13 @@ export class HomeService {
         ? await this.users.find({ _id: { $in: ownerIds }, disabled: false }).select('_id').lean().exec()
         : [];
       const enabledIds = new Set(enabled.map((row) => String(row._id)));
-      stream.rows = tracks.flatMap(({ row, at }) => enabledIds.has(String(row.ownerId)) ? [{
-        sourceId: row._id, id: String(row._id), authorId: String(row.ownerId), kind: 'upload',
-        action: 'upload', at, track: row,
-      } satisfies ActivityEvent] : []);
+      stream.rows = tracks.map(({ row, at }) => {
+        const visible = enabledIds.has(String(row.ownerId));
+        return {
+          sourceId: row._id, id: String(row._id), authorId: String(row.ownerId), kind: 'upload',
+          action: 'upload', at, track: visible ? row : null, visible,
+        } satisfies ActivityEvent;
+      });
     }
     stream.index = 0;
   }
@@ -257,11 +274,13 @@ export class HomeService {
     recipientId: Types.ObjectId,
     authorIds: Types.ObjectId[],
     after: ActivityPosition | null,
-    budget: { rows: number },
+    budget: { rows: number; reserved: number },
   ): Promise<ActivityEvent | null> {
+    stream.deferred = false;
     while (stream.index >= stream.rows.length) {
-      if (stream.exhausted) return null;
+      if (stream.exhausted || stream.paused) return null;
       await this.readActivityStream(stream, recipientId, authorIds, after, budget);
+      if (stream.deferred) return null;
     }
     return stream.rows[stream.index] ?? null;
   }
@@ -301,7 +320,7 @@ export class HomeService {
       .map((row) => row._id);
     if (!authorIds.length) return { items: [], nextCursor: null };
     const initial = (source: ActivityStream['source'], legacy: boolean, kind: ActivityKind): ActivityStream => ({
-      source, legacy, kind, rows: [], index: 0, exhausted: false, firstLoad: true,
+      source, legacy, kind, rows: [], index: 0, exhausted: false, paused: false, deferred: false, firstLoad: true,
       pageAfter: after ? { at: new Date(after.at), id: after.id } : null,
     });
     const streams: ActivityStream[] = [
@@ -310,8 +329,10 @@ export class HomeService {
       initial('tracks', false, 'upload'),
       initial('tracks', true, 'upload'),
     ];
-    const budget = { rows: 0 };
+    const budget = { rows: 0, reserved: 0 };
     const selected: ActivityEvent[] = [];
+    let lastConsumed: ActivityEvent | null = null;
+    let hasMore = false;
     while (selected.length <= ACTIVITY_PAGE_SIZE) {
       const heads = await Promise.all(streams.map((stream) =>
         this.peekActivityStream(stream, me, authorIds, after, budget)));
@@ -321,13 +342,19 @@ export class HomeService {
         if (!candidate) continue;
         if (best < 0 || this.compareActivityEvents(candidate, heads[best]!) < 0) best = index;
       }
-      if (best < 0) break;
+      if (best < 0) {
+        if (streams.some((stream) => stream.deferred)) continue;
+        break;
+      }
       const chosen = heads[best]!;
+      if (chosen.visible && selected.length >= ACTIVITY_PAGE_SIZE) { hasMore = true; break; }
       streams[best]!.index += 1;
-      selected.push(chosen);
+      lastConsumed = chosen;
+      if (chosen.visible) selected.push(chosen);
     }
+    const paused = streams.some((stream) => stream.paused);
+    const continuation = hasMore || (paused && lastConsumed !== null);
     const page = selected.slice(0, ACTIVITY_PAGE_SIZE);
-    const last = page.at(-1);
     const pageAuthorIds = [...new Map(page.map((row) => [row.authorId, new Types.ObjectId(row.authorId)])).values()];
     const users = await this.users.find({ _id: { $in: pageAuthorIds }, disabled: false })
       .select('username displayName').lean().exec();
@@ -335,12 +362,12 @@ export class HomeService {
     return {
       items: page.flatMap((row) => {
         const user = authors.get(row.authorId);
-        return user ? [{
+        return user && row.track ? [{
           id: row.id, user, action: row.action, track: toTrackListItem(row.track), at: row.at.toISOString(),
         }] : [];
       }),
-      nextCursor: selected.length > ACTIVITY_PAGE_SIZE && last ? Buffer.from(JSON.stringify({
-        v: 3, scope, at: last.at.toISOString(), id: last.id, kind: last.kind,
+      nextCursor: continuation && lastConsumed ? Buffer.from(JSON.stringify({
+        v: 3, scope, at: lastConsumed.at.toISOString(), id: lastConsumed.id, kind: lastConsumed.kind,
       } satisfies ActivityPosition)).toString('base64url') : null,
     };
   }

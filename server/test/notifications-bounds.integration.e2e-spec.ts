@@ -9,6 +9,7 @@ import { AppModule } from '../src/app.module.js';
 import { ApiErrorFilter } from '../src/common/api-error.filter.js';
 import { assertIsolatedTestDatabase } from '../src/common/test-database.js';
 import { socialRelationsMigration } from '../src/scripts/migrations/007-social-relations.js';
+import { NotificationsService } from '../src/notifications/notifications.service.js';
 import type { NotificationsPage } from '../src/notifications/notifications.contract.js';
 
 assertIsolatedTestDatabase(new URL(process.env.MONGODB_URI!).pathname.slice(1));
@@ -123,4 +124,64 @@ it('pages only visible notifications without duplicates across many hidden candi
   expect(new Set(all).size).toBe(545);
   expect(all.every((id) => visibleNotificationIds.includes(id))).toBe(true);
   expect(all.every((id) => !hiddenNotificationIds.includes(id))).toBe(true);
+});
+
+
+it('keeps the next page after more than 2000 hidden notifications and rejects an exceeded unread count scan', async () => {
+  const boundaryViewer = new ObjectId();
+  const boundaryToken = randomBytes(32).toString('base64url');
+  const session = {
+    userId: boundaryViewer, tokenHash: createHash('sha256').update(boundaryToken).digest('hex'),
+    revokedAt: null, expiresAt: new Date(Date.now() + 600_000),
+  };
+  const docs: Record<string, unknown>[] = [];
+  const add = (kind: string, actorId: ObjectId, createdAt: Date, index: number) => {
+    docs.push({
+      _id: new ObjectId(), eventKey: `bounds-boundary:${index}`, kind,
+      recipientId: boundaryViewer, actorId, createdAt, readAt: null,
+    });
+  };
+  add('friend.accepted', activeActor, new Date(Date.UTC(2026, 10, 1, 10, 0, 0)), 0);
+  for (let index = 0; index < 2005; index += 1) {
+    add('friend.accepted', disabledActor, new Date(Date.UTC(2026, 10, 1, 10, 0, 1 + index)), index + 1);
+  }
+  for (let index = 0; index < 21; index += 1) {
+    add('friend.accepted', activeActor, new Date(Date.UTC(2026, 10, 1, 11, 0, index)), 2006 + index);
+  }
+  const fetchPage = async (cursor?: string): Promise<NotificationsPage> => {
+    const builder = request(app.getHttpServer()).get('/notifications').query({ count: 20 });
+    if (cursor) builder.query({ cursor });
+    return (await builder.auth(boundaryToken, { type: 'bearer' }).expect(200)).body;
+  };
+  await db.collection('users').insertOne({
+    _id: boundaryViewer, username: `boundary_viewer_${boundaryViewer.toHexString()}`,
+    displayName: 'Boundary viewer', role: 'user', disabled: false,
+  });
+  try {
+    await db.collection('sessions').insertOne(session);
+    await db.collection('notifications').insertMany(docs);
+    const first = await fetchPage();
+    expect(first.items).toHaveLength(20);
+    expect(first.nextCursor).toBeTruthy();
+    const second = await fetchPage(first.nextCursor!);
+    expect(second.items).toHaveLength(1);
+    expect(second.nextCursor).toBeTruthy();
+    const third = await fetchPage(second.nextCursor!);
+    expect(third.items).toHaveLength(1);
+    expect(third.nextCursor).toBeNull();
+    const ids = [...first.items, ...second.items, ...third.items].map((item) => item.id);
+    expect(ids).toHaveLength(22);
+    expect(new Set(ids).size).toBe(22);
+    const count = await request(app.getHttpServer()).get('/notifications/unread-count')
+      .auth(boundaryToken, { type: 'bearer' }).expect(200);
+    expect(count.body).toEqual({ count: 22 });
+    const service = app.get(NotificationsService);
+    await expect(service.unread(String(boundaryViewer), docs.length)).resolves.toEqual({ count: 22 });
+    await expect(service.unread(String(boundaryViewer), docs.length - 1))
+      .rejects.toThrow('Notification count scan limit exceeded');
+  } finally {
+    await db.collection('notifications').deleteMany({ recipientId: boundaryViewer });
+    await db.collection('sessions').deleteOne({ userId: boundaryViewer });
+    await db.collection('users').deleteOne({ _id: boundaryViewer });
+  }
 });
