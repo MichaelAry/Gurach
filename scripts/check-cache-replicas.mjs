@@ -2,18 +2,20 @@
 /**
  * PROD-17 reproducible multi-replica cache check.
  *
- * Builds the current server/client sources into temporary dist directories,
- * starts two production Next replicas with isolated caches, Nest and a
+ * Copies the server/client sources (without .env, private paths or source
+ * symlinks) and dependencies into an isolated temporary workspace, builds that
+ * copy, starts two production Next replicas with isolated caches, Nest and a
  * disposable loopback MongoDB container, then checks invalidation delivery,
  * lost acknowledgements, secret rotation, cache privacy and error handling.
- * All temporary files, child processes, ports and the container are owned by
- * this invocation and removed on exit; no external service or real data is used.
+ * The original checkout is read-only; all temporary files, child processes,
+ * ports and the container are owned by this invocation and removed on exit.
  */
 import { createRequire } from 'node:module';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createServer, request as httpRequest } from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmod, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { lstatSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,6 +30,8 @@ const database = `gurach_cache_check_${token.slice(0, 16)}`;
 const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 const { MongoClient, ObjectId } = createRequire(path.join(serverDir, 'package.json'))('mongodb');
 
+const startedAt = Date.now();
+const phase = (text) => console.log(`[${((Date.now() - startedAt) / 1000).toFixed(1)}s] ${text}`);
 const secrets = {
   s1: randomBytes(32).toString('base64url'),
   s2: randomBytes(32).toString('base64url'),
@@ -36,13 +40,10 @@ const keyring = { active: 'v1', keys: { v1: randomBytes(32).toString('hex') } };
 const sessionSecrets = [];
 
 let tempRoot;
-let buildDirs = [];
 let mongoPort;
 let containerCreated = false;
 let proxyServer;
 let dbClient;
-let nextConfigSnapshot;
-let nextAgentsSnapshot;
 const procs = new Map();
 const runtimeLogs = new Map();
 const results = [];
@@ -68,7 +69,7 @@ const appendLog = (name, chunk) => {
 const start = (name, command, args, options) => {
   const child = spawn(command, args, {
     cwd: options.cwd,
-    env: { ...process.env, ...options.env },
+    env: options.env,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   child.stdout.on('data', (chunk) => appendLog(name, chunk));
@@ -97,13 +98,6 @@ async function cleanup() {
       const label = spawnSync('docker', ['inspect', '--format', '{{ index .Config.Labels "gurach.cache-replicas" }}', container], { encoding: 'utf8' });
       if (label.status === 0 && label.stdout.trim() === token) spawnSync('docker', ['rm', '-f', container], { stdio: 'ignore' });
     }
-    for (const [name, snapshot] of [['tsconfig.json', nextConfigSnapshot], ['AGENTS.md', nextAgentsSnapshot]]) {
-      if (snapshot === undefined) continue;
-      const file = path.join(clientDir, name);
-      const current = await readFile(file, 'utf8').catch(() => undefined);
-      if (current !== snapshot) await writeFile(file, snapshot).catch(() => undefined);
-    }
-    for (const dir of buildDirs) await rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined);
     if (tempRoot) await rm(tempRoot, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined);
   })();
   return cleaning;
@@ -139,11 +133,37 @@ async function allocatePorts() {
 function runBuild(command, args, options) {
   const result = spawnSync(command, args, {
     cwd: options.cwd,
-    env: { ...process.env, ...options.env },
+    env: options.env,
     stdio: 'inherit',
   });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`${command} ${args.join(' ')} exited with status ${result.status}`);
+}
+function sourceFilter(source, sourceRoot) {
+  const rel = path.relative(sourceRoot, source);
+  if (!rel) return true;
+  const parts = rel.split(path.sep);
+  const base = parts.at(-1);
+  if (parts.some((part) =>
+    part === 'node_modules' || part === '.git' || part === '.local' || part.startsWith('.next')
+    || part === 'dist' || part === '.tools' || part === 'coverage' || part === '.nyc_output'
+    || part === 'test-results' || part === 'test-results-https' || part === 'playwright-report')) return false;
+  if (base.startsWith('.env') || base === '.npmrc' || base === '.netrc' || /\.(pem|key|p12|pfx)$/i.test(base)) return false;
+  try { return !lstatSync(source).isSymbolicLink(); } catch { return false; }
+}
+async function copySource(sourceRoot, targetRoot) {
+  await cp(sourceRoot, targetRoot, {
+    recursive: true,
+    dereference: false,
+    preserveTimestamps: true,
+    filter: (source) => sourceFilter(source, sourceRoot),
+  });
+}
+function copyDependencies(source, target) {
+  const args = ['-a', ...(process.platform === 'linux' ? ['--reflink=auto'] : []), source, target];
+  const result = spawnSync('cp', args, { stdio: 'inherit' });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error(`Could not copy dependencies from ${path.relative(root, source)} for the isolated build`);
 }
 async function waitForUrl(url, timeout = 60_000, validate = (response) => response.status < 500) {
   const start = Date.now();
@@ -173,45 +193,58 @@ try {
   await chmod(tempRoot, 0o700);
   const staticDir = path.join(tempRoot, 'static');
   const stagingDir = path.join(tempRoot, 'staging');
+  const isolatedHome = path.join(tempRoot, 'home');
+  const isolatedTmp = path.join(tempRoot, 'tmp');
   await mkdir(path.join(staticDir, 'audio'), { recursive: true });
   await mkdir(stagingDir, { recursive: true, mode: 0o700 });
+  await mkdir(isolatedHome, { recursive: true, mode: 0o700 });
+  await mkdir(isolatedTmp, { recursive: true, mode: 0o700 });
+  const baseEnv = {
+    PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH ?? ''}`,
+    HOME: isolatedHome,
+    TMPDIR: isolatedTmp,
+    XDG_CACHE_HOME: path.join(tempRoot, 'cache'),
+    npm_config_cache: path.join(tempRoot, 'npm-cache'),
+    LANG: process.env.LANG ?? 'C.UTF-8',
+  };
   await writeFile(path.join(staticDir, 'audio', 'cache-check.mp3'), Buffer.alloc(4096));
   const keyringFile = path.join(tempRoot, 'keyring.json');
   await writeFile(keyringFile, JSON.stringify(keyring), { mode: 0o600 });
   await chmod(keyringFile, 0o600);
 
-  // Build into temporary Next dist directories so each replica owns its disk cache.
-  const buildDir = await mkdtemp(path.join(clientDir, '.next-cache-replicas-build-'));
-  const aDir = await mkdtemp(path.join(clientDir, '.next-cache-replicas-a-'));
-  const bDir = await mkdtemp(path.join(clientDir, '.next-cache-replicas-b-'));
-  buildDirs = [buildDir, aDir, bDir];
-  const relA = path.basename(aDir);
-  const relB = path.basename(bDir);
-  const relBuild = path.basename(buildDir);
-  nextConfigSnapshot = await readFile(path.join(clientDir, 'tsconfig.json'), 'utf8');
-  nextAgentsSnapshot = await readFile(path.join(clientDir, 'AGENTS.md'), 'utf8');
-  console.log('[build] server + client');
-  runBuild(npm, ['run', 'build', '--prefix', 'server'], {
-    cwd: root,
-    env: { NODE_OPTIONS: '--max-old-space-size=1536', UV_THREADPOOL_SIZE: '2' },
+  // Build isolated copies only: the original checkout is read, never modified.
+  const workspaceDir = path.join(tempRoot, 'workspace');
+  const serverCopy = path.join(workspaceDir, 'server');
+  const clientCopy = path.join(workspaceDir, 'client');
+  await mkdir(workspaceDir, { recursive: true, mode: 0o700 });
+  await copySource(serverDir, serverCopy);
+  await copySource(clientDir, clientCopy);
+  copyDependencies(path.join(serverDir, 'node_modules'), path.join(serverCopy, 'node_modules'));
+  copyDependencies(path.join(clientDir, 'node_modules'), path.join(clientCopy, 'node_modules'));
+  phase('isolated source and dependencies copied');
+  runBuild(npm, ['run', 'build'], {
+    cwd: serverCopy,
+    env: { ...baseEnv, NODE_OPTIONS: '--max-old-space-size=1536', UV_THREADPOOL_SIZE: '2' },
   });
-  runBuild(npm, ['run', 'build', '--prefix', 'client'], {
-    cwd: root,
+  phase('server build complete');
+  runBuild(npm, ['run', 'build'], {
+    cwd: clientCopy,
     env: {
+      ...baseEnv,
       NODE_ENV: 'production',
       API_URL: `http://127.0.0.1:${ports.api}`,
       APP_ORIGIN: `http://127.0.0.1:${ports.a}`,
       DEPLOYMENT_ID: `cache-check-${token.slice(0, 8)}`,
-      NEXT_DIST_DIR: relBuild,
+      NEXT_DIST_DIR: '.next-build',
       NEXT_TELEMETRY_DISABLED: '1',
       NODE_OPTIONS: '--max-old-space-size=2048',
       CIRCLE_NODE_TOTAL: '2',
     },
   });
-  await rm(aDir, { recursive: true, force: true });
-  await rm(bDir, { recursive: true, force: true });
-  await cp(buildDir, aDir, { recursive: true });
-  await cp(buildDir, bDir, { recursive: true });
+  phase('client build complete');
+  copyDependencies(path.join(clientCopy, '.next-build'), path.join(clientCopy, '.next-a'));
+  copyDependencies(path.join(clientCopy, '.next-build'), path.join(clientCopy, '.next-b'));
+  phase('replica caches prepared');
 
   // Disposable unauthenticated MongoDB bound only to a random loopback port.
   const imageCheck = spawnSync('docker', ['image', 'inspect', mongoImage], { stdio: 'ignore' });
@@ -243,7 +276,7 @@ try {
     }
   }
   const db = dbClient.db(database);
-  console.log(`[mongo] isolated loopback port ${mongoPort}`);
+  phase(`mongo ready on loopback port ${mongoPort}`);
 
   // Synthetic catalogue, accounts, sessions and queues.
   const trackId = new ObjectId();
@@ -306,6 +339,7 @@ try {
   await new Promise((resolve) => proxyServer.listen(ports.proxy, '127.0.0.1', resolve));
 
   const nextEnvBase = {
+    ...baseEnv,
     NODE_ENV: 'production', API_URL: `http://127.0.0.1:${ports.api}`, DEPLOYMENT_ID: `cache-check-${token.slice(0, 8)}`,
     NEXT_TELEMETRY_DISABLED: '1', NODE_OPTIONS: '--max-old-space-size=768', UV_THREADPOOL_SIZE: '2',
   };
@@ -317,7 +351,7 @@ try {
     PUBLIC_REGISTRATION_ENABLED: 'false', LASTFM_API_KEY: '', THEAUDIODB_API_KEY: '', DISCOGS_TOKEN: '',
   };
   const apiEnvBase = {
-    ...iso,
+    ...baseEnv, ...iso,
     NODE_ENV: 'production', HOST: '127.0.0.1', PORT: String(ports.api), PUBLIC_URL: `http://127.0.0.1:${ports.api}`,
     CORS_ORIGINS: `http://127.0.0.1:${ports.a},http://127.0.0.1:${ports.b}`,
     STATIC_DIR: staticDir, MEDIA_STAGING_DIR: stagingDir, FIELD_ENCRYPTION_KEYRING_FILE: keyringFile,
@@ -326,9 +360,9 @@ try {
   };
   const startNext = async (name, port, distDir, current, previous) => {
     start(name, process.execPath, [
-      path.join(clientDir, 'node_modules/next/dist/bin/next'), 'start', '-H', '127.0.0.1', '-p', String(port),
+      path.join(clientCopy, 'node_modules/next/dist/bin/next'), 'start', '-H', '127.0.0.1', '-p', String(port),
     ], {
-      cwd: clientDir,
+      cwd: clientCopy,
       env: {
         ...iso, ...nextEnvBase, APP_ORIGIN: `http://127.0.0.1:${port}`, NEXT_DIST_DIR: distDir,
         CACHE_EVENT_SECRET: current, CACHE_EVENT_SECRET_PREVIOUS: previous ?? '',
@@ -338,7 +372,7 @@ try {
   };
   const startApi = async (current, previous) => {
     start('api', process.execPath, ['dist/main.js'], {
-      cwd: serverDir,
+      cwd: serverCopy,
       env: {
         ...apiEnvBase, MONGODB_URI: `mongodb://127.0.0.1:${mongoPort}/${database}`,
         CACHE_EVENT_URLS: `http://127.0.0.1:${ports.a}/api/internal/cache-events,http://127.0.0.1:${ports.proxy}/api/internal/cache-events`,
@@ -362,8 +396,8 @@ try {
   };
 
   await startApi(secrets.s1);
-  await startNext('next-a', ports.a, relA, secrets.s1);
-  await startNext('next-b', ports.b, relB, secrets.s1);
+  await startNext('next-a', ports.a, '.next-a', secrets.s1);
+  await startNext('next-b', ports.b, '.next-b', secrets.s1);
   await waitForUrl(`http://127.0.0.1:${ports.proxy}/api/auth/me`, 10_000, (response) => response.status === 401);
 
   // 1-2. Isolated replica caches and delivery to both after an event.
@@ -438,7 +472,7 @@ try {
   // 5. Mixed secret rotation: A accepts S2/S1, B only S1, Nest sends S2 then falls back to S1.
   await db.collection('tracks').updateOne({ _id: trackId }, { $set: { name: 'Cache Check Rotate', nameKey: 'cache check rotate' } });
   await stop('next-a');
-  await startNext('next-a', ports.a, relA, secrets.s2, secrets.s1);
+  await startNext('next-a', ports.a, '.next-a', secrets.s2, secrets.s1);
   await stop('api');
   await startApi(secrets.s2, secrets.s1);
   const rotateEvent = eventId();
@@ -452,8 +486,8 @@ try {
   // 6. Retire the previous secret everywhere.
   await stop('next-a');
   await stop('next-b');
-  await startNext('next-a', ports.a, relA, secrets.s2);
-  await startNext('next-b', ports.b, relB, secrets.s2);
+  await startNext('next-a', ports.a, '.next-a', secrets.s2);
+  await startNext('next-b', ports.b, '.next-b', secrets.s2);
   await stop('api');
   await startApi(secrets.s2);
   const retiredBody = JSON.stringify({ eventId: eventId(), type: 'track.updated', trackId: trackHex });
@@ -522,7 +556,7 @@ try {
   }
 
   const passed = results.filter((result) => result.ok).length;
-  console.log(`\nSUMMARY ${passed}/${results.length} checks passed`);
+  console.log(`\nSUMMARY ${passed}/${results.length} checks passed in ${((Date.now() - startedAt) / 1000).toFixed(1)}s`);
   if (passed !== results.length) process.exitCode = 1;
 } catch (error) {
   console.error(redact(`CHECK FAILED: ${error instanceof Error ? error.message : String(error)}`));
