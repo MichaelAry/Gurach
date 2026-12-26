@@ -23,11 +23,11 @@ function assertPrivateFile(name: string, filePath: string): void {
 }
 
 /** Web-role secret loader. Supports NAME/NAME_FILE and NAME_PREVIOUS/NAME_PREVIOUS_FILE. */
-export function loadClientSecret(envName: string): string | undefined {
+export function loadClientSecret(envName: string, environment: NodeJS.ProcessEnv = process.env): string | undefined {
   const base = envName.endsWith('_PREVIOUS') ? envName.slice(0, -'_PREVIOUS'.length) : envName
   if (!ALLOWED_WEB_SECRETS.has(base)) throw new Error(`Secret ${base} is not available to the web role`)
-  const direct = process.env[envName]?.trim()
-  const filePath = process.env[`${envName}_FILE`]?.trim()
+  const direct = environment[envName]?.trim()
+  const filePath = environment[`${envName}_FILE`]?.trim()
   if (direct && filePath) throw new Error(`${envName} and ${envName}_FILE cannot both be set`)
   if (!direct && !filePath) return undefined
   if (filePath) {
@@ -39,9 +39,9 @@ export function loadClientSecret(envName: string): string | undefined {
   return direct
 }
 
-export function loadClientSecretRing(envName: string): string[] {
-  const current = loadClientSecret(envName)
-  const previous = loadClientSecret(`${envName}_PREVIOUS`)
+export function loadClientSecretRing(envName: string, environment: NodeJS.ProcessEnv = process.env): string[] {
+  const current = loadClientSecret(envName, environment)
+  const previous = loadClientSecret(`${envName}_PREVIOUS`, environment)
   if (previous && !current) throw new Error(`${envName}_PREVIOUS requires a current ${envName}`)
   const values = [current, previous].filter((value): value is string => Boolean(value))
   for (const value of values) {

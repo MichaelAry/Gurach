@@ -17,7 +17,7 @@
 import { config as loadDotenv } from 'dotenv';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseSafeInteger, validateHttpUrl, validateMongoUri } from './env-validation.js';
+import { parseSafeInteger, validateHttpUrl, validateMongoUri, validateOriginList } from './env-validation.js';
 import { loadSecretRing, validateSharedSecretRing } from './secrets.js';
 
 /**
@@ -162,6 +162,13 @@ if (IS_PRODUCTION && !fieldKeyringFile && !fieldKeyringBase64) {
   throw new Error('FIELD_ENCRYPTION_KEYRING_FILE (preferred) or FIELD_ENCRYPTION_KEYRING_BASE64 is required in production to encrypt personal fields at rest');
 }
 
+const shutdownDrainMs = parseSafeInteger('SHUTDOWN_DRAIN_MS', raw('SHUTDOWN_DRAIN_MS'), 10_000, 0, 120_000);
+const shutdownDrainDelayMs = parseSafeInteger('SHUTDOWN_DRAIN_DELAY_MS', raw('SHUTDOWN_DRAIN_DELAY_MS'), 1_000, 0, 60_000);
+if (shutdownDrainDelayMs > shutdownDrainMs) {
+  throw new Error('SHUTDOWN_DRAIN_DELAY_MS must not exceed SHUTDOWN_DRAIN_MS');
+}
+const corsOrigins = validateOriginList('CORS_ORIGINS', list('CORS_ORIGINS', ['http://localhost:3000']));
+
 export const env = {
   publicRegistration: publicRegistration === 'true',
   recovery: { deliveryUrl: recoveryUrl, secret: recoverySecret, previousSecret: recoveryPreviousSecret, ttlMs: 15 * 60_000 },
@@ -183,7 +190,12 @@ export const env = {
   publicUrl,
 
   /** Whitelist для браузерных запросов (CORS). */
-  corsOrigins: list('CORS_ORIGINS', ['http://localhost:3000']),
+  corsOrigins,
+
+  shutdown: {
+    drainMs: shutdownDrainMs,
+    drainDelayMs: shutdownDrainDelayMs,
+  },
 
   mongodbUri: buildMongoUri(),
 

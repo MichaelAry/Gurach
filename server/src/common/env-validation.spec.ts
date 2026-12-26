@@ -4,9 +4,21 @@ import {
   redactSecrets,
   validateHttpUrl,
   validateMongoUri,
+  validateOrigin,
+  validateOriginList,
 } from './env-validation.js';
 
 describe('environment validators', () => {
+  it('accepts exact HTTP(S) origins and rejects paths, credentials and wildcards', () => {
+    expect(validateOrigin('CORS_ORIGINS', 'http://127.0.0.1:3000')).toBe('http://127.0.0.1:3000');
+    expect(validateOrigin('APP_ORIGIN', 'https://app.example.test')).toBe('https://app.example.test');
+    for (const value of ['http://localhost:3000/', 'http://localhost:3000/path', 'https://user:secret@app.test', '*', 'ws://app.test']) {
+      expect(() => validateOrigin('APP_ORIGIN', value)).toThrow();
+    }
+    expect(() => validateOriginList('CORS_ORIGINS', [])).toThrow(/at least one/);
+    expect(() => validateOriginList('CORS_ORIGINS', ['http://127.0.0.1:3000', 'http://127.0.0.1:3000'])).toThrow(/duplicate/);
+  });
+
   it('accepts safe positive integer values and defaults', () => {
     expect(parseSafeInteger('PORT', undefined, 5000, 1, 65535)).toBe(5000);
     expect(parseSafeInteger('PORT', '65535', 5000, 1, 65535)).toBe(65535);

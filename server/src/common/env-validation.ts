@@ -39,6 +39,36 @@ export function validateHttpUrl(name: string, raw: string): URL {
   return url;
 }
 
+export function validateOrigin(name: string, raw: string): string {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error(`Environment variable ${name} must be a valid HTTP(S) origin`);
+  }
+  if (
+    !HTTP_PROTOCOLS.has(url.protocol) ||
+    !url.hostname ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    raw !== url.origin
+  ) {
+    throw new Error(`Environment variable ${name} must be an exact HTTP(S) origin without path, query, fragment, or credentials`);
+  }
+  return raw;
+}
+
+export function validateOriginList(name: string, values: readonly string[]): string[] {
+  if (values.length === 0) throw new Error(`Environment variable ${name} must contain at least one origin`);
+  const origins = values.map((value) => validateOrigin(name, value));
+  if (new Set(origins).size !== origins.length) {
+    throw new Error(`Environment variable ${name} contains duplicate origins`);
+  }
+  return origins;
+}
+
 export function validateMongoUri(name: string, raw: string): string {
   let url: URL;
   try {

@@ -1,0 +1,23 @@
+services:
+  client:
+    build:
+      context: ../..
+      dockerfile: deploy/Dockerfile.client
+      args:
+        NODE_VERSION: ${GURACH_NODE_VERSION:?}
+      labels:
+        gurach.stand.name: ${GURACH_STAND_NAME:?}
+        gurach.stand.id: ${GURACH_STAND_ID:?}
+        gurach.stand.managed: "true"
+        gurach.stand.role: web
+  api:
+    build:
+      context: ../..
+      dockerfile: deploy/Dockerfile.api
+      args:
+        NODE_VERSION: ${GURACH_NODE_VERSION:?}
+      labels:
+        gurach.stand.name: ${GURACH_STAND_NAME:?}
+        gurach.stand.id: ${GURACH_STAND_ID:?}
+        gurach.stand.managed: "true"
+        gurach.stand.role: api

@@ -18,6 +18,7 @@ import { UploadAdmissionGuard } from '../file/upload-admission.guard.js';
 import { StagingService } from '../file/staging.service.js';
 import { UploadStagingInterceptor } from '../track/upload-staging.interceptor.js';
 import { CommentService } from '../comment/comment.service.js';
+import { ShutdownState } from '../health/shutdown-state.service.js';
 
 /** Metadata-only Nest module: deliberately has no feature or infrastructure imports. */
 @Module({
@@ -37,6 +38,7 @@ import { CommentService } from '../comment/comment.service.js';
     { provide: TrackService, useValue: {} },
     { provide: CommentService, useValue: {} },
     { provide: getConnectionToken(), useValue: {} },
+    { provide: ShutdownState, useValue: new ShutdownState() },
     UploadAdmissionService,
     UploadAdmissionGuard,
     UploadStagingInterceptor,

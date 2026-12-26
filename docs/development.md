@@ -492,3 +492,8 @@ plan/apply/verify с этим ID и соблюдайте ограничения 
 
 Полная локализация EN/RU, сохранение языка в браузере и аккаунте, API и проверки:
 [Локализация](implementation/localization.md).
+
+
+## Изолированный стенд проверки
+
+Для воспроизводимой staging-проверки без локальных `.env` и рабочей базы используйте `node scripts/stand.mjs up --name <id>`; команда создаёт отдельный Docker-проект с loopback-портами, своими томами и ключами, затем доступны `verify`, `state`, `ready`, `stop`, `destroy` и `reset`. Интерфейс, проверки и ограничения описаны в [execution/staging-stand.md](execution/staging-stand.md).
