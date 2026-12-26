@@ -70,9 +70,7 @@ access to Next. Next verifies the ingress secret before signing IP and timestamp
 Nest accepts the proof for 30 seconds. Use private transport or TLS between these
 services. Browser `X-Forwarded-For`, unsigned `X-Real-IP` and arbitrary authorization
 values cannot select a limiter identity. Without this setup anonymous requests
-share the conservative proxy-peer limit. Throttler counters remain process-local;
-multiple API replicas need a shared throttler store or ingress aggregate limits.
-Account quota reservations remain durable regardless of replica count.
+share the conservative proxy-peer limit. Счётчики лимитов частоты и попыток входа хранятся в Mongo (`_gurach_rate_limits`) и общие для нескольких экземпляров Nest; при недоступности хранилища сервер сохраняет доступность с локальным резервом на процесс. Общий предел двух одновременных загрузок координируется арендой в Mongo (`_gurach_upload_slots`) с heartbeat и освобождением; квоты аккаунта и байтов остаются атомарными в Mongo. Для одиночного локального режима можно задать `THROTTLE_STORAGE=memory`, не добавляя внешнюю инфраструктуру. Входной прокси по-прежнему должен перезаписывать доверенные заголовки и задавать ограничения размеров, скорости и времени.
 
 Authenticated users may `POST /tracks/:id/reports` with `{ reason }`; the unique
 track/reporter index makes repeats idempotent. Existing `admin` accounts serve as

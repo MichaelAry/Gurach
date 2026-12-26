@@ -64,6 +64,13 @@
 | `_gurach_migration_state` | Состояние, версия и блокировка каждой миграции | `_id` (ID миграции), `migrationVersion`, `targetFingerprint`, `lastCheckpoint`, `status` (`running`/`completed`/`rolledBack`), `lockOwner`, `lockUntil`, `startedAt`, `updatedAt`, `completedAt?`. Используется также проверкой готовности `/health/ready`. |
 | `_gurach_migration_journal` | Журнал плана/применения/отката миграций | `migrationId`, `migrationVersion`, `targetFingerprint`, `rowId`, `collection`, `sourceId`, `checkpoint`, `expectedOld`, `beforeImage` (полная копия исходного документа), `set`, `unset`, `outcome` (`planned`/`applied`/`conflict`/`rolledBack`), `createdAt`/`updatedAt`. Индексы `migration_checkpoint`, `migration_outcome`. |
 
+### Служебные коллекции координации
+
+| Коллекция | Назначение | Основные поля и индексы |
+|---|---|---|
+| `_gurach_rate_limits` | Общие для реплик счётчики частоты запросов и попыток входа | `_id` — SHA-256 от имени throttler и ключа трекера (сырые IP/аккаунт не хранятся), `hits`, `windowEndsAt`, `blockedUntil`, `expireAt`, `isBlocked`, `timeToExpire`, `timeToBlockExpire`. Атомарное обновление pipeline по времени MongoDB; TTL-индекс `rate_limit_expiry` по `expireAt`. При недоступности коллекции действует локальный резерв процесса. |
+| `_gurach_upload_slots` | Общий предел 2 одновременных загрузок и аренда на время запроса | `_id: 'global'`, `leases[]` (`token`, `ownerId`, `expiresAt`), `expireAt`. Аренда 60 с, heartbeat 20 с; освобождение при завершении, просроченные аренды удаляются при следующем захвате и TTL-индексом `upload_admission_expiry`. |
+
 ## Связи и правила целостности
 
 | Связь | Поля | Поведение |
@@ -94,6 +101,7 @@
 | Дружба, блокировки и заявки | `social_relations`, `friend_request_counters` | Записи читаются только для участников пары или в рамках допустимых профильных/поисковых проекций; блокировка скрывает профиль и взаимодействие. Счётчики квот внутренние. |
 | Уведомления и жалобы | `notifications`, `trackreports` | Лента уведомлений принадлежит только `recipientId`; запись обновляет только получатель. Список открытых жалоб и их причины доступны только роли `admin`; обычный ответ API не раскрывает `migrationQuarantineReason`, `moderationReason`, `moderationActorId`. |
 | Карантин и журнал миграций | `comment_quarantine`, `_gurach_migration_journal`, `_gurach_migration_state` | Служебные данные оператора содержат полные `beforeImage` (в том числе старые тексты, имена, хеши паролей и другие поля исходных документов) и не должны попадать в публичные выгрузки, логи или общий кеш. Доступ к ним должен быть таким же строгим, как к рабочей БД. Закрытый регламент выгрузки/удаления на синтетическом стенде их не изменяет; очистка исторических копий требует отдельного решения ([privacy-moderation.md](implementation/privacy-moderation.md)). |
+| Счётчики лимитов и аренды загрузок | `_gurach_rate_limits`, `_gurach_upload_slots` | Ключи лимитов хранятся как SHA-256; аренда загрузки содержит `ownerId` владельца и случайный токен. Только серверный код лимитера и загрузки, в API и общий кеш не попадают. |
 | Задания загрузки | `mediaoperations` | Содержат `ownerId`, имена исходных файлов, текст, метаданные и служебные ключи. Наружу через статус `GET /tracks/uploads/:operationId` отдаётся только ограниченный набор (`operationId`, `trackId`, `status`, безопасный `errorCode`, `existingTrackId`, `duplicateReason`) и только владельцу. |
 | События кеша и слоты провайдеров | `cacheevents`, `metadata_provider_slots` | Не содержат личных данных, кроме идентификатора трека у события. Callback к Next защищён `CACHE_EVENT_SECRET`; слоты провайдеров — только служебные токены аренды и время. |
 

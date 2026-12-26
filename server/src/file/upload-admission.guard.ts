@@ -20,7 +20,10 @@ export class UploadAdmissionGuard implements CanActivate {
       request[UPLOAD_RESERVATION] = reservation;
       return true;
     } catch (error) {
-      try { await reservation.releaseQuota?.(); } finally { reservation.release(); }
+      try { await reservation.releaseQuota?.(); } finally {
+        reservation.release();
+        await reservation.releaseShared?.();
+      }
       throw error;
     }
   }

@@ -2,7 +2,8 @@ import { env } from '../common/env.js';
 import { fieldEncryption } from '../common/field-encryption-config.js';
 import { isEmail } from 'class-validator';
 import { Types } from 'mongoose';
-import { Injectable, ForbiddenException, UnauthorizedException, HttpException, ConflictException, BadRequestException } from '@nestjs/common';
+import { Inject, Injectable, ForbiddenException, Optional, UnauthorizedException, HttpException, ConflictException, BadRequestException } from '@nestjs/common';
+import { ThrottlerStorage } from '@nestjs/throttler';
 import { InjectModel } from '@nestjs/mongoose';
 import { createHash, randomBytes } from 'node:crypto';
 import type { Model } from 'mongoose';
@@ -26,6 +27,7 @@ export class SessionService implements OnModuleInit {
     @InjectModel(User.name) private readonly users: Model<User>,
     @InjectModel(Session.name) private readonly sessions: Model<Session>,
     private readonly passwords: PasswordService,
+    @Optional() @Inject(ThrottlerStorage) private readonly throttlerStorage?: ThrottlerStorage,
   ) {}
 
   async onModuleInit(): Promise<void> {
@@ -203,12 +205,34 @@ export class SessionService implements OnModuleInit {
   async login(username: string, password: string) {
     let normalized: string | undefined;
     try { normalized = normalizeUsername(username); } catch { /* Unknown identity follows the dummy verification path. */ }
+    const attemptKey = normalized ?? '__invalid__';
     const now = Date.now();
-    for (const [key, value] of this.loginAttempts) if (value.until <= now) this.loginAttempts.delete(key);
-    const key = normalized ?? '__invalid__';
-    const attempt = this.loginAttempts.get(key);
-    if ((attempt?.count ?? 0) >= 5 || (!attempt && this.loginAttempts.size >= 10000)) throw new HttpException('Too many login attempts', 429);
-    this.loginAttempts.set(key, { count: (attempt?.count ?? 0) + 1, until: attempt?.until ?? now + 60000 });
+    let retryAfter = 0;
+    if (this.throttlerStorage) {
+      // Shared across API replicas; the local map below preserves direct
+      // service usage (tests/scripts) when no Nest throttler is injected.
+      const record = await this.throttlerStorage.increment(
+        `login:${attemptKey}`,
+        60_000,
+        5,
+        0,
+        'login-attempts',
+      );
+      if (record.isBlocked) retryAfter = Math.max(1, Math.ceil(record.timeToBlockExpire || 1));
+    } else {
+      for (const [key, value] of this.loginAttempts) if (value.until <= now) this.loginAttempts.delete(key);
+      const attempt = this.loginAttempts.get(attemptKey);
+      if ((attempt?.count ?? 0) >= 5 || (!attempt && this.loginAttempts.size >= 10000)) {
+        retryAfter = attempt ? Math.max(1, Math.ceil((attempt.until - now) / 1000)) : 60;
+      } else {
+        this.loginAttempts.set(attemptKey, { count: (attempt?.count ?? 0) + 1, until: attempt?.until ?? now + 60000 });
+      }
+    }
+    if (retryAfter > 0) {
+      const error = new HttpException('Too many login attempts', 429) as HttpException & { retryAfter: number };
+      error.retryAfter = retryAfter;
+      throw error;
+    }
     const user = normalized ? await this.users.findOne({ username: normalized }).select('+passwordHash').exec() : null;
     const verified = user ? await this.passwords.verify(password, user.passwordHash) : await this.passwords.dummyVerify(password);
     if (!user || !verified || user.disabled) throw new UnauthorizedException('Invalid credentials');

@@ -134,6 +134,11 @@ if (recoveryUrl && new URL(validateHttpUrl('RECOVERY_DELIVERY_URL', recoveryUrl)
 const publicRegistration = str('PUBLIC_REGISTRATION_ENABLED', 'false');
 if (!['true', 'false'].includes(publicRegistration)) throw new Error('PUBLIC_REGISTRATION_ENABLED must be true or false');
 if (publicRegistration === 'true' && (!recoveryUrl || !recoverySecret)) throw new Error('Public registration requires configured recovery delivery');
+const throttleStorage = str('THROTTLE_STORAGE', 'mongo');
+if (throttleStorage !== 'mongo' && throttleStorage !== 'memory') {
+  throw new Error('THROTTLE_STORAGE must be mongo or memory');
+}
+
 const proxySecrets = validateSharedSecretRing('BFF_PROXY_SECRET', loadSecretRing('BFF_PROXY_SECRET'));
 const proxySecret = proxySecrets[0];
 
@@ -196,6 +201,7 @@ export const env = {
   },
 
   throttle: {
+    storage: throttleStorage as 'mongo' | 'memory',
     ttlMs: int('THROTTLE_TTL_MS', 60_000),
     limit: int('THROTTLE_LIMIT', 100),
     listenLimit: int('THROTTLE_LISTEN_LIMIT', 10),

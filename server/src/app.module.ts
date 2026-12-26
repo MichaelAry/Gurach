@@ -11,9 +11,11 @@ import { QueueModule } from './queue/queue.module.js';
 import { Module, type NestModule, type MiddlewareConsumer } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerModule } from '@nestjs/throttler';
-import { MongooseModule } from '@nestjs/mongoose';
+import { getConnectionToken, MongooseModule } from '@nestjs/mongoose';
+import type { Connection } from 'mongoose';
 import { ServeStaticModule } from '@nestjs/serve-static';
 import { env } from './common/env.js';
+import { SharedThrottlerStorage } from './common/shared-throttler.storage.js';
 import { TrackModule } from './track/track.module.js';
 import { HealthModule } from './health/health.module.js';
 import { MaintenanceModule } from './maintenance/maintenance.module.js';
@@ -39,12 +41,19 @@ import { AuthModule } from './auth/auth.module.js';
       serveRoot: '/static',
       serveStaticOptions: { cacheControl: false, etag: false, lastModified: false, index: false },
     }),
-    // Глобальный rate limit: по умолчанию 100 запросов/мин на IP.
-    // На конкретных эндпоинтах поверх ставится @Throttle(...) —
-    // см. POST /tracks/:id/listen в track.controller.ts.
-    ThrottlerModule.forRoot([
-      { ttl: env.throttle.ttlMs, limit: env.throttle.limit },
-    ]),
+    // Глобальный rate limit: по умолчанию 100 запросов/мин на аккаунт или
+    // подтверждённый адрес. Счётчики общие через Mongo; при сбое хранилища
+    // действует ограниченный локальный резерв на процесс.
+    ThrottlerModule.forRootAsync({
+      inject: [getConnectionToken()],
+      useFactory: (connection: Connection) => ({
+        throttlers: [
+          { ttl: env.throttle.ttlMs, limit: env.throttle.limit },
+        ],
+        storage: new SharedThrottlerStorage(connection),
+        errorMessage: 'Too many requests',
+      }),
+    }),
   ],
   providers: [{ provide: APP_GUARD, useClass: BoundaryThrottlerGuard }],
 })

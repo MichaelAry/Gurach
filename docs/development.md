@@ -113,6 +113,7 @@ cp client/.env.example client/.env.local # опционально: адрес Ne
 | `THROTTLE_TTL_MS`       | окно rate limit, мс                                    | `60000`                   |
 | `THROTTLE_LIMIT`        | лимит запросов за окно по аккаунту или адресу                     | `100`                     |
 | `THROTTLE_LISTEN_LIMIT` | лимит на `POST /tracks/:id/listen` за окно             | `10`                      |
+| `THROTTLE_STORAGE`      | общий счётчик лимитов: `mongo` (по умолчанию, общий для реплик) или `memory` (локальный режим без общего хранилища) | `mongo`                   |
 
 Дополнительные переменные для [регистрации и лимитов](implementation/controlled-registration.md) включают `PUBLIC_REGISTRATION_ENABLED` (по умолчанию `false` в обоих приложениях), `RECOVERY_DELIVERY_URL` и `RECOVERY_DELIVERY_SECRET`, `ACCOUNT_QUOTA_MB` (1024) и `ACCOUNT_QUOTA_TRACKS` (1000). При доверенном входном прокси настройте `BFF_PROXY_SECRET` на Nest и Next, а отдельный `EDGE_PROXY_SECRET` на Next и прокси.
 

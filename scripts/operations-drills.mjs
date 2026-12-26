@@ -327,10 +327,11 @@ async function drillMassLoginFailures(rootPath, check) {
   assert.equal(results.slice(0, 5).every((item) => item.status === 401), true);
   assert.equal(results[5].status, 429);
   assert.equal(attempt(61_000).status, 401);
-  assert.ok(runbookText.includes('живут в памяти процесса'));
+  assert.ok(runbookText.includes('_gurach_rate_limits'));
+  assert.ok(runbookText.includes('локальный резерв'));
   check('local login window allows 5 attempts and throttles the 6th');
   check('window reset restores login attempt acceptance');
-  check('runbook documents process-local throttler limitation');
+  check('runbook documents shared Mongo throttler with local fallback');
   alerts.push(makeAlert({
     id: 'mass-login-failures', rule: 'gurach.auth.throttle', service: 'api', severity: 'high',
     scenario: 'mass-login-failures', ownerRole: 'role-access', communicationRole: 'role-support',
