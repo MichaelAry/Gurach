@@ -4,10 +4,12 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile.client
       args:
-        NODE_VERSION: ${GURACH_NODE_VERSION:?}
+        NODE_IMAGE: ${GURACH_NODE_IMAGE:?}
+        SOURCE_REVISION: ${GURACH_SOURCE_REVISION:-source}
   api:
     build:
       context: ..
       dockerfile: deploy/Dockerfile.api
       args:
-        NODE_VERSION: ${GURACH_NODE_VERSION:?}
+        NODE_IMAGE: ${GURACH_NODE_IMAGE:?}
+        SOURCE_REVISION: ${GURACH_SOURCE_REVISION:-source}

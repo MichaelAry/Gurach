@@ -106,16 +106,69 @@ function Ensure-FieldKeyring {
     Move-Item -LiteralPath $temp -Destination $Path -Force
 }
 
+function Assert-PinnedImageRef {
+    param([string] $Name, [string] $Value)
+    if ([string]::IsNullOrEmpty($Value) -or ($Value -notmatch '^[^\s@]+(:[^\s@]+)?@sha256:[0-9a-f]{64}$')) {
+        throw "Refusing unpinned or malformed image for ${Name}: '$Value'"
+    }
+}
+
+function Assert-ReleaseManifest {
+    param([string] $ImagesPath, [string] $ManifestPath)
+    if (!(Test-Path -LiteralPath $ManifestPath)) {
+        throw 'Refusing release archive without deploy/release-manifest.json'
+    }
+    $manifest = Get-Content -LiteralPath $ManifestPath -Raw | ConvertFrom-Json
+    foreach ($pair in @(@('GURACH_API_IMAGE', 'api'), @('GURACH_CLIENT_IMAGE', 'client'), @('GURACH_MONGO_IMAGE', 'mongodb'))) {
+        $key = $pair[0]; $service = $pair[1]
+        $value = Get-EnvValue -Path $ImagesPath -Key $key
+        Assert-PinnedImageRef -Name $key -Value $value
+        $digest = $value.Substring($value.LastIndexOf('@') + 1)
+        $entry = $manifest.images.$service
+        if (!$entry -or $entry.ref -ne $value -or $entry.digest -ne $digest) {
+            throw "Refusing release: $service image digest differs from deploy/release-manifest.json"
+        }
+    }
+}
+
+function Assert-PulledImageDigest {
+    param([string] $Reference)
+    $digest = $Reference.Substring($Reference.LastIndexOf('@') + 1)
+    $repo = $Reference.Substring(0, $Reference.LastIndexOf('@'))
+    $last = $repo.Substring($repo.LastIndexOf('/') + 1)
+    if ($last.Contains(':')) { $repo = $repo.Substring(0, $repo.LastIndexOf(':')) }
+    $expected = $repo + '@' + $digest
+    $previousPreference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $digests = & $script:docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' $Reference 2>$null
+        $code = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $previousPreference
+    }
+    if ($code -ne 0 -or ($digests -notcontains $expected)) {
+        throw "Refusing to deploy ${Reference}: pulled image digest does not match $expected"
+    }
+}
+
 function Assert-ImagesEnv {
     param([string] $Path, [switch] $Release)
     if ($Release) {
-        foreach ($key in 'GURACH_API_IMAGE', 'GURACH_CLIENT_IMAGE') {
-            if ([string]::IsNullOrEmpty((Get-EnvValue -Path $Path -Key $key))) {
+        foreach ($key in 'GURACH_API_IMAGE', 'GURACH_CLIENT_IMAGE', 'GURACH_MONGO_IMAGE') {
+            $value = Get-EnvValue -Path $Path -Key $key
+            if ([string]::IsNullOrEmpty($value)) {
                 throw "Missing $key in $Path."
             }
+            Assert-PinnedImageRef -Name $key -Value $value
         }
-    } elseif ([string]::IsNullOrWhiteSpace((Get-EnvValue -Path $Path -Key 'GURACH_NODE_VERSION'))) {
-        throw "Missing GURACH_NODE_VERSION in $Path."
+    } else {
+        foreach ($key in 'GURACH_NODE_IMAGE', 'GURACH_MONGO_IMAGE') {
+            $value = Get-EnvValue -Path $Path -Key $key
+            if ([string]::IsNullOrEmpty($value)) {
+                throw "Missing $key in $Path."
+            }
+            Assert-PinnedImageRef -Name $key -Value $value
+        }
     }
 }
 
@@ -236,8 +289,11 @@ try {
 
     $payload = "$state\runtime"
     New-Item -ItemType Directory -Path "$payload\deploy", "$payload\docker\mongo" -Force | Out-Null
-    foreach ($file in 'compose.yml', 'mongo-ready.js', 'setup.mjs') {
-        Copy-Item -LiteralPath "$source\deploy\$file" -Destination "$payload\deploy\$file" -Force
+    foreach ($file in 'compose.yml', 'mongo-ready.js', 'setup.mjs', 'base-images.env', 'release-manifest.json', 'check-image-refs.sh') {
+        $inputFile = Join-Path "$source\deploy" $file
+        if (Test-Path -LiteralPath $inputFile) {
+            Copy-Item -LiteralPath $inputFile -Destination "$payload\deploy\$file" -Force
+        }
     }
     Copy-Item -Path "$source\docker\mongo\*" -Destination "$payload\docker\mongo" -Force
 
@@ -246,6 +302,7 @@ try {
     if (Test-Path -LiteralPath "$source\deploy\images.env") {
         Copy-Item -LiteralPath "$source\deploy\images.env" -Destination $imagesPending -Force
         Protect-PrivatePath -Path $imagesPending
+        Assert-ReleaseManifest -ImagesPath $imagesPending -ManifestPath "$source\deploy\release-manifest.json"
         Assert-ImagesEnv -Path $imagesPending -Release
         $imageArgs = @('--context', 'desktop-linux', 'compose', '--env-file', $imagesPending, '--env-file', "$state\install.env", '-f', "$payload\deploy\compose.yml")
         try {
@@ -254,13 +311,19 @@ try {
             Remove-Item -LiteralPath $imagesPending -ErrorAction SilentlyContinue
             throw "Could not download Gurach images. Check network access and free disk space, then run the installer again. Existing data was not changed. $($_.Exception.Message)"
         }
-    } else {
-        $nodeFile = "$source\.node-version"
-        if (!(Test-Path -LiteralPath $nodeFile) -or [string]::IsNullOrWhiteSpace((Get-Content -LiteralPath $nodeFile -Raw))) {
-            throw "Missing or empty $nodeFile for a source build."
+        foreach ($key in 'GURACH_API_IMAGE', 'GURACH_CLIENT_IMAGE', 'GURACH_MONGO_IMAGE') {
+            Assert-PulledImageDigest (Get-EnvValue -Path $imagesPending -Key $key)
         }
-        $nodeVersion = (Get-Content -LiteralPath $nodeFile -Raw).Trim()
-        [IO.File]::WriteAllText($imagesPending, "GURACH_NODE_VERSION=$nodeVersion`n")
+    } else {
+        $baseFile = "$source\deploy\base-images.env"
+        if (!(Test-Path -LiteralPath $baseFile)) {
+            throw "Missing $baseFile for a source build."
+        }
+        $nodeImage = Get-EnvValue -Path $baseFile -Key 'GURACH_NODE_IMAGE'
+        $mongoImage = Get-EnvValue -Path $baseFile -Key 'GURACH_MONGO_IMAGE'
+        Assert-PinnedImageRef -Name 'GURACH_NODE_IMAGE' -Value $nodeImage
+        Assert-PinnedImageRef -Name 'GURACH_MONGO_IMAGE' -Value $mongoImage
+        [IO.File]::WriteAllText($imagesPending, "GURACH_NODE_IMAGE=$nodeImage`nGURACH_MONGO_IMAGE=$mongoImage`n")
         Protect-PrivatePath -Path $imagesPending
         Assert-ImagesEnv -Path $imagesPending
         $imageArgs = @('--context', 'desktop-linux', 'compose', '--env-file', $imagesPending, '--env-file', "$state\install.env", '-f', "$source\deploy\compose.yml", '-f', "$source\deploy\compose.build.yml")

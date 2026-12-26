@@ -16,7 +16,7 @@ import {
   stat,
   writeFile,
 } from 'node:fs/promises';
-import { constants as fsConstants } from 'node:fs';
+import { constants as fsConstants, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,6 +28,44 @@ const results = [];
 const hexSecretNames = ['MONGO_KEY', 'MONGO_ROOT_PASSWORD', 'MONGO_APP_PASSWORD', 'CACHE_SECRET', 'INITIAL_PASSWORD'];
 const keyringName = 'FIELD_KEYRING_B64';
 const secretNames = [...hexSecretNames, keyringName];
+
+function parseEnvText(text) {
+  const values = {};
+  for (const line of text.split(/\r?\n/)) {
+    const match = /^([A-Z][A-Z0-9_]*)=(.*)$/.exec(line);
+    if (match) values[match[1]] = match[2];
+  }
+  return values;
+}
+
+const baseImagesText = readFileSync(path.join(root, 'deploy', 'base-images.env'), 'utf8');
+const baseImages = parseEnvText(baseImagesText);
+const NODE_IMAGE = baseImages.GURACH_NODE_IMAGE;
+const MONGO_IMAGE = baseImages.GURACH_MONGO_IMAGE;
+const API_IMAGE = `ghcr.io/example/gurach-api@sha256:${'a'.repeat(64)}`;
+const CLIENT_IMAGE = `ghcr.io/example/gurach-client@sha256:${'b'.repeat(64)}`;
+const UPDATED_API_IMAGE = `ghcr.io/example/gurach-api@sha256:${'c'.repeat(64)}`;
+const UPDATED_CLIENT_IMAGE = `ghcr.io/example/gurach-client@sha256:${'d'.repeat(64)}`;
+
+function releaseEnv(api = API_IMAGE, client = CLIENT_IMAGE, mongo = MONGO_IMAGE) {
+  return `GURACH_API_IMAGE=${api}\nGURACH_CLIENT_IMAGE=${client}\nGURACH_MONGO_IMAGE=${mongo}\n`;
+}
+
+function releaseManifest(api = API_IMAGE, client = CLIENT_IMAGE, mongo = MONGO_IMAGE) {
+  const entry = (ref) => ({ ref, digest: ref.slice(ref.lastIndexOf('@') + 1) });
+  return `${JSON.stringify({
+    manifestVersion: 1,
+    images: {
+      api: entry(api),
+      client: entry(client),
+      mongodb: entry(mongo),
+    },
+  })}\n`;
+}
+
+function sourceEnvText() {
+  return `GURACH_NODE_IMAGE=${NODE_IMAGE}\nGURACH_MONGO_IMAGE=${MONGO_IMAGE}\n`;
+}
 
 const fakeDockerScript = `#!/bin/sh
 set -eu
@@ -47,6 +85,26 @@ has_arg() {
   done
   return 1
 }
+if has_arg image "$@" && has_arg inspect "$@"; then
+  last=
+  for arg in "$@"; do last=$arg; done
+  ref=$last
+  case "$ref" in
+    *@sha256:*)
+      digest=\${ref##*@}
+      repo=\${ref%@*}
+      name=\${repo##*/}
+      case "$name" in *:*) repo=\${repo%:*};; esac
+      if [ "\${GURACH_FAKE_DOCKER_MODE:-}" = fail_digest ]; then
+        printf '%s@sha256:%064d\\n' "$repo" 0
+      else
+        printf '%s@%s\\n' "$repo" "$digest"
+      fi
+      exit 0
+      ;;
+    *) exit 3 ;;
+  esac
+fi
 if has_arg pull "$@"; then
   if [ "\${GURACH_FAKE_DOCKER_MODE:-}" = fail_pull ]; then
     echo "Error response from daemon: Get https://registry-1.invalid/v2/: dial tcp: i/o timeout" >&2
@@ -124,7 +182,7 @@ async function createSandbox(name) {
   return { base, home, bin, dockerState, fakeDocker, state };
 }
 
-async function copyPackage(destination, { release = true, images = null } = {}) {
+async function copyPackage(destination, { release = true, images = null, manifest = null } = {}) {
   await mkdir(path.join(destination, 'deploy'), { recursive: true });
   await mkdir(path.join(destination, 'docker', 'mongo'), { recursive: true });
   for (const relative of [
@@ -132,19 +190,19 @@ async function copyPackage(destination, { release = true, images = null } = {}) 
     'install.ps1',
     'install.cmd',
     'deploy/compose.yml',
+    'deploy/compose.build.yml',
     'deploy/mongo-ready.js',
     'deploy/setup.mjs',
+    'deploy/base-images.env',
+    'deploy/check-image-refs.sh',
     'docker/mongo/entrypoint.sh',
     'docker/mongo/01-create-app-user.js',
   ]) {
     await copyFile(path.join(root, relative), path.join(destination, relative));
   }
   if (release) {
-    const content = images ?? [
-      'GURACH_API_IMAGE=ghcr.io/example/gurach-api@sha256:' + 'a'.repeat(64),
-      'GURACH_CLIENT_IMAGE=ghcr.io/example/gurach-client@sha256:' + 'b'.repeat(64),
-    ].join('\n') + '\n';
-    await writeFile(path.join(destination, 'deploy', 'images.env'), content, { mode: 0o644 });
+    await writeFile(path.join(destination, 'deploy', 'images.env'), images ?? releaseEnv(), { mode: 0o644 });
+    await writeFile(path.join(destination, 'deploy', 'release-manifest.json'), manifest ?? releaseManifest(), { mode: 0o644 });
   } else {
     await copyFile(path.join(root, '.node-version'), path.join(destination, '.node-version'));
   }
@@ -268,10 +326,14 @@ await test('static-installer-contracts', async () => {
   assert.ok(sh.includes('--wait --wait-timeout 180'), 'Linux compose wait flags missing');
   assert.ok(sh.includes('GURACH_FIELD_KEYRING_B64') && sh.includes('validate_keyring_value'), 'Linux keyring validation/migration missing');
   assert.ok(sh.includes('Upgrade an existing installation'), 'Linux legacy keyring append missing');
+  assert.ok(sh.includes('check-image-refs.sh') && sh.includes('verify_pulled_image'), 'Linux digest enforcement missing');
+  assert.ok(sh.includes('GURACH_NODE_IMAGE') && sh.includes('GURACH_MONGO_IMAGE'), 'Linux pinned base image env missing');
   assert.ok(ps.includes('function Protect-PrivatePath'), 'Windows ACL hardening missing');
   assert.ok(ps.includes('function Assert-InstallEnv'), 'Windows install.env validation missing');
   assert.ok(ps.includes('function Assert-KeyringValue') && ps.includes('function Ensure-FieldKeyring'), 'Windows keyring validation/migration missing');
   assert.ok(ps.includes('function Assert-ImagesEnv'), 'Windows images.env validation missing');
+  assert.ok(ps.includes('function Assert-PinnedImageRef') && ps.includes('function Assert-ReleaseManifest') && ps.includes('function Assert-PulledImageDigest'), 'Windows digest enforcement missing');
+  assert.ok(ps.includes('GURACH_NODE_IMAGE') && ps.includes('GURACH_MONGO_IMAGE'), 'Windows pinned base image env missing');
   assert.ok(ps.includes('images.env.pending'), 'Windows atomic images.env staging missing');
   assert.ok(ps.includes('Length -eq 0'), 'Windows empty install.env regeneration missing');
   assert.ok(ps.includes('Could not download Gurach images'), 'Windows pull diagnostic missing');
@@ -309,7 +371,7 @@ await test('compose-config-isolation', async () => {
     'GURACH_WEB_PORT=33123',
     'GURACH_API_PORT=55123',
   ].join('\n') + '\n', { mode: 0o600 });
-  await writeFile(imagesFile, 'GURACH_NODE_VERSION=24.21.0\n', { mode: 0o600 });
+  await writeFile(imagesFile, sourceEnvText(), { mode: 0o600 });
 
   for (const extra of [[], ['-f', path.join(root, 'deploy', 'compose.build.yml')]]) {
     const result = run('docker', [
@@ -336,6 +398,9 @@ await test('compose-config-isolation', async () => {
     assert.equal(config.services.client.environment.FIELD_ENCRYPTION_KEYRING_BASE64, undefined);
     if (extra.length) {
       assert.ok(config.services.api.build && config.services.client.build, 'build override missing');
+      assert.equal(config.services.api.build.args.NODE_IMAGE, NODE_IMAGE);
+      assert.equal(config.services.client.build.args.NODE_IMAGE, NODE_IMAGE);
+      assert.equal(config.services.api.build.args.SOURCE_REVISION, 'source');
     }
   }
   return 'base and build overlays valid, both ports loopback-only, named volumes isolated';
@@ -376,8 +441,9 @@ await test('linux-release-clean-install', async () => {
   }
   const calls = await readCalls(sandbox);
   assert.ok(calls.some((line) => line.includes(' pull mongodb api client')), 'pull call missing');
+  assert.ok(calls.some((line) => line.includes(' image inspect ')), 'digest inspection missing');
   assert.ok(calls.some((line) => line.includes(' up -d --wait --wait-timeout 180')), 'up call missing');
-  return 'state 0700, secrets 0600, payload copied, release pull + up, no secret output';
+  return 'state 0700, secrets 0600, payload copied, release pull + digest verify + up, no secret output';
 });
 
 await test('linux-repeat-permissions-and-ports', async () => {
@@ -517,9 +583,9 @@ await test('linux-pull-failure-and-retry', async () => {
   const imagesBefore = await readFile(imagesFile, 'utf8');
   const callsBefore = await readCalls(sandbox);
 
-  const imagesUpdate = 'GURACH_API_IMAGE=ghcr.io/example/gurach-api@sha256:' + 'c'.repeat(64) + '\n' +
-    'GURACH_CLIENT_IMAGE=ghcr.io/example/gurach-client@sha256:' + 'd'.repeat(64) + '\n';
+  const imagesUpdate = releaseEnv(UPDATED_API_IMAGE, UPDATED_CLIENT_IMAGE);
   await writeFile(path.join(pkg, 'deploy', 'images.env'), imagesUpdate, { mode: 0o644 });
+  await writeFile(path.join(pkg, 'deploy', 'release-manifest.json'), releaseManifest(UPDATED_API_IMAGE, UPDATED_CLIENT_IMAGE), { mode: 0o644 });
   const failed = runInstall(pkg, sandbox, { mode: 'fail_pull' });
   assert.notEqual(failed.status, 0);
   assert.match(failed.stderr, /Could not download Gurach images\. Check network access and free disk space/);
@@ -552,12 +618,46 @@ await test('linux-source-build-and-build-failure', async () => {
 
   const success = runInstall(pkg, sandbox);
   assert.equal(success.status, 0, success.stderr);
-  assert.equal(await readFile(path.join(sandbox.state, 'images.env'), 'utf8'), 'GURACH_NODE_VERSION=24.21.0\n');
+  assert.equal(await readFile(path.join(sandbox.state, 'images.env'), 'utf8'), sourceEnvText());
   const calls = await readCalls(sandbox);
   assert.ok(calls.some((line) => line.includes(' build api client')));
   assert.ok(calls.some((line) => line.includes(' -f ') && line.includes('compose.build.yml')));
   assert.ok(!calls.some((line) => line.includes(' pull ')), 'source build unexpectedly pulled');
-  return 'source build uses node version and build override; failed build is replaceable';
+  return 'source build uses pinned base images and build override; failed build is replaceable';
+});
+
+await test('linux-release-digest-refusal', async () => {
+  const sandbox = await sandboxFor('digest');
+  const pkg = path.join(sandbox.base, 'package');
+  await copyPackage(pkg, { release: true });
+  const imagesFile = path.join(sandbox.state, 'images.env');
+
+  await writeFile(path.join(pkg, 'deploy', 'images.env'), releaseEnv('ghcr.io/example/gurach-api:latest'), { mode: 0o644 });
+  await writeFile(path.join(pkg, 'deploy', 'release-manifest.json'), releaseManifest('ghcr.io/example/gurach-api:latest'), { mode: 0o644 });
+  const tagOnly = runInstall(pkg, sandbox);
+  assert.notEqual(tagOnly.status, 0, 'tag-only image reference accepted');
+  assert.match(tagOnly.stderr, /Refusing unpinned image/);
+  assert.ok(!(await exists(imagesFile)), 'tag-only reference committed images.env');
+  assert.ok(!(await readCalls(sandbox)).some((line) => line.includes(' pull ')), 'tag-only reference reached docker pull');
+
+  await writeFile(path.join(pkg, 'deploy', 'images.env'), releaseEnv(), { mode: 0o644 });
+  await writeFile(path.join(pkg, 'deploy', 'release-manifest.json'), releaseManifest(UPDATED_API_IMAGE), { mode: 0o644 });
+  const mismatch = runInstall(pkg, sandbox);
+  assert.notEqual(mismatch.status, 0, 'manifest digest mismatch accepted');
+  assert.match(mismatch.stderr, /does not match release manifest/);
+  assert.ok(!(await exists(imagesFile)), 'manifest mismatch committed images.env');
+  assert.ok(!(await readCalls(sandbox)).some((line) => line.includes(' pull ')), 'manifest mismatch reached docker pull');
+
+  await writeFile(path.join(pkg, 'deploy', 'images.env'), releaseEnv(), { mode: 0o644 });
+  await writeFile(path.join(pkg, 'deploy', 'release-manifest.json'), releaseManifest(), { mode: 0o644 });
+  const pulledMismatch = runInstall(pkg, sandbox, { mode: 'fail_digest' });
+  assert.notEqual(pulledMismatch.status, 0, 'pulled digest mismatch accepted');
+  assert.match(pulledMismatch.stderr, /pulled image digest does not match/);
+  assert.ok(!(await exists(imagesFile)), 'digest mismatch committed images.env');
+  const calls = await readCalls(sandbox);
+  assert.ok(calls.some((line) => line.includes(' image inspect ')), 'pulled digest was not checked');
+  assert.ok(!calls.some((line) => line.includes(' up ')), 'up ran after digest mismatch');
+  return 'tag-only ref, manifest mismatch and pulled digest mismatch refuse before up/commit';
 });
 
 await test('linux-up-failure-diagnostics-and-retry', async () => {

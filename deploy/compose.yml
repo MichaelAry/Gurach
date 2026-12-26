@@ -1,7 +1,7 @@
 name: gurach
 services:
   mongodb:
-    image: mongo@sha256:0f64db83d5926400d1cbcbaf35fbf2b0dfa6a4eaa71e04a26481a38cd803b27b
+    image: ${GURACH_MONGO_IMAGE:-mongo@sha256:0f64db83d5926400d1cbcbaf35fbf2b0dfa6a4eaa71e04a26481a38cd803b27b}
     restart: unless-stopped
     entrypoint:
       - /bin/bash

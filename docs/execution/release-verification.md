@@ -55,8 +55,8 @@
 
 ### Совместимость с PROD-02 и PROD-24
 
-- **PROD-02.** Изменения provenance, SBOM и digest в существующей задаче `release` остаются отдельными. Наш блок не меняет её шаги, кроме строки `needs: release-gate`; маркеры блока позволяют слить изменения отдельно. После получения `package/deploy/images.env` шаг PROD-02 может передать его в `node scripts/release-gate.mjs ... --built-images-env package/deploy/images.env`, чтобы собранные digest точно совпали с одобренной записью. Публичные образы в этой задаче не собирались и не публиковались.
-- **PROD-24.** Задача `install-release.yml` упаковывает установщики и передаёт `--require-installer`. Поэтому реальный выпуск установщика остаётся заблокирован, пока PROD-24 не получит протоколы чистых Windows 11 и Ubuntu 24.04 с systemd и не будет закрыта; локальная проверка установщиков (`node scripts/verify-installers.mjs`) сохранена и проходит с ожидаемым `SKIP` для PowerShell. Запись решения с `installer.included: false` допустима для отдельного веб-выпуска без установщиков, но текущий installer-workflow намеренно требует установщик.
+- **PROD-02.** Изменения provenance, SBOM и digest в существующей задаче `release` объединены с этим блоком. Шлюз `release-gate` остаётся до сборки и не получает `--built-images-env` (иначе возникло бы циклическое требование digest до сборки); после сборки и публикации образов задача `release` генерирует CycloneDX SBOM и `release-manifest.json`, проверяет digest/SBOM/SBOM-манифест, создаёт attestations, проверяет их через `gh attestation verify` и только затем упаковывает и публикует архив. Реальные attestations, защищённое окружение `release` и откат из registry не проверялись и остаются `blocked`.
+- **PROD-24.** Задача `install-release.yml` упаковывает установщики и передаёт `--require-installer`. Поэтому реальный выпуск установщика остаётся заблокирован, пока PROD-24 не получит протоколы чистых Windows 11 и Ubuntu 24.04 с systemd и не будет закрыта; локальная проверка установщиков (`node scripts/verify-installers.mjs`) сохранена и проходит 15/15 при наличии `pwsh` (иначе явный `SKIP` разбора PowerShell). Запись решения с `installer.included: false` допустима для отдельного веб-выпуска без установщиков, но текущий installer-workflow намеренно требует установщик.
 
 ## Безопасная локальная проверка и репетиция отката
 
@@ -79,9 +79,9 @@ node scripts/release-stand.mjs
 
 | Что | Состояние на 26.12.2026 |
 |---|---|
-| `node scripts/verify-release.mjs` | 53/53 проверок прошли локально |
+| `node scripts/verify-release.mjs` | 53/53 проверок прошли локально (после объединения с PROD-02) |
 | `node scripts/release-stand.mjs` | 24 проверки в 3 сценариях прошли локально |
-| `node scripts/verify-installers.mjs` | 12 passed, 1 skipped (`pwsh`/`powershell` отсутствует) |
+| `node scripts/verify-installers.mjs` | 15/15 passed с локальным `pwsh 7.4.6`; без PowerShell разбор помечается `SKIP` |
 | Защищённое GitHub Environment и секреты | не настроены и не проверены; это действие владельца репозитория |
 | Реальный CI для SHA этой ревизии | не запускался; в локальном gate использованы фикстуры и тестовый API |
 | Реальные образы, digest, provenance и staging-артефакт | не собирались/не публиковались; PROD-02/PROD-25 на реальной инфраструктуре |

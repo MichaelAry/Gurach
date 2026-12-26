@@ -57,6 +57,15 @@ validate_keyring_value() {
     esac
 }
 
+validate_pinned_ref() {
+    _name=$1
+    _value=$2
+    if [ -z "$_value" ] || ! printf '%s\n' "$_value" | grep -Eq '^[^[:space:]@]+(:[^[:space:]@]+)?@sha256:[0-9a-f]{64}$'; then
+        printf 'Refusing unpinned or malformed image for %s: %s\n' "$_name" "$_value" >&2
+        exit 1
+    fi
+}
+
 validate_install_env() {
     for key in MONGO_KEY MONGO_ROOT_PASSWORD MONGO_APP_PASSWORD CACHE_SECRET INITIAL_PASSWORD; do
         value=$(env_value "$install_env" "GURACH_$key")
@@ -109,6 +118,20 @@ docker_cmd() {
     if [ "$docker_as_root" = yes ]; then admin docker --host unix:///var/run/docker.sock "$@"; else engine "$@"; fi
 }
 
+verify_pulled_image() {
+    _ref=$1
+    _digest=${_ref##*@}
+    _repo=${_ref%@*}
+    _last=${_repo##*/}
+    case "$_last" in *:*) _repo=${_repo%:*} ;; esac
+    _expected="${_repo}@${_digest}"
+    _found=$(docker_cmd image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$_ref" 2>/dev/null || true)
+    if ! printf '%s\n' "$_found" | grep -Fxq "$_expected"; then
+        printf 'Refusing to deploy %s: pulled image digest does not match %s\n' "$_ref" "$_expected" >&2
+        exit 1
+    fi
+}
+
 docker_as_root=no
 if ! engine info >/dev/null 2>&1 || ! engine compose version >/dev/null 2>&1; then
     if [ -S /var/run/docker.sock ] && engine compose version >/dev/null 2>&1 &&
@@ -147,6 +170,9 @@ docker_cmd compose version
 payload="$state/runtime"
 mkdir -p "$payload/deploy" "$payload/docker/mongo"
 cp "$source_dir/deploy/compose.yml" "$source_dir/deploy/mongo-ready.js" "$source_dir/deploy/setup.mjs" "$payload/deploy/"
+for extra in base-images.env release-manifest.json check-image-refs.sh; do
+    if [ -f "$source_dir/deploy/$extra" ]; then cp "$source_dir/deploy/$extra" "$payload/deploy/"; fi
+done
 cp "$source_dir/docker/mongo/"*.js "$source_dir/docker/mongo/"*.sh "$payload/docker/mongo/"
 # Bind-mounted scripts must be readable by the unprivileged container users.
 chmod 644 "$payload/deploy/"* "$payload/docker/mongo/"*
@@ -156,31 +182,42 @@ compose() {
 
 rm -f "$images_pending"
 if [ -f "$source_dir/deploy/images.env" ]; then
+    if [ ! -f "$source_dir/deploy/release-manifest.json" ]; then
+        printf 'Refusing release archive without deploy/release-manifest.json\n' >&2
+        exit 1
+    fi
+    sh "$source_dir/deploy/check-image-refs.sh" \
+        "$source_dir/deploy/images.env" \
+        "$source_dir/deploy/compose.yml" \
+        "$source_dir/deploy/release-manifest.json"
     cp "$source_dir/deploy/images.env" "$images_pending"
     chmod 600 "$images_pending"
-    for key in GURACH_API_IMAGE GURACH_CLIENT_IMAGE; do
+    for key in GURACH_API_IMAGE GURACH_CLIENT_IMAGE GURACH_MONGO_IMAGE; do
         value=$(env_value "$images_pending" "$key")
         if [ -z "$value" ]; then
             printf 'Missing %s in %s.\n' "$key" "$source_dir/deploy/images.env" >&2
             exit 1
         fi
+        validate_pinned_ref "$key" "$value"
     done
     if ! docker_cmd compose --env-file "$images_pending" --env-file "$install_env" \
         -f "$payload/deploy/compose.yml" pull mongodb api client; then
         printf 'Could not download Gurach images. Check network access and free disk space, then run the installer again. Existing data was not changed.\n' >&2
         exit 1
     fi
+    for key in GURACH_API_IMAGE GURACH_CLIENT_IMAGE GURACH_MONGO_IMAGE; do
+        verify_pulled_image "$(env_value "$images_pending" "$key")"
+    done
 else
-    if [ ! -s "$source_dir/.node-version" ]; then
-        printf 'Missing %s/.node-version for a source build.\n' "$source_dir" >&2
+    if [ ! -s "$source_dir/deploy/base-images.env" ]; then
+        printf 'Missing %s/deploy/base-images.env for a source build.\n' "$source_dir" >&2
         exit 1
     fi
-    node_version=$(tr -d '\r\n' < "$source_dir/.node-version")
-    if [ -z "$node_version" ]; then
-        printf 'Empty %s/.node-version for a source build.\n' "$source_dir" >&2
-        exit 1
-    fi
-    printf 'GURACH_NODE_VERSION=%s\n' "$node_version" > "$images_pending"
+    node_image=$(env_value "$source_dir/deploy/base-images.env" GURACH_NODE_IMAGE)
+    mongo_image=$(env_value "$source_dir/deploy/base-images.env" GURACH_MONGO_IMAGE)
+    validate_pinned_ref GURACH_NODE_IMAGE "$node_image"
+    validate_pinned_ref GURACH_MONGO_IMAGE "$mongo_image"
+    printf 'GURACH_NODE_IMAGE=%s\nGURACH_MONGO_IMAGE=%s\n' "$node_image" "$mongo_image" > "$images_pending"
     chmod 600 "$images_pending"
     if ! docker_cmd compose --env-file "$images_pending" --env-file "$install_env" \
         -f "$source_dir/deploy/compose.yml" -f "$source_dir/deploy/compose.build.yml" build api client; then
