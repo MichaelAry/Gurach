@@ -28,16 +28,13 @@
 
 ## Скриншоты
 
-Примеры состояний интерфейса описаны в [матрице визуальной приёмки](docs/design/warm-analog-editorial-acceptance.md). Обновление снимков для README запланировано в GUR-16.
+Снимки сделаны на тестовых данных в русской локали и светлой теме при ширине 1440 px: главная, каталог и редактор плейлистов. Примеры состояний интерфейса и правила съёмки описаны в [матрице визуальной приёмки](docs/design/warm-analog-editorial-acceptance.md), а сведения о снимках — в [docs/screenshots](docs/screenshots/README.md).
 
-<!--
-Когда изображения будут готовы, положите их в docs/screenshots/
-и вынесите ссылки ниже из комментария:
+![Главная страница Gurach](docs/screenshots/home.png)
 
-![Главная страница Gurach](docs/screenshots/home.webp)
-![Каталог и плеер Gurach](docs/screenshots/catalogue.webp)
-![Плейлисты Gurach](docs/screenshots/playlists.webp)
--->
+![Каталог и плеер Gurach](docs/screenshots/catalogue.png)
+
+![Плейлисты Gurach](docs/screenshots/playlists.png)
 
 ## Стек
 
@@ -102,6 +99,6 @@ API_URL=http://localhost:5000 APP_ORIGIN=http://localhost:3000 npm run dev --pre
 - [Руководство разработчика](docs/development.md) — настройки окружения, база, миграции, запуск проверок.
 - [Клиент](client/README.md) · [API](server/README.md) · [Проверки и CI](docs/development.md#проверки-и-ci)
 - [Лаборатория идей](docs/design/strange-music-lab.md) · [Промпты](docs/design/strange-music-agent-prompts.md) · [Тема плеера](docs/design/fullscreen-artwork-theme.md)
-- [Архитектура](docs/architecture-review.md) · [Исходная схема БД](DBScheme.png) · [Контракт OpenAPI](server/openapi.json)
+- [Архитектура](docs/architecture-review.md) · [Схема данных](docs/database-schema.md) · [Контракт OpenAPI](server/openapi.json)
 - [Главная](docs/implementation/home.md) · [Друзья](docs/execution/friends.md) · [Уведомления](docs/execution/notifications.md)
 - [Обработка аудио](docs/implementation/background-media.md) · [Управление регистрацией и аккаунтами](docs/implementation/controlled-registration.md) · [Локализация](docs/implementation/localization.md)
