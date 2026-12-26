@@ -47,6 +47,7 @@ const scenarios = [];
 const alertEnvelopes = [];
 const touchedContainers = [];
 let activeSecrets = [];
+let apiAuthHeader = null;
 let standState = null;
 let ownStandId = null;
 let ownStandCreatedByUs = false;
@@ -107,36 +108,44 @@ function sleep(ms) {
 
 async function httpRequest(url, { method = 'GET', headers = {}, body = undefined, timeoutMs = 2500 } = {}) {
   const started = performance.now();
-  try {
-    const response = await fetch(url, {
-      method,
-      headers: {
-        accept: 'application/json',
-        ...(body === undefined ? {} : { 'content-type': 'application/json' }),
-        ...headers,
-      },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      redirect: 'manual',
-      cache: 'no-store',
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    const text = await response.text();
-    let json = null;
-    try { json = JSON.parse(text); } catch { /* non-JSON is expected for some routes */ }
-    return {
-      reachable: true,
-      status: response.status,
-      text,
-      json,
-      contentType: response.headers.get('content-type') ?? '',
-      cacheControl: response.headers.get('cache-control') ?? '',
-      durationMs: round(performance.now() - started),
-    };
-  } catch (error) {
-    const code = error?.name === 'TimeoutError' ? 'timeout'
-      : error?.cause?.code ?? error?.code ?? 'network_error';
-    return { reachable: false, status: 0, error: code, text: '', json: null, durationMs: round(performance.now() - started) };
+  const retryableSocketError = (error) => ['UND_ERR_SOCKET', 'ECONNRESET', 'EPIPE'].includes(error?.cause?.code);
+  const attempts = ['GET', 'HEAD'].includes(method) ? 2 : 1;
+  let lastError = null;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      const response = await fetch(url, {
+        method,
+        headers: {
+          accept: 'application/json',
+          ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+          ...headers,
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        redirect: 'manual',
+        cache: 'no-store',
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      const text = await response.text();
+      let json = null;
+      try { json = JSON.parse(text); } catch { /* non-JSON is expected for some routes */ }
+      return {
+        reachable: true,
+        status: response.status,
+        text,
+        json,
+        contentType: response.headers.get('content-type') ?? '',
+        cacheControl: response.headers.get('cache-control') ?? '',
+        durationMs: round(performance.now() - started),
+      };
+    } catch (error) {
+      lastError = error;
+      if (attempt < attempts && retryableSocketError(error)) continue;
+      break;
+    }
   }
+  const code = lastError?.name === 'TimeoutError' ? 'timeout'
+    : lastError?.cause?.code ?? lastError?.code ?? 'network_error';
+  return { reachable: false, status: 0, error: code, text: '', json: null, durationMs: round(performance.now() - started) };
 }
 
 function statusSummary(response) {
@@ -207,21 +216,35 @@ function readMigrationRegistry() {
   return { file: relative, entries: symbols.length, symbols };
 }
 
-function readMongoImageFromStandCompose() {
+function readStandComposeServiceImages(serviceName, envValues) {
   const relative = 'deploy/stand/compose.yml';
   const lines = readFileSync(path.join(root, relative), 'utf8').split(/\r?\n/);
-  let inMongo = false;
+  let inService = false;
   let rawImage = null;
   for (const line of lines) {
-    if (/^  mongodb:\s*$/.test(line)) { inMongo = true; continue; }
-    if (inMongo && /^  [a-z0-9_-]+:\s*$/.test(line)) break;
-    if (!inMongo) continue;
+    if (new RegExp(`^  ${serviceName}:\\s*$`).test(line)) { inService = true; continue; }
+    if (inService && /^  [a-z0-9_-]+:\s*$/.test(line)) break;
+    if (!inService) continue;
     const match = /^\s{4}image:\s*(.+?)\s*$/.exec(line);
     if (match) { rawImage = match[1].replace(/^["']|["']$/g, ''); break; }
   }
-  if (!rawImage) throw new Error(`Cannot read mongodb.image from ${relative}`);
-  const fallback = /^\$\{[A-Z0-9_]+:-([^}]+)\}$/.exec(rawImage);
-  return { raw: rawImage, resolved: fallback ? fallback[1] : rawImage };
+  if (!rawImage) throw new Error(`Cannot read ${serviceName}.image from ${relative}`);
+  const placeholder = /^\$\{([A-Z][A-Z0-9_]*)(?::([?-])([^}]*))?\}$/.exec(rawImage);
+  if (!placeholder) return { raw: rawImage, resolved: rawImage, source: 'literal' };
+  const [, variable, operator, fallback = ''] = placeholder;
+  const fromEnv = envValues?.[variable];
+  if (fromEnv) return { raw: rawImage, resolved: fromEnv, source: `env:${variable}` };
+  if (operator === '-') return { raw: rawImage, resolved: fallback, source: `default:${variable}` };
+  throw new Error(`${relative} ${serviceName}.image requires ${variable} (${operator ?? 'required'}); cannot resolve pinned image`);
+}
+
+function readMongoImagesFromStandCompose(baseEnvValues) {
+  const mongo = readStandComposeServiceImages('mongodb', baseEnvValues);
+  const roles = readStandComposeServiceImages('roles', baseEnvValues);
+  if (mongo.resolved !== roles.resolved) {
+    throw new Error('deploy/stand/compose.yml mongodb and roles must use the same pinned MongoDB image');
+  }
+  return { raw: mongo.raw, resolved: mongo.resolved, rolesRaw: roles.raw, rolesResolved: roles.resolved };
 }
 
 function findLocalNodeImage(version) {
@@ -268,12 +291,16 @@ function resolveBaseImagePolicy() {
     mongoPolicyRef = baseEnv.GURACH_MONGO_IMAGE;
     policySource = 'deploy/base-images.env';
   }
-  const composeMongo = readMongoImageFromStandCompose();
+  let baseEnvValues = null;
+  if (baseEnvPresent) {
+    try { baseEnvValues = parseEnvFile(baseEnvPath); } catch { throw new Error('Cannot parse deploy/base-images.env'); }
+  }
+  const composeMongo = readMongoImagesFromStandCompose(baseEnvValues);
   if (!/^mongo@sha256:[0-9a-f]{64}$/.test(composeMongo.resolved)) {
-    throw new Error('deploy/stand/compose.yml mongodb image must be pinned by sha256 digest');
+    throw new Error('deploy/stand/compose.yml mongodb/roles image must be pinned by sha256 digest');
   }
   if (mongoPolicyRef && composeMongo.resolved !== mongoPolicyRef) {
-    throw new Error('deploy/stand/compose.yml mongodb digest does not match deploy/base-images.env GURACH_MONGO_IMAGE');
+    throw new Error('deploy/stand/compose.yml mongodb/roles digest does not match deploy/base-images.env GURACH_MONGO_IMAGE');
   }
   if (!mongoPolicyRef) mongoPolicyRef = composeMongo.resolved;
 
@@ -342,6 +369,9 @@ function resolveBaseImagePolicy() {
     nodeBuildRef,
     nodeBuildDigestPinned: nodeBuildDigestPinned || nodeBuildRef.includes('@sha256:'),
     mongoPolicyRef,
+    mongoComposeImageRaw: composeMongo.raw,
+    mongoComposeResolved: composeMongo.resolved,
+    mongoRolesComposeImageRaw: composeMongo.rolesRaw,
     mongoComposeMatchesPolicy: composeMongo.resolved === mongoPolicyRef,
     localPinnedImages: {
       node: nodeBuildDigestPinned,
@@ -434,7 +464,7 @@ function readState() {
 
 function ownedContainer(service) {
   assertOwnIdentityUnchanged();
-  const roles = { api: 'api', mongodb: 'database', client: 'web', setup: 'setup' };
+  const roles = { api: 'api', mongodb: 'database', client: 'web', setup: 'setup', roles: 'roles' };
   const expectedRole = roles[service];
   assert.ok(expectedRole, `unexpected service ${service}`);
   const listed = run('docker', ['ps', '-aq', '--filter', `label=com.docker.compose.project=${standState.project}`], { timeoutMs: 30_000 });
@@ -644,16 +674,18 @@ async function loginAndSeed() {
 async function probeData(seed) {
   const api = await apiBase();
   const web = await webBase();
+  const apiHeaders = apiAuthHeader ?? {};
+  const authed = { ...apiHeaders, ...seed.authHeader };
   const [apiLive, apiReady, webLive, webReady, webHome, track, me, favorites, finding] = await Promise.all([
-    httpRequest(`${api}/health/live`, { timeoutMs: 3000 }),
-    httpRequest(`${api}/health/ready`, { timeoutMs: 4000 }),
+    httpRequest(`${api}/health/live`, { headers: apiHeaders, timeoutMs: 3000 }),
+    httpRequest(`${api}/health/ready`, { headers: apiHeaders, timeoutMs: 4000 }),
     httpRequest(`${web}/health/live`, { timeoutMs: 3000 }),
     httpRequest(`${web}/health/ready`, { timeoutMs: 5000 }),
     httpRequest(`${web}/`, { timeoutMs: 5000 }),
-    httpRequest(`${api}/tracks/${seed.trackId}`, { timeoutMs: 4000 }),
-    httpRequest(`${api}/auth/me`, { headers: seed.authHeader, timeoutMs: 4000 }),
-    httpRequest(`${api}/account/favorite-ids`, { headers: seed.authHeader, timeoutMs: 4000 }),
-    httpRequest(`${api}/account/music-findings/${seed.userId}/${seed.trackId}`, { headers: seed.authHeader, timeoutMs: 4000 }),
+    httpRequest(`${api}/tracks/${seed.trackId}`, { headers: apiHeaders, timeoutMs: 4000 }),
+    httpRequest(`${api}/auth/me`, { headers: authed, timeoutMs: 4000 }),
+    httpRequest(`${api}/account/favorite-ids`, { headers: authed, timeoutMs: 4000 }),
+    httpRequest(`${api}/account/music-findings/${seed.userId}/${seed.trackId}`, { headers: authed, timeoutMs: 4000 }),
   ]);
   let mongo = { available: false };
   try {
@@ -710,12 +742,12 @@ async function probeData(seed) {
 function assertHealthy(summary, label) {
   for (const [section, value] of Object.entries(summary)) {
     if (section === 'mongo') {
-      assert.equal(value.ok, true, `${label}: Mongo synthetic data check failed`);
+      assert.equal(value.ok, true, `${label}: Mongo synthetic data check failed (${JSON.stringify(value)})`);
     } else if (typeof value === 'object' && value && Object.hasOwn(value, 'ok')) {
-      assert.equal(value.ok, true, `${label}: ${section} check failed`);
+      assert.equal(value.ok, true, `${label}: ${section} check failed (${JSON.stringify(value)})`);
     } else {
       for (const [key, check] of Object.entries(value)) {
-        assert.equal(check.ok, true, `${label}: ${section}.${key} check failed`);
+        assert.equal(check.ok, true, `${label}: ${section}.${key} check failed (${JSON.stringify(check)})`);
       }
     }
   }
@@ -731,9 +763,10 @@ async function waitForHealthy({ timeoutMs = 90_000, label = 'healthy baseline' }
   return waitUntil(async () => {
     const api = await apiBase();
     const web = await webBase();
+    const headers = apiAuthHeader ?? {};
     const [apiLive, apiReady, webLive, webReady] = await Promise.all([
-      httpRequest(`${api}/health/live`, { timeoutMs: 2500 }),
-      httpRequest(`${api}/health/ready`, { timeoutMs: 3500 }),
+      httpRequest(`${api}/health/live`, { headers, timeoutMs: 2500 }),
+      httpRequest(`${api}/health/ready`, { headers, timeoutMs: 3500 }),
       httpRequest(`${web}/health/live`, { timeoutMs: 2500 }),
       httpRequest(`${web}/health/ready`, { timeoutMs: 3500 }),
     ]);
@@ -741,7 +774,7 @@ async function waitForHealthy({ timeoutMs = 90_000, label = 'healthy baseline' }
       ok: healthOk(apiLive) && healthOk(apiReady) && healthOk(webLive) && healthOk(webReady),
       detail: { apiLive: statusSummary(apiLive), apiReady: statusSummary(apiReady), webLive: statusSummary(webLive), webReady: statusSummary(webReady) },
     };
-  }, { timeoutMs, intervalMs: 200, label });
+  }, { timeoutMs, intervalMs: 400, label });
 }
 
 async function waitForContainerHealthy(service, timeoutMs = 30_000) {
@@ -774,11 +807,11 @@ async function scenarioApiStop(seed, contract) {
   const apiDown = await waitUntil(async () => {
     const response = await httpRequest(`${api}/health/ready`, { timeoutMs: 2500 });
     return { ok: !response.reachable, detail: statusSummary(response) };
-  }, { timeoutMs: 20_000, intervalMs: 100, label: 'API failure observation' });
+  }, { timeoutMs: 20_000, intervalMs: 250, label: 'API failure observation' });
   const webReadyDown = await waitUntil(async () => {
     const response = await httpRequest(`${web}/health/ready`, { timeoutMs: 3500 });
     return { ok: response.status !== 200, detail: statusSummary(response) };
-  }, { timeoutMs: 15_000, intervalMs: 100, label: 'web readiness failure observation' });
+  }, { timeoutMs: 15_000, intervalMs: 250, label: 'web readiness failure observation' });
   assert.equal(apiDown.ok, true, apiDown.error);
   assert.equal(webReadyDown.ok, true, webReadyDown.error);
   const failureObservedAt = new Date().toISOString();
@@ -839,7 +872,10 @@ async function scenarioMongoStop(seed, contract) {
   const web = await webBase();
   const failure = await waitUntil(async () => {
     const [apiLive, apiReady, webReady] = await Promise.all([
-      httpRequest(`${api}/health/live`, { timeoutMs: 2000 }),
+      // The global throttler falls back to process-local storage after the
+      // bounded Mongo selection timeout (~10s), so liveness can still be 200
+      // during a Mongo outage but may take longer than a healthy round-trip.
+      httpRequest(`${api}/health/live`, { timeoutMs: 15_000 }),
       httpRequest(`${api}/health/ready`, { timeoutMs: 3500 }),
       httpRequest(`${web}/health/ready`, { timeoutMs: 3500 }),
     ]);
@@ -847,13 +883,13 @@ async function scenarioMongoStop(seed, contract) {
       ok: healthOk(apiLive) && !healthOk(apiReady) && !healthOk(webReady),
       detail: { apiLive: statusSummary(apiLive), apiReady: statusSummary(apiReady), webReady: statusSummary(webReady) },
     };
-  }, { timeoutMs: 30_000, intervalMs: 200, label: 'Mongo outage observation' });
-  assert.equal(failure.ok, true, failure.error);
+  }, { timeoutMs: 45_000, intervalMs: 200, label: 'Mongo outage observation' });
+  if (!failure.ok) throw new Error(`${failure.error}; last=${JSON.stringify(failure.detail)}; api=${JSON.stringify(containerStatus('api'))}; mongo=${JSON.stringify(containerStatus('mongodb'))}`);
   const failureObservedAt = new Date().toISOString();
   const failureObservedMs = round(performance.now() - t0);
   const duringFailure = {
     detail: failure.detail,
-    apiLive: statusSummary(await httpRequest(`${api}/health/live`, { timeoutMs: 2000 })),
+    apiLive: statusSummary(await httpRequest(`${api}/health/live`, { timeoutMs: 15_000 })),
     apiReady: statusSummary(await httpRequest(`${api}/health/ready`, { timeoutMs: 3000 })),
     webLive: statusSummary(await httpRequest(`${web}/health/live`, { timeoutMs: 2000 })),
     webReady: statusSummary(await httpRequest(`${web}/health/ready`, { timeoutMs: 3000 })),
@@ -922,7 +958,7 @@ async function scenarioCombinedStop(seed, contract) {
       ok: healthOk(webLive) && !healthOk(webReady) && !apiReady.reachable,
       detail: { webLive: statusSummary(webLive), webReady: statusSummary(webReady), apiReady: statusSummary(apiReady) },
     };
-  }, { timeoutMs: 20_000, intervalMs: 150, label: 'combined Mongo/API outage observation' });
+  }, { timeoutMs: 20_000, intervalMs: 250, label: 'combined Mongo/API outage observation' });
   assert.equal(combinedDown.ok, true, combinedDown.error);
   const failureObservedAt = new Date().toISOString();
   const failureObservedMs = round(performance.now() - t0);
@@ -1048,13 +1084,17 @@ async function main() {
 
   const seed = await loginAndSeed();
   activeSecrets.push(seed.token);
+  apiAuthHeader = seed.authHeader;
   const baselineProbe = await probeData(seed);
   assertHealthy(baselineProbe.summary, 'baseline');
   seed.baselineSummary = baselineProbe.summary;
+  const rolesContainer = ownedContainer('roles');
+  assert.equal(rolesContainer.status, 'exited', 'roles bootstrap should complete before drills');
   const baselineContainerIds = {
     api: ownedContainer('api').id.slice(0, 12),
     mongodb: ownedContainer('mongodb').id.slice(0, 12),
     client: ownedContainer('client').id.slice(0, 12),
+    roles: rolesContainer.id.slice(0, 12),
   };
   log(`baseline synthetic data verified (track ${seed.trackId.slice(0, 8)}…, session, favorite, encrypted note)`);
 
@@ -1068,6 +1108,9 @@ async function main() {
   scenarios.push(...results);
 
   assertOwnIdentityUnchanged();
+  const rolesAfter = ownedContainer('roles');
+  assert.equal(rolesAfter.id.slice(0, 12), baselineContainerIds.roles, 'own roles container changed during drills');
+  assert.equal(rolesAfter.status, 'exited', 'own roles container stopped being completed');
   const envAfter = readFileSync(standState.envFile, 'utf8');
   assert.equal(sha256(envAfter), seed.envHash, 'stand.env changed during drill');
   const verifyAfter = runNode('scripts/stand.mjs', ['verify', '--name', standName, '--json'], { timeoutMs: 120_000, allowFailure: true });
@@ -1102,6 +1145,7 @@ async function main() {
       envFileMode: statSync(standState.envFile).mode & 0o777,
       envUnchanged: true,
       containerIds: baselineContainerIds,
+      rolesBootstrapUnchanged: true,
     },
     migrations: {
       registryFile: migrationRegistry.file,
@@ -1117,6 +1161,9 @@ async function main() {
       nodeBuildRef: baseImagePolicy.nodeBuildRef,
       nodeBuildDigestPinned: baseImagePolicy.nodeBuildDigestPinned,
       mongoPolicyRef: baseImagePolicy.mongoPolicyRef,
+      mongoComposeImageRaw: baseImagePolicy.mongoComposeImageRaw,
+      mongoComposeResolved: baseImagePolicy.mongoComposeResolved,
+      mongoRolesComposeImageRaw: baseImagePolicy.mongoRolesComposeImageRaw,
       mongoComposeMatchesPolicy: baseImagePolicy.mongoComposeMatchesPolicy,
       localPinnedImages: baseImagePolicy.localPinnedImages,
       nodeTagCreatedTemporarily: baseImagePolicy.nodeTagCreatedTemporarily,
