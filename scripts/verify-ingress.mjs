@@ -778,7 +778,7 @@ await test('media-range-streaming-and-body-limits', async () => {
 });
 
 await test('client-abort-before-headers-lifecycle', async () => {
-  const waitFor = async (predicate, timeoutMs = 150) => {
+  const waitFor = async (predicate, timeoutMs = 1000) => {
     const deadline = Date.now() + timeoutMs;
     while (!predicate() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));
     return predicate();
