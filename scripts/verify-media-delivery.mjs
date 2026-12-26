@@ -615,6 +615,38 @@ async function main() {
   const adminId = loginBody.user.id;
   secretsToRedact.push(authToken);
 
+  // PROD-08 requires personal MFA enrollment and fresh confirmation before
+  // operator moderation. Enroll the synthetic admin, then use one-time
+  // recovery codes to request fresh confirmation tokens per dangerous action.
+  const setupMfa = await apiRequest('POST', '/auth/mfa/setup', {
+    token: authToken, json: true, body: { password: adminPassword },
+  });
+  assert.equal(setupMfa.status, 200, `MFA setup failed: ${setupMfa.status} ${setupMfa.text}`);
+  const mfaSecret = JSON.parse(setupMfa.text).secret;
+  secretsToRedact.push(mfaSecret);
+  const { totpCode } = await import(pathToFileURL(path.join(serverDir, 'dist/auth/mfa.service.js')).href);
+  const enableMfa = await apiRequest('POST', '/auth/mfa/enable', {
+    token: authToken, json: true, body: { code: totpCode(mfaSecret, Math.floor(Date.now() / 30_000)) },
+  });
+  assert.equal(enableMfa.status, 200, `MFA enrollment failed: ${enableMfa.status} ${enableMfa.text}`);
+  const enabledMfa = JSON.parse(enableMfa.text);
+  assert.equal(enabledMfa.mfaEnabled, true);
+  const adminRecoveryCodes = enabledMfa.recoveryCodes;
+  assert.ok(Array.isArray(adminRecoveryCodes) && adminRecoveryCodes.length >= 4);
+  secretsToRedact.push(...adminRecoveryCodes);
+  let recoveryCodeIndex = 0;
+  async function adminConfirmation() {
+    const code = adminRecoveryCodes[recoveryCodeIndex++];
+    assert.ok(code, 'synthetic admin recovery code available');
+    const confirmed = await apiRequest('POST', '/auth/confirm', {
+      token: authToken, json: true, body: { password: adminPassword, code },
+    });
+    assert.equal(confirmed.status, 200, `admin confirmation failed: ${confirmed.status} ${confirmed.text}`);
+    const confirmationToken = JSON.parse(confirmed.text).confirmationToken;
+    secretsToRedact.push(confirmationToken);
+    return { 'x-gurach-confirm': confirmationToken };
+  }
+
   // Insert a synthetic legacy active track with an old WAV format and JPEG cover.
   const legacyAudioName = `${randomUUID()}.wav`;
   const legacyPictureName = `${randomUUID()}.jpg`;
@@ -757,6 +789,7 @@ async function main() {
     assert.equal(firstResponse.headers['content-range'], `bytes 0-${rangeEnd}/${legacyAudioBytes.length}`);
     const unpublish = await apiRequest('POST', `/tracks/${legacyTrackId.toHexString()}/unpublish`, {
       token: authToken,
+      headers: await adminConfirmation(),
       json: true,
       body: { reason: 'PROD-16 synthetic moderation drill' },
     });
@@ -974,7 +1007,9 @@ async function main() {
         mediaPath: uploaded.audioPath,
         expectedBytes: readFileSync(uploaded.publicAudio),
         triggerDeletion: async () => {
-          const deletion = await apiRequest('DELETE', `/tracks/${uploaded.trackId}`, { token: authToken });
+          const deletion = await apiRequest('DELETE', `/tracks/${uploaded.trackId}`, {
+            token: authToken, headers: await adminConfirmation(),
+          });
           assert.equal(deletion.status, 202, `delete failed: ${deletion.status} ${deletion.text}`);
           return deletion;
         },
@@ -997,7 +1032,9 @@ async function main() {
     const recordBefore = await db.collection('tracks').findOne({ _id: new ObjectId(uploaded.trackId) });
     assert.ok(recordBefore, 'uploaded track missing');
     if (recordBefore.lifecycle === 'active') {
-      const deletion = await apiRequest('DELETE', `/tracks/${uploaded.trackId}`, { token: authToken });
+      const deletion = await apiRequest('DELETE', `/tracks/${uploaded.trackId}`, {
+        token: authToken, headers: await adminConfirmation(),
+      });
       assert.equal(deletion.status, 202, `delete failed: ${deletion.status} ${deletion.text}`);
     }
     const immediateHead = await proxyRequest('HEAD', uploaded.audioPath);
