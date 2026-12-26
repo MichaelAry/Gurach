@@ -27,9 +27,10 @@ beforeAll(async () => {
     await db.collection('sessions').insertOne({ userId: actor.id, tokenHash: createHash('sha256').update(actor.token).digest('hex'), expiresAt: new Date(Date.now() + 600000), revokedAt: null });
   }
   await db.collection('tracks').insertMany([
-    { _id: trackId, name: 'owned', lifecycle: 'active', ownerId: actors[0].id },
+    { _id: trackId, name: 'owned', lifecycle: 'active', ownerId: actors[0].id, audio: 'fixture.mp3' },
     { _id: legacyId, name: 'legacy', lifecycle: 'active' },
   ]);
+  await db.collection('queues').createIndex({ userId: 1 }, { unique: true, name: 'queue_user_unique' });
 });
 afterAll(async () => {
   await db.collection('queues').deleteMany({ userId: { $in: actors.map((a) => a.id) } });
@@ -72,37 +73,93 @@ it('derives comment identity and denies a different user even when that user own
   await request(app.getHttpServer()).delete(`/comments/${commentId}`).auth(actors[0].token, { type: 'bearer' }).expect(403);
   await request(app.getHttpServer()).delete(`/comments/${commentId}`).auth(actors[1].token, { type: 'bearer' }).expect(200);
 });
-it('isolates queues, resolves duplicates and serializes initial and capacity-edge writes', async () => {
-  await db.collection('queues').createIndex({ userId: 1 }, { unique: true, name: 'queue_user_unique' });
-  await db.collection('tracks').updateOne({ _id: trackId }, { $set: { audio: 'fixture.mp3' } });
-  const call = (method: 'get' | 'put', actor = 0) => request(app.getHttpServer())[method]('/queue').auth(actors[actor].token, { type: 'bearer' });
+function callQueue(method: 'get' | 'put', actor = 0) {
+  return request(app.getHttpServer())[method]('/queue').auth(actors[actor].token, { type: 'bearer' });
+}
+
+it('persists revision 1 when the first GET has no playable catalogue tracks', async () => {
   await request(app.getHttpServer()).get('/queue').expect(401);
-  expect((await call('get').expect(200)).body).toMatchObject({ revision: 0, entries: [], updatedAt: null, capacity: 100 });
+  await db.collection('tracks').updateOne({ _id: trackId }, { $unset: { audio: '' } });
+  try {
+    const empty = await callQueue('get', 2).expect(200).expect('Cache-Control', 'private, no-store');
+    expect(empty.body).toEqual({ revision: 1, entries: [], updatedAt: expect.any(String), capacity: 100 });
+    expect(await db.collection('queues').findOne({ userId: actors[2].id })).toMatchObject({ revision: 1, entries: [] });
+    expect((await callQueue('get', 2).expect(200)).body).toEqual(empty.body);
+  } finally {
+    await db.collection('tracks').updateOne({ _id: trackId }, { $set: { audio: 'fixture.mp3' } });
+  }
+  expect((await callQueue('get', 2).expect(200)).body).toMatchObject({ revision: 1, entries: [] });
+});
+
+it('gives concurrent initial GETs the same automatic queue and preserves it when cleared', async () => {
+  const playable = Array.from({ length: 51 }, (_, index) => ({
+    _id: new ObjectId(), name: `Starter track ${index}`, lifecycle: 'active', audio: 'fixture.mp3',
+  }));
+  const deleted = { _id: new ObjectId(), name: 'Deleted starter track', lifecycle: 'deleted', audio: 'fixture.mp3' };
+  await db.collection('tracks').insertMany([...playable, deleted]);
+  try {
+    const [first, second] = await Promise.all([callQueue('get', 1).expect(200), callQueue('get', 1).expect(200)]);
+    expect(first.body).toMatchObject({ revision: 1, updatedAt: expect.any(String), capacity: 100 });
+    expect(first.body.entries).toHaveLength(50);
+    const playableIds = new Set([trackId, ...playable.map(({ _id }) => _id)].map(String));
+    const entries = first.body.entries as { entryId: string; trackId: string; source: string; availability: string }[];
+    expect(new Set(entries.map(({ entryId }) => entryId)).size).toBe(50);
+    expect(new Set(entries.map(({ trackId }) => trackId)).size).toBe(50);
+    for (const entry of entries) {
+      expect(entry).toMatchObject({ source: 'automatic', availability: 'playable' });
+      expect(playableIds.has(entry.trackId)).toBe(true);
+    }
+    expect(second.body).toEqual(first.body);
+    expect((await callQueue('get', 1).expect(200)).body).toEqual(first.body);
+    expect(await db.collection('queues').countDocuments({ userId: actors[1].id })).toBe(1);
+
+    await callQueue('put', 1).send({ expectedRevision: 0, mutationId: randomUUID(), entries: [] }).expect(409);
+    const cleared = await callQueue('put', 1).send({ expectedRevision: 1, mutationId: randomUUID(), entries: [] }).expect(200);
+    expect(cleared.body).toMatchObject({ revision: 2, entries: [] });
+    expect((await callQueue('get', 1).expect(200)).body).toEqual(cleared.body);
+  } finally {
+    await db.collection('tracks').deleteMany({ _id: { $in: [...playable, deleted].map(({ _id }) => _id) } });
+  }
+});
+
+it('isolates queues, resolves duplicates and serializes initial PUTs without GET and capacity-edge writes', async () => {
+  expect(await db.collection('queues').countDocuments({ userId: actors[0].id })).toBe(0);
   const entries = Array.from({ length: 99 }, () => ({ entryId: randomUUID(), trackId: String(trackId) }));
   const firstWrites = [0, 1].map(() => ({ expectedRevision: 0, mutationId: randomUUID(), entries }));
-  const first = await Promise.all(firstWrites.map((body) => call('put').send(body)));
+  const first = await Promise.all(firstWrites.map((body) => callQueue('put').send(body)));
   expect(first.map((r) => r.status).sort((a, b) => a - b)).toEqual([200, 409]);
   const winner = first.findIndex((r) => r.status === 200);
-  expect((await call('put').send(firstWrites[winner]).expect(200)).body.revision).toBe(1);
-  await call('put').send({ ...firstWrites[winner], entries: [] }).expect(400);
+  expect(first[winner].body).toMatchObject({ revision: 1, updatedAt: expect.any(String) });
+  expect(first[winner].body.entries).toHaveLength(99);
+  expect(first[winner].body.entries[0]).toMatchObject({ ...entries[0], source: 'manual', track: { _id: String(trackId) } });
+  expect((await callQueue('put').send(firstWrites[winner]).expect(200)).body).toEqual(first[winner].body);
+  expect((await callQueue('get').expect(200)).body).toEqual(first[winner].body);
+  await callQueue('put').send({ ...firstWrites[winner], entries: [] }).expect(400);
   const writes = [0, 1].map(() => ({ expectedRevision: 1, mutationId: randomUUID(), entries: [...entries, { entryId: randomUUID(), trackId: String(trackId) }] }));
-  const raced = await Promise.all(writes.map((body) => call('put').send(body)));
+  const raced = await Promise.all(writes.map((body) => callQueue('put').send(body)));
   expect(raced.map((r) => r.status).sort((a, b) => a - b)).toEqual([200, 409]);
-  const canonical = (await call('get').expect(200)).body;
+  const canonical = (await callQueue('get').expect(200)).body;
   expect(canonical.entries).toHaveLength(100);
   expect(canonical.revision).toBe(2);
-  const overflow = await call('put').send({ expectedRevision: 2, mutationId: randomUUID(), entries: [...entries, ...entries.slice(0, 2)] }).expect(400);
+  await callQueue('put').send(firstWrites[winner]).expect(409);
+  const extra = Array.from({ length: 2 }, () => ({ entryId: randomUUID(), trackId: String(trackId) }));
+  const overflow = await callQueue('put').send({ expectedRevision: 2, mutationId: randomUUID(), entries: [...entries, ...extra] }).expect(400);
   expect(overflow.body.error.code).toBe('QUEUE_FULL');
-  await call('put').send({ expectedRevision: 2, mutationId: randomUUID(), entries: [{ entryId: randomUUID(), trackId: new ObjectId().toHexString() }] }).expect(400);
-  expect((await call('get', 1).expect(200)).body.entries).toEqual([]);
-  await call('put', 1).send({ expectedRevision: 0, mutationId: randomUUID(), entries: [], userId: String(actors[0].id) }).expect(200);
-  expect((await call('get').expect(200)).body.revision).toBe(2);
+  await callQueue('put').send({ expectedRevision: 2, mutationId: randomUUID(), entries: [{ entryId: randomUUID(), trackId: new ObjectId().toHexString() }] }).expect(400);
+  expect((await callQueue('get', 1).expect(200)).body).toMatchObject({ revision: 2, entries: [] });
+  const forged = await callQueue('put', 2).send({ expectedRevision: 1, mutationId: randomUUID(), entries: [], userId: String(actors[0].id) }).expect(200);
+  expect(forged.body).toMatchObject({ revision: 2, entries: [] });
+  expect((await callQueue('get').expect(200)).body).toEqual(canonical);
   await db.collection('tracks').updateOne({ _id: trackId }, { $set: { lifecycle: 'deleting' } });
-  const unavailable = (await call('get').expect(200)).body;
-  expect(unavailable.revision).toBe(2);
-  expect(unavailable.entries.every((entry: { track: unknown; availability: string }) => entry.track === null && entry.availability === 'unavailable')).toBe(true);
-  await call('put').send({ expectedRevision: 2, mutationId: randomUUID(), entries: canonical.entries.map((entry: { entryId: string; trackId: string }) => ({ entryId: entry.entryId, trackId: entry.trackId })) }).expect(200);
-  await db.collection('tracks').updateOne({ _id: trackId }, { $set: { lifecycle: 'active' } });
+  try {
+    const unavailable = (await callQueue('get').expect(200)).body;
+    expect(unavailable.revision).toBe(2);
+    expect(unavailable.entries).toHaveLength(100);
+    expect(unavailable.entries.every((entry: { track: unknown; availability: string }) => entry.track === null && entry.availability === 'unavailable')).toBe(true);
+    await callQueue('put').send({ expectedRevision: 2, mutationId: randomUUID(), entries: canonical.entries.map((entry: { entryId: string; trackId: string }) => ({ entryId: entry.entryId, trackId: entry.trackId })) }).expect(200);
+  } finally {
+    await db.collection('tracks').updateOne({ _id: trackId }, { $set: { lifecycle: 'active' } });
+  }
 });
 it('resolves a guest batch without reading deleted metadata or incrementing listens', async () => {
   const deleted = new ObjectId();

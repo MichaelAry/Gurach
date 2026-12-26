@@ -1,5 +1,6 @@
 import 'server-only'
 import { cookies } from 'next/headers'
+import { connection } from 'next/server'
 import { proxyBackend, type BackendRequestInit } from './backend'
 
 export const sessionCookieName = () => process.env.NODE_ENV === 'production' ? '__Host-gurach_session' : 'gurach_session'
@@ -13,6 +14,8 @@ export async function proxySessionBackend(path: string, init?: BackendRequestIni
 }
 /** Request-scoped lookup; never put this inside a shared cache. */
 export async function getViewerSession() {
+  // The backend proxy generates a fresh request ID, including for anonymous visitors.
+  await connection()
   const response = await proxySessionBackend('/auth/me')
   if (response.status === 401) return null
   if (!response.ok) throw new Error('Session lookup failed')

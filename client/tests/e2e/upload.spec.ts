@@ -244,7 +244,9 @@ test('chooses a release, publishes archive bytes and edited metadata, then patch
   await expect(page).toHaveURL(/\/tracks\/[0-9a-f]{24}$/, { timeout: 15_000 })
   const trackUrl = page.url()
   await page.reload()
-  await expect(page.getByRole('main').getByText('Альбом · Corrected album')).toBeVisible()
+  const album = page.getByRole('main').locator('dt').filter({ hasText: /^Связанный альбом$/ })
+  const albumValue = album.locator('xpath=following-sibling::dd[1]')
+  await expect(albumValue).toHaveText('Corrected album')
   await expect(page.getByRole('main').getByText('Жанры · Ambient · My genre')).toBeVisible()
   const id = trackUrl.split('/').at(-1)!
   const track = await (await page.request.get(`/api/tracks/${id}`)).json()
@@ -266,7 +268,7 @@ test('chooses a release, publishes archive bytes and edited metadata, then patch
   await expect(editor).toHaveCount(0)
   await page.goto(trackUrl)
   await expect(page.getByRole('main').getByText('Жанры · Only manual').filter({ visible: true })).toBeVisible({ timeout: 10_000 })
-  await expect(page.getByRole('main').getByText('Альбом · Corrected album')).toHaveCount(0)
+  await expect(albumValue).toHaveText('Неизвестно')
 })
 
 test('keeps an applied cover when choosing another proposal, prefers a manual replacement, and allows empty optional fields', async ({ page }) => {

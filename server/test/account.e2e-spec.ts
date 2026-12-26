@@ -43,6 +43,7 @@ afterAll(async () => {
   const users = actors.map((actor) => actor.id);
   await db.collection('accountfavorites').deleteMany({ userId: { $in: users } });
   await db.collection<{ _id: string }>('artworkwearresets').deleteMany({ _id: `${actors[0].id.toHexString()}:${owned[0].toHexString()}` });
+  await db.collection<{ _id: string }>('musicfindingentries').deleteMany({ _id: `${actors[0].id.toHexString()}:${owned[1].toHexString()}` });
   await db.collection('accountlistens').deleteMany({ userId: { $in: users } });
   await db.collection('comments').deleteMany({ authorId: { $in: users } });
   await db.collection('tracks').deleteMany({ _id: { $in: [...owned, foreign, deleted, silent] } });
@@ -178,6 +179,32 @@ it('persists locale per account, validates input, and initializes a legacy accou
   expect(updated.headers['cache-control']).toBe('private, no-store');
   expect(updated.body.preferredLocale).toBe('en');
   expect((await auth('get', '/account/preferences', 1).expect(200)).body.preferredLocale).toBe(initialized[0].body.preferredLocale);
+});
+
+it('files and erases a private musical finding with bounded, unique stamps', async () => {
+  const path = `/account/music-findings/${actors[0].id.toHexString()}/${owned[1].toHexString()}`;
+  const otherPath = `/account/music-findings/${actors[1].id.toHexString()}/${owned[1].toHexString()}`;
+  const initial = { note: '', stamps: [] };
+  const draft = { note: '  Снег в июле  ', stamps: ['rediscovered', 'safekeeping'] };
+  await request(app.getHttpServer()).get(path).expect(401);
+  await request(app.getHttpServer()).put(path).send(draft).expect(401);
+  await auth('get', path).expect(200, initial).expect('cache-control', 'private, no-store');
+  await auth('put', path).send(draft).expect(200, { ...draft, note: draft.note.trim() });
+  await auth('get', path, 1).expect(403);
+  await auth('put', path, 1).send(initial).expect(403);
+  await auth('get', otherPath, 1).expect(200, initial);
+  await auth('put', path).send({ ...draft, note: 'x'.repeat(601) }).expect(400);
+  await auth('put', path).send({ ...draft, stamps: ['rediscovered', 'rediscovered'] }).expect(400);
+  await auth('put', path).send({ ...draft, stamps: ['unknown'] }).expect(400);
+  await auth('get', path).expect(200, { ...draft, note: draft.note.trim() });
+  const edited = { note: '🎵'.repeat(600), stamps: ['safekeeping'] };
+  await auth('put', path).send(edited).expect(200, edited);
+  await auth('get', path).expect(200, edited);
+  await auth('put', path).send(initial).expect(200, initial);
+  await auth('get', path).expect(200, initial);
+  const removed = `/account/music-findings/${actors[0].id.toHexString()}/${deleted.toHexString()}`;
+  await auth('get', removed).expect(404);
+  await auth('put', removed).send(draft).expect(404);
 });
 
 it('rejects a revoked session without exposing account data or recording events', async () => {

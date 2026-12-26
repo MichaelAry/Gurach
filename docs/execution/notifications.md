@@ -41,6 +41,8 @@ show an unknown count. The inbox supports refresh, pagination and retry. Discuss
 links reuse `/tracks/:trackId#comment-:commentId`, including off-page comments.
 There is no push or WebSocket transport.
 
+The `30d1a0d9` version shares one NotificationCountProvider between desktop and mobile, pauses polling in hidden tabs and refreshes on visibility changes (IMP-09). The local snapshot on `75510675` still has independent indicators. The [CI review](acceptance-report.md#диагностика) records a failing account-switch scenario in the shared shell. Track the integration in GUR-01/07 and the database checks in GUR-13.
+
 ## Migration and verification
 
 Migration `010-notification-indexes` provisions the event uniqueness, recipient

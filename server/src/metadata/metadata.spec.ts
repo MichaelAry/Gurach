@@ -68,6 +68,39 @@ describe('catalog ranking and metadata', () => {
     } finally { timeoutSpy.mockRestore(); }
   });
 
+  it('only uses Last.fm when selected, rejects evidence from another version, and caches accepted evidence', async () => {
+    vi.stubEnv('LASTFM_API_KEY', 'fixture');
+    const versions = [recording, { ...recording, id: secondId, title: `${recording.title} (Live)` }];
+    const get = vi.fn(async (path: string) => {
+      const version = versions.find(({ id }) => path === `recording/${id}`);
+      if (!version) throw new Error('Unexpected fixture request');
+      return { ...version, releases: [{ ...version.releases![0], genres: [] }] };
+    });
+    const fetch = vi.fn(async (url: URL) => {
+      const params = url.searchParams;
+      if (params.get('method') === 'album.getInfo' || params.get('mbid') === recordingId) {
+        return Response.json({ error: 6 });
+      }
+      return Response.json({ track: { name: versions[1].title, artist: 'Artist Band', toptags: { tag: [{ name: 'dnb' }] } } });
+    });
+    vi.stubGlobal('fetch', fetch);
+    const service = new MetadataService({ get } as unknown as MusicBrainzProvider, new LastFmProvider());
+    const studio = { recordingMbid: recordingId, releaseMbid: releaseId };
+    await expect(service.details(studio, signal())).resolves.toMatchObject({ genreEvidence: [], sourceStatuses: { lastfm: 'disabled' } });
+    expect(fetch).not.toHaveBeenCalled();
+    await expect(service.details({ ...studio, lastfm: true }, signal())).resolves.toMatchObject({
+      genreEvidence: [], sources: ['musicbrainz'], sourceStatuses: { lastfm: 'available' },
+    });
+    const live = { ...studio, lastfm: true, recordingMbid: secondId };
+    const details = await service.details(live, signal());
+    expect(details).toMatchObject({ sources: ['musicbrainz', 'lastfm'], genreEvidence: [{ genre: 'Drum and bass', rawTag: 'dnb',
+      source: 'lastfm', scope: 'recording', confidence: 0.9 }] });
+    expect(await service.details(live, signal())).toEqual(details);
+    expect(fetch.mock.calls.map(([url]) => url.searchParams.get('method')))
+      .toEqual(['track.getInfo', 'track.getInfo', 'album.getInfo', 'album.getInfo', 'track.getInfo']);
+    expect(get).toHaveBeenCalledTimes(3);
+  });
+
   it('validates the upload snapshot and retains evidence only for selected genres', () => {
     const evidence = { genre: 'Ambient', rawTag: 'ambient', source: 'musicbrainz', scope: 'recording', confidence: 0.9 };
     expect(parseCatalogMetadata(JSON.stringify({ album: ' EP ', genres: ['Custom'], genreEvidence: [evidence] })))
@@ -143,6 +176,21 @@ describe('provider cache and artwork', () => {
 });
 
 describe('additional catalogs', () => {
+  it.each(['theaudiodb', 'discogs'] as const)('distinguishes an empty %s response from a failure and searches new versions', async source => {
+    const request = vi.fn().mockRejectedValueOnce(new Error('throttled')).mockResolvedValue(
+      source === 'theaudiodb' ? { track: null } : { results: [] },
+    );
+    const service = new MetadataService({ request } as unknown as MusicBrainzProvider, new LastFmProvider());
+    const query = { source, artist: 'Band', name: 'Song' };
+    await expect(service.search(query, signal())).rejects.toMatchObject({ status: 503 });
+    const empty = { candidates: [], recommendedIndex: null };
+    expect(await service.search(query, signal())).toEqual(empty);
+    expect(await service.search({ ...query, name: ' SONG ', durationMs: 125_000 }, signal())).toEqual(empty);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(await service.search({ ...query, name: 'Song (Live)' }, signal())).toEqual(empty);
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
   it('reuses TheAudioDB search data for details and checks the selected track ID', async () => {
     const request = vi.fn().mockResolvedValue({ track: [{ idTrack: '45', strTrack: 'Song', strArtist: 'Band', strAlbum: 'Album', strGenre: 'House' },
       { idTrack: '46', strTrack: 'Song (Live)', strArtist: 'Band' },
@@ -164,6 +212,8 @@ describe('additional catalogs', () => {
     const details = await service.details(query, signal());
     expect(details.genreEvidence.map(entry => entry.genre)).toEqual(['Rock', 'Indie Rock']);
     expect(details.genreEvidence[0]).toMatchObject({ scope: 'release', source: 'discogs' });
+    expect(await service.details(query, signal())).toEqual(details);
+    expect(request).toHaveBeenCalledOnce();
     for (const change of [{ artist: 'Other' }, { name: 'Song (Live)' }, { catalogId: '13' }]) {
       await expect(service.details({ ...query, ...change }, signal())).rejects.toThrow('matched');
     }

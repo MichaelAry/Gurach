@@ -4,6 +4,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 const port = Number(process.env.FIXTURE_API_PORT ?? 5300);
 const total = 121;
 const accountLocales = new Map();
+const musicFindings = new Map();
 const tracks = Array.from({ length: total }, (_, index) => {
   const number = index + 1;
   return {
@@ -65,6 +66,8 @@ const server = createServer((request, response) => {
   const rawSessionUser = token === 'a'.repeat(43) ? fixtureUser : token === 'b'.repeat(43) ? secondUser : sessions.get(token) ?? null;
   const sessionUser = rawSessionUser ? { ...rawSessionUser, preferredLocale: accountLocales.get(rawSessionUser.id) } : null;
   const accountKey = sessionUser ? `${sessionUser.id}:${token}` : null;
+  // Dedicated favorites accounts get isolated data that survives a new login token.
+  const favoritesKey = sessionUser?.username.startsWith('fav_') ? sessionUser.id : accountKey;
   if (request.method === 'GET' && ['/home/releases', '/home/popular', '/home/discovery', '/home/activity', '/friends', '/friends/summary', '/friends/requests', '/friends/blocks'].includes(url.pathname)) {
     const personal = !['/home/releases', '/home/popular'].includes(url.pathname);
     if (personal && !sessionUser) { response.writeHead(401); response.end(); return; }
@@ -96,7 +99,7 @@ const server = createServer((request, response) => {
     }
     if (url.pathname === '/home/discovery') {
       const history = accountHistory.get(accountKey) ?? (sessionUser.id === fixtureUser.id ? [{ trackId: tracks[0]._id }] : []);
-      const favorites = (accountFavorites.get(accountKey) ?? []).slice(0, 30);
+      const favorites = (accountFavorites.get(favoritesKey) ?? []).slice(0, 30);
       const signalIds = new Set([...history.slice(0, 30).map((item) => item.trackId), ...favorites]);
       const artists = new Set(tracks.filter((track) => signalIds.has(track._id)).map((track) => track.artist).filter(Boolean));
       const candidates = tracks.filter((track) => !signalIds.has(track._id) && artists.has(track.artist)).slice(0, 6);
@@ -130,8 +133,8 @@ const server = createServer((request, response) => {
       { id: 'history-2', trackId: 'f'.repeat(24), listenedAt: '2026-01-01T12:00:00.000Z', track: null },
     ] : []);
     const history = accountHistory.get(accountKey);
-    if (!accountFavorites.has(accountKey)) accountFavorites.set(accountKey, []);
-    const favorites = accountFavorites.get(accountKey);
+    if (!accountFavorites.has(favoritesKey)) accountFavorites.set(favoritesKey, []);
+    const favorites = accountFavorites.get(favoritesKey);
     if (url.pathname === '/account/favorite-ids' && request.method === 'GET') {
       response.end(JSON.stringify(favorites)); return;
     }
@@ -149,6 +152,26 @@ const server = createServer((request, response) => {
       const rows = url.pathname.endsWith('favorites') ? favorites.map((id) => tracks.find((track) => track._id === id)).filter(Boolean) : url.pathname.endsWith('uploads') ? uploads : history;
       const offset = Number(url.searchParams.get('cursor') ?? 0), count = Number(url.searchParams.get('count') ?? 20);
       response.end(JSON.stringify({ items: rows.slice(offset, offset + count), nextCursor: offset + count < rows.length ? String(offset + count) : null })); return;
+    }
+    const findingPath = /^\/account\/music-findings\/([a-f\d]{24})\/([a-f\d]{24})$/.exec(url.pathname);
+    if (findingPath && ['GET', 'PUT'].includes(request.method)) {
+      const [, viewerId, trackId] = findingPath;
+      if (viewerId !== sessionUser.id) { response.writeHead(403); response.end('{}'); return; }
+      if (!tracks.some(track => track._id === trackId)) { response.writeHead(404); response.end('{}'); return; }
+      const key = `${viewerId}:${trackId}`;
+      if (request.method === 'GET') {
+        response.end(JSON.stringify(musicFindings.get(key) ?? { note: '', stamps: [] })); return;
+      }
+      let body = '';
+      request.on('data', chunk => { body += chunk; });
+      request.on('end', () => {
+        const { note, stamps } = JSON.parse(body);
+        const value = { note: note.trim(), stamps };
+        if (value.note || stamps.length) musicFindings.set(key, value);
+        else musicFindings.delete(key);
+        response.end(JSON.stringify(value));
+      });
+      return;
     }
     const wearTrack = /^\/account\/artwork-wear\/([a-f\d]{24})$/.exec(url.pathname)?.[1];
     if (wearTrack && ['GET', 'PUT'].includes(request.method)) {
@@ -193,44 +216,83 @@ const server = createServer((request, response) => {
     });
     return;
   }
-  if (url.pathname === '/queue' && request.method === 'GET') {
+  if (url.pathname === '/queue' && ['GET', 'PUT'].includes(request.method)) {
+    response.setHeader('Cache-Control', 'private, no-store');
     if (!sessionUser) { response.writeHead(401); response.end(); return; }
-    const entries = [tracks[0], tracks[0], tracks[1]].map((track, index) => ({
-      entryId: `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`, trackId: track._id,
-      display: { name: track.name, artist: track.artist }, track, availability: 'playable', reason: null,
-    }));
-    response.writeHead(200, { 'content-type': 'application/json' });
-    if (!accountQueues.has(accountKey)) accountQueues.set(accountKey, { revision: 1, capacity: 100, entries, updatedAt: null });
-    response.end(JSON.stringify(accountQueues.get(accountKey))); return;
-  }
-  if (url.pathname === '/queue' && request.method === 'PUT') {
-    if (!sessionUser) { response.writeHead(401); response.end(); return; }
-    let body = '';
-    request.on('data', (chunk) => { body += chunk; });
-    request.on('end', () => {
-      const input = JSON.parse(body), old = accountQueues.get(accountKey);
-      if (!old || input.expectedRevision !== old.revision) { response.writeHead(409); response.end(); return; }
-      const entries = input.entries.map((entry) => {
-        const track = tracks.find((item) => item._id === entry.trackId);
-        return { ...entry, display: { name: track.name, artist: track.artist }, track, availability: 'playable', reason: null };
-      });
-      const saved = { revision: old.revision + 1, capacity: 100, entries, updatedAt: new Date().toISOString() };
-      accountQueues.set(accountKey, saved);
-      response.writeHead(200, { 'content-type': 'application/json' }); response.end(JSON.stringify(saved));
-    }); return;
+    response.setHeader('Content-Type', 'application/json');
+    const fail = (status, code, message) => {
+      response.writeHead(status);
+      response.end(JSON.stringify({ error: { code, message, requestId: 'fixture-queue' } }));
+    };
+    if (request.method === 'GET') {
+      if (!accountQueues.has(accountKey)) {
+        // A small, deterministic sample keeps browser playback scenarios reproducible.
+        const entries = [tracks[0], tracks[2], tracks[1]].filter((track) => track.audio).map((track) => ({
+          entryId: randomUUID(), trackId: track._id, source: 'automatic',
+          display: { name: track.name, artist: track.artist }, track, availability: 'playable', reason: null,
+        }));
+        accountQueues.set(accountKey, { snapshot: { revision: 1, capacity: 100, entries, updatedAt: new Date().toISOString() } });
+      }
+      response.end(JSON.stringify(accountQueues.get(accountKey).snapshot));
+      return;
+    }
+
+    void readJson(request).then((input) => {
+      if (Array.isArray(input?.entries) && input.entries.length > 100) return fail(400, 'QUEUE_FULL', 'Queue capacity exceeded');
+      const { expectedRevision, mutationId, entries: requested } = input ?? {};
+      if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0 || typeof mutationId !== 'string' || !Array.isArray(requested) ||
+        requested.some((entry) => typeof entry?.entryId !== 'string' || typeof entry.trackId !== 'string')) {
+        return fail(400, 'QUEUE_ENTRY_INVALID', 'Invalid queue write');
+      }
+      const normalized = requested.map(({ entryId, trackId, source }) => ({ entryId: entryId.toLowerCase(), trackId: trackId.toLowerCase(), source }));
+      if (new Set(normalized.map(({ entryId }) => entryId)).size !== normalized.length) {
+        return fail(400, 'QUEUE_ENTRY_INVALID', 'Duplicate queue entry identity');
+      }
+      const id = mutationId.toLowerCase();
+      const payload = JSON.stringify({ expectedRevision, entries: normalized });
+      const old = accountQueues.get(accountKey);
+      if (old?.mutationId === id) {
+        if (old.payload !== payload) return fail(400, 'QUEUE_ENTRY_INVALID', 'Mutation identity reused with different content');
+        response.end(JSON.stringify(old.snapshot));
+        return;
+      }
+      if ((old?.snapshot.revision ?? 0) !== expectedRevision || expectedRevision >= Number.MAX_SAFE_INTEGER) {
+        return fail(409, 'QUEUE_CONFLICT', 'Queue revision changed');
+      }
+      const previous = new Map((old?.snapshot.entries ?? []).map((entry) => [entry.entryId, entry]));
+      const entries = [];
+      for (const entry of normalized) {
+        const retained = previous.get(entry.entryId);
+        if (retained && retained.trackId !== entry.trackId) return fail(400, 'QUEUE_ENTRY_INVALID', 'Entry track identity is immutable');
+        const track = tracks.find((item) => item._id === entry.trackId) ?? null;
+        if (!retained && !track?.audio) return fail(400, 'TRACK_UNAVAILABLE', 'Track is unavailable');
+        entries.push({
+          ...entry, source: entry.source ?? retained?.source ?? 'manual',
+          display: retained?.display ?? { name: track.name, artist: track.artist }, track,
+          availability: track?.audio ? 'playable' : 'unavailable', reason: track?.audio ? null : track ? 'missing-audio' : 'deleted',
+        });
+      }
+      const snapshot = { revision: expectedRevision + 1, capacity: 100, entries, updatedAt: new Date().toISOString() };
+      accountQueues.set(accountKey, { snapshot, mutationId: id, payload });
+      response.end(JSON.stringify(snapshot));
+    }, () => {
+      fail(400, 'QUEUE_ENTRY_INVALID', 'Invalid JSON body');
+    });
+    return;
   }
   if (url.pathname === '/auth/login' && request.method === 'POST') {
     let body = '';
     request.on('data', (chunk) => { body += chunk; });
     request.on('end', () => {
       const value = JSON.parse(body);
-      if (!['fixture_user', 'fixture_other'].includes(value.username) || value.password !== 'fixture password long') {
+      const favoritesId = /^fav_([a-f\d]{24})$/.exec(value.username)?.[1];
+      if ((!favoritesId && !['fixture_user', 'fixture_other'].includes(value.username)) || value.password !== 'fixture password long') {
         response.writeHead(401, { 'content-type': 'application/json' });
         response.end(JSON.stringify({ error: { code: 'UNAUTHORIZED', message: 'Invalid credentials', requestId: 'fixture' } }));
         return;
       }
       const token = randomBytes(32).toString('base64url');
-      const user = value.username === 'fixture_user' ? fixtureUser : secondUser;
+      const user = favoritesId ? { ...fixtureUser, id: favoritesId, username: value.username } : value.username === 'fixture_user' ? fixtureUser : secondUser;
       sessions.set(token, user);
       response.writeHead(200, { 'content-type': 'application/json' });
       response.end(JSON.stringify({ token, user, expiresAt: new Date(Date.now() + 600000).toISOString() }));
@@ -375,7 +437,11 @@ const server = createServer((request, response) => {
       return;
     }
     response.writeHead(200, { 'content-type': 'application/json' });
-    response.end(JSON.stringify({ ...track, album: track.album ?? null, genres: track.genres ?? [], lyrics: track.lyrics ?? null, ownerId: track.ownerId ?? null }));
+    const archiveFixture = track.name === 'Track 19' ? {
+      ownerId: fixtureUser.id, publishedAt: '2026-01-02T12:00:00.000Z', album: 'Winter archive',
+      picture: `http://127.0.0.1:${port}/static/picture/missing-cover.png`,
+    } : {};
+    response.end(JSON.stringify({ ...track, album: track.album ?? null, genres: track.genres ?? [], lyrics: track.lyrics ?? null, ownerId: track.ownerId ?? null, ...archiveFixture }));
     return;
   }
   const commentsMatch = /^\/tracks\/([a-f\d]{24})\/comments$/i.exec(url.pathname);

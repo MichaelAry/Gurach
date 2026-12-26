@@ -42,7 +42,11 @@
     ".next-e2e-audio-cache/types/**/*.ts",
     ".next-e2e-audio-cache/dev/types/**/*.ts",
     ".next-e2e/types/**/*.ts",
-    ".next-e2e/dev/types/**/*.ts"
+    ".next-e2e/dev/types/**/*.ts",
+    ".next-e2e-https/types/**/*.ts",
+    ".next-e2e-https/dev/types/**/*.ts",
+    ".next-e2e-meta/types/**/*.ts",
+    ".next-e2e-meta/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules",

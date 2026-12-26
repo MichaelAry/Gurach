@@ -102,7 +102,7 @@ export class CatalogLookup {
     const genreEvidence: GenreEvidence[] = [...unique.values()].slice(0, 16).map(genre => ({
       genre, rawTag: genre, source, scope: source === 'discogs' ? 'release' : 'recording', confidence: 1,
     }));
-    return { ...value, confidence: 1, genreEvidence, artworkUrl: null,
-      sourceStatuses: { musicbrainz: 'disabled', lastfm: 'disabled', [source]: 'available' } as const };
+    return Object.assign({}, value, { confidence: 1, sources: [...value.sources], genreEvidence, artworkUrl: null,
+      sourceStatuses: { musicbrainz: 'disabled', lastfm: 'disabled', [source]: 'available' } as const });
   }
 }

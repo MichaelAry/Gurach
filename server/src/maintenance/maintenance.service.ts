@@ -1,37 +1,24 @@
 import { DuplicateTrackError } from '../track/duplicate-track.error.js';
-import { TrackService } from '../track/track.service.js';
+import { TrackUploadJobsService } from '../track/track-upload-jobs.service.js';
 import { StagingService } from '../file/staging.service.js';
-import { releaseAccountQuota, quotaAccounts } from '../file/account-quota.js';
 import { BadRequestException, Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { randomUUID } from 'node:crypto';
 import type { Connection, Model } from 'mongoose';
-import { FileService, FileType } from '../file/file.service.js';
+import { FileService } from '../file/file.service.js';
 import { env } from '../common/env.js';
 import { CacheEvent, CacheEventDocument } from './schemas/cache-event.schema.js';
 import { MediaOperation, MediaOperationDocument } from './schemas/media-operation.schema.js';
 import { Comment, CommentDocument } from '../comment/schemas/comment.schema.js';
 import { Track, TrackDocument } from '../track/schemas/track.schema.js';
 import { deliverCacheEvent } from './cache-event-delivery.js';
+import { LostMaintenanceLeaseError, type ClaimedOperation } from './claimed-media-operation.js';
+import { MediaCleanup } from './media-cleanup.js';
 
 const LEASE_DURATION_MS = 30_000;
 const LEASE_HEARTBEAT_MS = 10_000;
 const MAX_RETRY_DELAY_MS = 5 * 60_000;
 const DEFAULT_BATCH_SIZE = 100;
-
-interface ClaimedOperation {
-  state?: string;
-  upload?: MediaOperation['upload'];
-  ownerId?: MediaOperation['ownerId'];
-  stageDirectory?: string;
-  operationId: string;
-  kind: 'upload' | 'delete';
-  trackId: TrackDocument['_id'];
-  audioKey?: string;
-  pictureKey?: string;
-  leaseToken: string;
-  attempts: number;
-}
 
 export interface MaintenanceRunResult {
   claimed: number;
@@ -45,21 +32,24 @@ export interface MaintenanceRunResult {
 @Injectable()
 export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(MaintenanceService.name);
+  private readonly cleanup: MediaCleanup;
   private readonly workerId = `maintenance:${process.pid}:${randomUUID()}`;
   private timer?: ReturnType<typeof setInterval>;
   private running = false;
   private inFlight?: Promise<MaintenanceRunResult>;
 
   constructor(
-    @InjectModel(Track.name) private readonly trackModel: Model<TrackDocument>,
-    @InjectModel(Comment.name) private readonly commentModel: Model<CommentDocument>,
+    @InjectModel(Track.name) trackModel: Model<TrackDocument>,
+    @InjectModel(Comment.name) commentModel: Model<CommentDocument>,
     @InjectModel(MediaOperation.name) private readonly operationModel: Model<MediaOperationDocument>,
     @InjectModel(CacheEvent.name) private readonly cacheEventModel: Model<CacheEventDocument>,
-    @InjectConnection() private readonly connection: Connection,
-    private readonly fileService: FileService,
+    @InjectConnection() connection: Connection,
+    fileService: FileService,
     private readonly staging?: StagingService,
-    private readonly tracks?: TrackService,
-  ) {}
+    private readonly uploadJobs?: TrackUploadJobsService,
+  ) {
+    this.cleanup = new MediaCleanup(trackModel, commentModel, operationModel, connection, fileService, this.logger, staging);
+  }
 
   onModuleInit(): void {
     if (!env.cacheEvents.callbackUrl || !env.cacheEvents.secret) {
@@ -105,27 +95,7 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
       eventsDelivered: 0,
       eventsRetried: 0,
     };
-    // A crash after DB activation can leave an attempt-local encoded copy.
-    const published = await this.operationModel.find({ kind: 'upload', state: 'done', result: 'published',
-      derivedCleaned: { $ne: true } }).limit(limit).lean().exec();
-    for (const operation of published) {
-      await this.staging?.removeDerivedFiles(operation.operationId);
-      await this.operationModel.updateOne({ operationId: operation.operationId, state: 'done' },
-        { $set: { derivedCleaned: true } }).exec();
-    }
-    // Expiry fences publication: commitAccountQuota refuses expired holds.
-    const expired = quotaAccounts(this.connection).find({ 'quotaEntries': { $elemMatch: {
-      state: 'reserved', expiresAt: { $lte: new Date() },
-    } } }).limit(limit);
-    for await (const user of expired) {
-      for (const entry of user.quotaEntries ?? []) {
-        if (entry.state !== 'reserved' || !entry.expiresAt || entry.expiresAt > new Date()) continue;
-        await this.operationModel.updateOne({ operationId: entry.operationId, kind: 'upload', state: { $in: ['queued', 'processing', 'uploading', 'publishing'] } },
-          { $set: { state: 'cleanup', result: 'failed', lastErrorCode: 'quota_expired', nextAttemptAt: new Date() }, $unset: { leaseToken: '', leaseUntil: '', leaseOwner: '' } }).exec();
-        await this.staging?.removeOperation(entry.operationId);
-        await releaseAccountQuota(this.connection, entry.operationId);
-      }
-    }
+    await this.cleanup.recoverUploads(limit);
     while (result.claimed < limit) {
       const operation = await this.claimNext();
       if (!operation) break;
@@ -281,29 +251,21 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
     try {
       await this.renewLease(operation);
       if (operation.upload && operation.state !== 'cleanup') {
-        if (!this.tracks || !this.staging) throw new Error('Upload worker dependencies unavailable');
+        if (!this.uploadJobs || !this.staging) throw new Error('Upload worker dependencies unavailable');
         const started = await this.operationModel.findOneAndUpdate(
           { operationId: operation.operationId, leaseToken: operation.leaseToken, state: { $in: ['queued', 'processing'] } },
           { $set: { state: 'processing' } }, { returnDocument: 'after' }).lean().exec();
         if (!started) throw new LostMaintenanceLeaseError();
         operation.state = 'processing';
         if (operation.attempts > 3) throw new BadRequestException('Upload retry limit reached');
-        await this.tracks.processUpload(started, this.staging);
+        await this.uploadJobs.processUpload(started, this.staging);
         return true;
       }
-      if (operation.kind === 'delete') {
-        await this.commentModel.deleteMany({ track_id: operation.trackId }).exec();
-        const upload = await this.operationModel.findOne({ trackId: operation.trackId, kind: 'upload', upload: { $exists: true } }).lean().exec();
-        if (upload) await this.staging?.removeOperation(upload.operationId);
-      }
-
-      await this.removeIfUnreferenced(operation, operation.audioKey, FileType.AUDIO, 'audioKey');
-      await this.removeIfUnreferenced(operation, operation.pictureKey, FileType.PICTURE, 'pictureKey');
-      if (operation.kind === 'upload' && operation.upload) await this.staging?.removeOperation(operation.operationId);
+      await this.cleanup.removeArtifacts(operation, () => this.renewLease(operation));
       clearInterval(heartbeat);
       if (leaseLost) throw new LostMaintenanceLeaseError();
       await this.renewLease(operation);
-      await this.finalize(operation);
+      await this.cleanup.finalize(operation);
       return true;
     } catch (error) {
       if (!(error instanceof LostMaintenanceLeaseError)) {
@@ -314,80 +276,6 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
     } finally {
       clearInterval(heartbeat);
     }
-  }
-
-  private async removeIfUnreferenced(
-    operation: ClaimedOperation,
-    key: string | undefined,
-    type: FileType,
-    field: 'audioKey' | 'pictureKey',
-  ): Promise<void> {
-    if (!key) return;
-    await this.renewLease(operation);
-    // Old records can contain names outside the UUID storage policy. Leave those
-    // files untouched for the explicit reconciliation workflow rather than
-    // letting legacy metadata choose a filesystem path.
-    try {
-      this.fileService.resolveStoredPath(key, type);
-    } catch (error) {
-      if (error instanceof BadRequestException) {
-        this.logger.warn(`Operation ${operation.operationId} has an unsafe legacy ${field}; left for reconciliation`);
-        return;
-      }
-      throw error;
-    }
-    const trackField = field === 'audioKey' ? 'audio' : 'picture';
-    const activeReference = await this.trackModel.exists({
-      [trackField]: key,
-      lifecycle: 'active',
-    }).exec();
-    if (activeReference) return;
-
-    const inFlightUploadReference = await this.operationModel.exists({
-      operationId: { $ne: operation.operationId },
-      kind: 'upload',
-      state: { $in: ['queued', 'processing', 'uploading', 'publishing'] },
-      [field]: key,
-    }).exec();
-    if (inFlightUploadReference) return;
-
-    await this.fileService.removeFile(key, type);
-  }
-
-  private async finalize(operation: ClaimedOperation): Promise<void> {
-    await this.connection.transaction(async (session) => {
-      if (operation.kind === 'delete') {
-        const track = await this.trackModel.findById(operation.trackId).session(session).lean().exec();
-        if (track && track.lifecycle !== 'deleting' && track.lifecycle !== 'deleted') {
-          throw new Error('Delete operation track is not in a deletable lifecycle state');
-        }
-        if (track) {
-          await this.trackModel.updateOne(
-            { _id: operation.trackId, lifecycle: { $in: ['deleting', 'deleted'] } },
-            { $set: { lifecycle: 'deleted' } },
-            { session },
-          ).exec();
-        }
-      }
-
-      if (operation.kind === 'upload') await releaseAccountQuota(this.connection, operation.operationId, session);
-      else await quotaAccounts(this.connection).updateOne({ 'quotaEntries.trackId': operation.trackId },
-        { $pull: { quotaEntries: { trackId: operation.trackId, state: 'committed' } } }, { session });
-
-      const completed = await this.operationModel.updateOne(
-        {
-          operationId: operation.operationId,
-          state: 'cleanup',
-          leaseToken: operation.leaseToken,
-        },
-        {
-          $set: { state: 'done', nextAttemptAt: new Date() },
-          $unset: { leaseOwner: '', leaseToken: '', leaseUntil: '' },
-        },
-        { session },
-      ).exec();
-      if (completed.matchedCount !== 1) throw new LostMaintenanceLeaseError();
-    });
   }
 
   private async renewLease(operation: ClaimedOperation): Promise<void> {
@@ -435,12 +323,5 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
       ? value.code
       : typeof value?.name === 'string' ? value.name : 'unknown';
     return /^[A-Za-z0-9_-]{1,64}$/.test(code) ? code : 'maintenance_failed';
-  }
-}
-
-class LostMaintenanceLeaseError extends Error {
-  constructor() {
-    super('Maintenance lease was lost');
-    this.name = 'LostMaintenanceLeaseError';
   }
 }

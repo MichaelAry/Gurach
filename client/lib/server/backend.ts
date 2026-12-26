@@ -14,6 +14,10 @@ export interface BackendRequestInit extends RequestInit {
   timeoutMs?: number
 }
 
+interface BackendProxyInit extends BackendRequestInit {
+  forwardClientIp?: boolean
+}
+
 function requestIdFrom(headers: Headers): string {
   const supplied = headers.get('x-request-id')
   return supplied && REQUEST_ID_PATTERN.test(supplied) ? supplied : randomUUID()
@@ -71,7 +75,11 @@ export function fetchBackend(
   })
 }
 
-export async function backendHeaders(init?: BackendRequestInit, sessionToken?: string): Promise<Headers> {
+export async function backendHeaders(
+  init?: BackendRequestInit,
+  sessionToken?: string,
+  forwardClientIp = true,
+): Promise<Headers> {
   const incomingHeaders = new Headers(init?.headers)
   const requestId = requestIdFrom(incomingHeaders)
   const headers = new Headers()
@@ -82,7 +90,7 @@ export async function backendHeaders(init?: BackendRequestInit, sessionToken?: s
   headers.set('x-request-id', requestId)
   const proxySecret = process.env.BFF_PROXY_SECRET
   const edgeSecret = process.env.EDGE_PROXY_SECRET
-  if (proxySecret && edgeSecret) {
+  if (forwardClientIp && proxySecret && edgeSecret) {
     try {
       const incoming = await requestHeaders()
       const proof = incoming.get('x-gurach-edge-secret') ?? ''
@@ -102,10 +110,10 @@ export async function backendHeaders(init?: BackendRequestInit, sessionToken?: s
 /** Preserve actionable API statuses while hiding upstream server errors. */
 export async function proxyBackend(
   path: string,
-  init?: BackendRequestInit,
+  { forwardClientIp = true, ...init }: BackendProxyInit = {},
   sessionToken?: string,
 ): Promise<Response> {
-  const headers = await backendHeaders(init, sessionToken)
+  const headers = await backendHeaders(init, sessionToken, forwardClientIp)
   const requestId = headers.get('x-request-id')!
   try {
     const response = await fetchBackend(path, { ...init, headers })
@@ -129,7 +137,7 @@ export async function proxyBackend(
       headers: responseHeaders,
     })
   } catch (error) {
-    if (init?.signal?.aborted) throw error
+    if (init.signal?.aborted) throw error
     const timedOut = error instanceof Error && error.name === 'TimeoutError'
     return errorResponse(timedOut ? 504 : 502, timedOut ? 'BACKEND_TIMEOUT' : 'BACKEND_UNAVAILABLE', requestId)
   }

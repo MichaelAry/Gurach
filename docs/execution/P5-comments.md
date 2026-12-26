@@ -1,5 +1,7 @@
 # P5 — independent comments and safe relationship migration
 
+> **Archive.** Migrations 002 and 003 are part of the [current manifest](migrations.md#staging-release-and-recovery). Use the current target restrictions and require a private report for comment-parent planning and application.
+
 Prerequisites: P3 migration/contracts and P4 lifecycle/maintenance. Continue using the master plan's one-way relationship and quarantine policy.
 
 ## P5.1 Audit and reconciliation rules

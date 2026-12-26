@@ -1,5 +1,7 @@
 # P4 — validated media and recoverable lifecycle
 
+> **Archive.** The upload form now uses a durable 202 operation. [Background processing](../implementation/background-media.md) retains private originals under MEDIA_STAGING_DIR. Include this tree in backup and recovery even after publication.
+
 Prerequisites: P2 replica set/tools and P3 contracts/migration utility. Follow master plan P4 behavior. Do not mix filesystem side effects into retried Mongo callbacks.
 
 ## P4.1 Policy, staging and probe interfaces

@@ -1,0 +1,194 @@
+.music-finding-paper,
+.music-finding-testimony {
+  --archive-ink: #30261c;
+  --archive-rust: #78392d;
+  --archive-on-rust: #fff9ec;
+  --archive-rule: #ad9477;
+  --archive-paper: #f6ead4;
+  --archive-fold: #eee0c5;
+  --archive-light: #fbf1df;
+  --archive-field: #fffaec;
+  --archive-shadow: #6c5140;
+  min-width: 0;
+  padding: clamp(16px, 4vw, 40px);
+  background: var(--archive-paper);
+  color: var(--archive-ink);
+  border: 1px solid var(--archive-rule);
+  box-shadow: 3px 4px 0 var(--archive-shadow);
+  overflow-wrap: anywhere;
+}
+
+[data-theme='dark'] :is(.music-finding-paper, .music-finding-testimony) {
+  --archive-ink: #eee0cc;
+  --archive-rust: #e3aa92;
+  --archive-on-rust: #30241e;
+  --archive-rule: #977e65;
+  --archive-paper: #302820;
+  --archive-fold: #2a231d;
+  --archive-light: #3d3228;
+  --archive-field: #25201b;
+  --archive-shadow: #160f0c;
+}
+
+.music-finding-paper {
+  background: linear-gradient(100deg, var(--archive-fold), var(--archive-light) 32%, var(--archive-paper));
+}
+
+.music-finding-heading {
+  margin-bottom: 24px;
+  border-bottom: 1px dashed var(--archive-rule);
+  padding-bottom: 14px;
+}
+
+.music-finding-heading p {
+  margin: 0 0 4px;
+  color: var(--archive-rust);
+  font: 700 .78rem/1.4 ui-monospace, monospace;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+
+.music-finding-heading small {
+  font: .78rem/1.4 ui-monospace, monospace;
+}
+
+.music-finding-provenance {
+  margin: 14px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--archive-rule);
+  font-size: .82rem;
+}
+
+.music-finding-provenance div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr);
+  gap: 8px;
+  align-items: baseline;
+  padding: 4px 0;
+}
+
+.music-finding-provenance dd {
+  margin: 0;
+  font-family: ui-monospace, monospace;
+}
+
+.music-finding-artwork {
+  position: relative;
+  min-width: 0;
+  width: min(100%, 290px);
+}
+
+.music-finding-artwork::after {
+  content: '';
+  position: absolute;
+  pointer-events: none;
+  width: 72px;
+  height: 23px;
+  top: -7px;
+  right: -4px;
+  background: #d5ba88b8;
+  transform: rotate(11deg);
+}
+
+.music-finding-testimony {
+  border-top: 3px double var(--archive-rule);
+  width: 100%;
+  max-width: 780px;
+}
+
+.music-finding-testimony h2 {
+  font: 700 clamp(1.4rem, 4vw, 2rem)/1.15 Georgia, serif;
+  margin: 0 0 14px;
+}
+
+.music-finding-testimony p {
+  margin: 0 0 14px;
+}
+
+.music-finding-testimony label,
+.music-finding-testimony legend {
+  font-weight: 650;
+}
+
+.music-finding-testimony textarea {
+  background: var(--archive-field);
+  border: 1px solid var(--archive-rule);
+  border-radius: 0;
+  color: inherit;
+  display: block;
+  font: inherit;
+  margin: 4px 0;
+  padding: 10px;
+  resize: vertical;
+  width: 100%;
+}
+
+.music-finding-testimony [aria-invalid='true'] {
+  border: 2px solid var(--archive-rust);
+}
+
+.music-finding-testimony fieldset {
+  min-width: 0;
+  border: 1px dashed var(--archive-rule);
+  margin: 16px 0;
+  padding: 10px;
+}
+
+.music-finding-stamps, .music-finding-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.music-finding-testimony button {
+  font: inherit;
+  color: var(--archive-rust);
+  background: var(--archive-field);
+  padding: 7px 10px;
+  border: 1px solid currentColor;
+  cursor: pointer;
+  min-height: 40px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.music-finding-stamps button {
+  font: 650 .82rem/1.3 ui-monospace, monospace;
+  border-style: dashed;
+  text-align: start;
+}
+
+.music-finding-stamps button[aria-pressed='true'],
+.music-finding-buttons button[type='submit'] {
+  background: var(--archive-rust);
+  color: var(--archive-on-rust);
+  border-color: var(--archive-rust);
+  border-style: solid;
+}
+
+.music-finding-testimony button:disabled {
+  opacity: .55;
+  cursor: default;
+}
+
+.music-finding-testimony :focus-visible {
+  outline: 2px solid var(--archive-rust);
+  outline-offset: 3px;
+}
+
+.music-finding-testimony a {
+  color: var(--archive-rust);
+  text-decoration: underline;
+}
+
+.music-finding-buttons {
+  margin-bottom: 8px;
+}
+
+@media (max-width: 420px) {
+  .music-finding-provenance div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+    padding-block: 6px;
+  }
+}

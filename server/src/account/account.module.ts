@@ -1,3 +1,4 @@
+import { MusicFindingEntry, MusicFindingEntrySchema } from './music-finding.schema.js';
 import { ArtworkWearReset, ArtworkWearResetSchema } from './artwork-wear-reset.schema.js';
 import { User, UserSchema } from '../auth/schemas/user.schema.js';
 import { AccountFavorite, AccountFavoriteSchema } from './favorite.schema.js';
@@ -15,6 +16,7 @@ import { AccountController } from './account.controller.js';
     { name: User.name, schema: UserSchema },
     { name: AccountFavorite.name, schema: AccountFavoriteSchema },
     { name: ArtworkWearReset.name, schema: ArtworkWearResetSchema },
+    { name: MusicFindingEntry.name, schema: MusicFindingEntrySchema },
     { name: AccountListen.name, schema: AccountListenSchema },
     { name: Track.name, schema: TrackSchema },
     { name: Comment.name, schema: CommentSchema },

@@ -2,6 +2,8 @@
 
 Prepared on 2026-11-10. Each numbered item is a separate commit in dependency order. Feature integration is completed by commit 30; intermediate commits are parts of this coordinated series.
 
+This series is a historical delivery record. The [current assessment](execution/acceptance-report.md#сведение-версий) covers later commits and local changes. Use the [unified queue](improvement-backlog.md) for the next task.
+
 ## Validation
 
 - Client: 90 unit tests, typecheck, lint and production build passed.

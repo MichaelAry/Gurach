@@ -1,5 +1,7 @@
 # P2 — reproducible installation, local infrastructure and CI
 
+> **Archive.** The original install and CI checks are recorded below. Use the [current commands](../development.md#проверки-и-ci) and [audit results](acceptance-report.md#зависимости) for the present dependency set.
+
 Prerequisite: P0 patch/source preservation. Normally integrate after P1; early repair is allowed only for a recorded startup blocker.
 
 ## P2.1 Preserve dependency behavior

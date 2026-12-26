@@ -1,6 +1,6 @@
 # Implementation prompt
 
-Select GPT-6 Luna in your interface and paste the text below. The repository files hold the implementation details; this prompt does not depend on the earlier conversation.
+This prompt belongs to the completed P0–P8 program. For the next task use the [unified queue](../improvement-backlog.md#как-выполнять). The original text is retained for reference.
 
 ```text
 Implement the Gurach project plan, not another analysis or planning pass.

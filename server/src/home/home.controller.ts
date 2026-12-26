@@ -3,6 +3,7 @@ import { ApiBearerAuth, ApiOkResponse, ApiQuery, ApiTags } from '@nestjs/swagger
 import { Public, CurrentActor } from '../auth/session.guard.js';
 import type { Actor } from '../auth/session.service.js';
 import { ApiStandardErrors } from '../contracts/api-response.decorators.js';
+import { decodeScopedCursor } from '../common/cursor.js';
 import { parseCursorPageQuery } from '../track/dto/list-tracks-query.dto.js';
 import { HomeActivityPage, HomeDiscoveryResponse, HomePopularResponse, HomeReleasesPage } from './home.contract.js';
 import { HomeService } from './home.service.js';
@@ -18,7 +19,7 @@ export class HomeController {
   @ApiOkResponse({ type: HomeReleasesPage })
   @ApiStandardErrors()
   releases(@Query() query: Record<string, unknown>) {
-    const { cursor } = parseCursorPageQuery(query, { allowedParams: ['cursor'] });
+    const { cursor } = parseCursorPageQuery(query, { allowedParams: ['cursor'], cursorDecoder: decodeScopedCursor });
     return this.home.releases(cursor);
   }
 

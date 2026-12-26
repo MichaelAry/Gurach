@@ -1,5 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsMongoId, IsUUID, IsIn, IsBoolean, ValidateIf } from 'class-validator';
+import { ArrayMaxSize, ArrayUnique, IsArray, IsString, MaxLength, IsMongoId, IsUUID, IsIn, IsBoolean, ValidateIf } from 'class-validator';
 import { TrackListItem } from '../contracts/track.contract.js';
 
 export class RecordAccountListenDto {
@@ -35,4 +35,16 @@ export class UpdateAccountPreferences {
 
 export class ArtworkWear {
   @ApiProperty({ type: 'integer', minimum: 0 }) count: number;
+}
+
+export const MUSIC_FINDING_STAMPS = ['rediscovered', 'unknownFeeling', 'safekeeping', 'unexplainedReplay', 'missingSummer', 'handleWithCare'] as const;
+
+export class MusicFinding {
+  @ApiProperty({ type: String, maxLength: 600 })
+  @IsString() @MaxLength(600)
+  note: string;
+
+  @ApiProperty({ enum: MUSIC_FINDING_STAMPS, isArray: true, maxItems: 6, uniqueItems: true })
+  @IsArray() @ArrayMaxSize(6) @ArrayUnique() @IsIn(MUSIC_FINDING_STAMPS, { each: true })
+  stamps: (typeof MUSIC_FINDING_STAMPS)[number][];
 }

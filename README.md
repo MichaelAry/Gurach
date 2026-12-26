@@ -12,6 +12,10 @@
 
 [Возможности](#возможности) · [Скриншоты](#скриншоты) · [Установка](#установка) · [Локальный запуск](#локальный-запуск) · [Документация](#документация)
 
+**Состояние на 25.12.2026.** [Проверка проекта](docs/execution/acceptance-report.md) · [Единый список заданий](docs/improvement-backlog.md#очередь) · [Подготовка к эксплуатации](docs/production-readiness.md)
+
+Результаты проверок объединённой версии и текущие исправления записаны в [журнале очереди](docs/improvement-backlog.md#журнал-очереди).
+
 ## Возможности
 
 - **Каталог и плеер.** Поиск по названию или исполнителю, страницы треков и очередь, которую можно менять прямо во время прослушивания. Плеер остаётся доступным при переходе между страницами и запоминает позицию.
@@ -19,20 +23,18 @@
 - **Главная.** Продолжение прослушивания, новые треки, подбор по исполнителям из недавних прослушиваний и избранного, а также активность друзей.
 - **Друзья и обсуждения.** Профили, заявки в друзья, комментарии к трекам и личные уведомления о заявках и новых комментариях к своим трекам.
 - **Публикация музыки.** Загрузка аудио с обложкой и метаданными, фоновая обработка и проверка на дубликаты.
-- **Два языка.** Английский по умолчанию, русский можно выбрать в интерфейсе.
+- **Язык и тема.** Английский по умолчанию, русский по выбору, светлая и тёмная темы.
+- **Метаданные.** При загрузке можно подобрать сведения об издании и вручную исправить предложенные поля. Доступны [MusicBrainz, TheAudioDB и Discogs](docs/design/track-metadata-autofill.md).
 
 ## Скриншоты
 
-Скриншоты будут добавлены отдельно.
+Снимки сделаны на тестовых данных в русской локали и светлой теме при ширине 1440 px: главная, каталог и редактор плейлистов. Примеры состояний интерфейса и правила съёмки описаны в [матрице визуальной приёмки](docs/design/warm-analog-editorial-acceptance.md), а сведения о снимках — в [docs/screenshots](docs/screenshots/README.md).
 
-<!--
-Когда изображения будут готовы, положите их в docs/screenshots/
-и вынесите ссылки ниже из комментария:
+![Главная страница Gurach](docs/screenshots/home.png)
 
-![Главная страница Gurach](docs/screenshots/home.webp)
-![Каталог и плеер Gurach](docs/screenshots/catalogue.webp)
-![Плейлисты Gurach](docs/screenshots/playlists.webp)
--->
+![Каталог и плеер Gurach](docs/screenshots/catalogue.png)
+
+![Плейлисты Gurach](docs/screenshots/playlists.png)
 
 ## Стек
 
@@ -88,13 +90,15 @@ PUBLIC_URL=http://localhost:5000 CORS_ORIGINS=http://localhost:3000 npm run star
 API_URL=http://localhost:5000 APP_ORIGIN=http://localhost:3000 npm run dev --prefix client
 ```
 
-Откройте [localhost:3000](http://localhost:3000). Готовность API можно проверить на [localhost:5000/health/ready](http://localhost:5000/health/ready).
+Откройте [localhost:3000](http://localhost:3000). [Проверка процесса](http://localhost:5000/health/live) и [готовность приложения](http://localhost:5000/health/ready) проверяют разные условия.
 
-> Новая база пуста. Скрипт запуска не загружает демоданные и не применяет миграции. Самостоятельная регистрация по умолчанию выключена. Для настройки аккаунтов, загрузки треков и других функций с отдельными требованиями см. [руководство разработчика](docs/development.md) и [инструкцию по миграциям](docs/execution/migrations.md).
+> **Пустая dev-база.** `dev-db.mjs up` запускает MongoDB без миграций и демоданных. До подготовки схемы `/health/ready` возвращает 503. Вариант установки с автоматической инициализацией новой базы описан [выше](#установка). Самостоятельная регистрация выключена. Условия работы с существующими данными приведены в [разделе о миграциях](docs/development.md#миграции).
 
 ## Документация
 
 - [Руководство разработчика](docs/development.md) — настройки окружения, база, миграции, запуск проверок.
-- [Архитектура](docs/architecture-review.md) · [Схема БД](DBScheme.png) · [Контракт OpenAPI](server/openapi.json)
+- [Клиент](client/README.md) · [API](server/README.md) · [Проверки и CI](docs/development.md#проверки-и-ci)
+- [Лаборатория идей](docs/design/strange-music-lab.md) · [Промпты](docs/design/strange-music-agent-prompts.md) · [Тема плеера](docs/design/fullscreen-artwork-theme.md)
+- [Архитектура](docs/architecture-review.md) · [Схема данных](docs/database-schema.md) · [Контракт OpenAPI](server/openapi.json)
 - [Главная](docs/implementation/home.md) · [Друзья](docs/execution/friends.md) · [Уведомления](docs/execution/notifications.md)
 - [Обработка аудио](docs/implementation/background-media.md) · [Управление регистрацией и аккаунтами](docs/implementation/controlled-registration.md) · [Локализация](docs/implementation/localization.md)

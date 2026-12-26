@@ -1,6 +1,6 @@
 # Gurach execution entry point
 
-Audience: the implementation agent, including GPT-6 Luna. This is an instruction runbook to implement the approved plan. It is not a record of completed application changes.
+**Archive.** The [P0–P8 ledger](progress.json) lists 61 verified steps and no next step. For current work start with the [unified queue](../improvement-backlog.md) and the [assessment](acceptance-report.md). The instructions below preserve the original procedure for replaying a specific phase.
 
 ## Start or resume
 
@@ -38,7 +38,7 @@ P2 startup repair can run before P1 only when needed to get a runnable baseline;
 
 ## Evidence and progress
 
-progress.json is initially all pending. Each step has status pending, in_progress, verified or blocked, plus changedFiles, checks, artifacts and notes. A check records its exact command, working directory, outcome, timestamp and relevant artifact path. Keep evidence concise and redact secrets. Large logs, patches, dumps and private migration reports belong in ignored .local/ or an explicitly identified private artifact directory; do not commit sensitive source diffs or user data.
+At the beginning of the original program, all steps were pending. Each step has status pending, in_progress, verified or blocked, plus changedFiles, checks, artifacts and notes. A check records its exact command, working directory, outcome, timestamp and relevant artifact path. Keep evidence concise and redact secrets. Large logs, patches, dumps and private migration reports belong in ignored .local/ or an explicitly identified private artifact directory; do not commit sensitive source diffs or user data.
 
 Use verified only after implementation and its required checks pass. If code is written but a real database/browser/tool is unavailable, keep the step blocked with notes distinguishing completed code from unverified behavior. Continue independent implementation/checks where useful; do not call dependent data migrations or overall completion verified.
 

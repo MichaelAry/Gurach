@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, integration/gur-01]
   pull_request:
   workflow_dispatch:
 
@@ -50,6 +50,8 @@ jobs:
           npm run lint --prefix server
           npm run build --prefix server
           npm run contracts:check --prefix server
+          npm run api:check --prefix client
+          git diff --exit-code -- server/openapi.json client/lib/api/schema.d.ts client/tsconfig.json
 
   integration:
     name: Authenticated Mongo replica-set integration
@@ -64,7 +66,13 @@ jobs:
           cache-dependency-path: server/package-lock.json
       - run: npm ci --prefix server
       - run: sudo apt-get update && sudo apt-get install --no-install-recommends -y ffmpeg libchromaprint-tools util-linux
-      - run: npm run test:isolated --prefix server
+      - name: Verify media tools and run isolated tests
+        run: |
+          ffmpeg -version
+          ffprobe -version
+          fpcalc -version
+          prlimit --version
+          npm run test:isolated --prefix server
 
   browser:
     name: Playwright browser smoke
@@ -85,7 +93,7 @@ jobs:
         env:
           CI: '1'
         working-directory: client
-        run: npm run test:e2e
+        run: npm run test:e2e -- --add-reporter=github
       - name: Upload sanitized Playwright failure context
         if: failure() && !cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -115,6 +123,8 @@ jobs:
           CI: '1'
           NEXT_TELEMETRY_DISABLED: '1'
         run: npm run test:e2e:https --prefix client
+      - name: Verify HTTPS run did not modify TypeScript config
+        run: git diff --exit-code -- client/tsconfig.json
       - name: Upload sanitized HTTPS Playwright failure context
         if: failure() && !cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

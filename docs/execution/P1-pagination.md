@@ -1,5 +1,7 @@
 # P1 — cursor pagination and bounded playback snapshot
 
+> **Archive.** The temporary queue snapshot was superseded by the persistent queue. Loading more catalogue pages preserves the queue. See the [P7 update](P7-queue.md) and [current tests](acceptance-report.md#диагностика).
+
 Prerequisite: P0 source baseline, runnable local dependencies; use isolated DB tests. Behavioral specification: ../implementation-plan.md P1.
 
 ## P1.1 DTO and cursor helpers

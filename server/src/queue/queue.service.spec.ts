@@ -21,7 +21,7 @@ it('initializes an absent queue once with automatic random entries', async () =>
   const result = await service.get(userId);
   expect(tracks.random).toHaveBeenCalledOnce();
   expect(queues.create).toHaveBeenCalledOnce();
-  expect(result).toMatchObject({ revision: 1, entries: [{ trackId: track._id, source: 'automatic', track }] });
+  expect(result).toMatchObject({ revision: 1, updatedAt: '2026-01-01T00:00:00.000Z', entries: [{ trackId: track._id, source: 'automatic', track }] });
 });
 
 it('preserves an existing queue, including a deliberately cleared one', async () => {
@@ -36,4 +36,11 @@ it('loads the winning queue when two sessions initialize concurrently', async ()
   queues.create.mockRejectedValueOnce({ code: 11000 });
   queues.findOne.mockReturnValueOnce({ exec: async () => null }).mockReturnValueOnce({ exec: async () => ({ revision: 2, entries: [] }) });
   expect(await service.get(userId)).toMatchObject({ revision: 2, entries: [] });
+});
+
+it('propagates an insertion error when there is no winning queue', async () => {
+  const { service, queues } = fixture();
+  const error = Object.assign(new Error('Duplicate key'), { code: 11000 });
+  queues.create.mockRejectedValueOnce(error);
+  await expect(service.get(userId)).rejects.toBe(error);
 });

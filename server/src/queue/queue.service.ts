@@ -5,7 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { Queue, type QueueEntry } from './schemas/queue.schema.js';
 import { assertQueueWrite, QUEUE_CAPACITY } from './queue-policy.js';
 import type { QueueWriteDto } from './dto/queue-write.dto.js';
-import { emptyQueue, type QueueResponseDto } from './dto/queue-response.dto.js';
+import type { QueueResponseDto } from './dto/queue-response.dto.js';
 import { TrackReadService } from '../track/track-read.service.js';
 import { QueueError } from './queue-error.js';
 
@@ -24,19 +24,22 @@ export class QueueService {
   }
   async get(userId: string): Promise<QueueResponseDto> {
     const owner = new Types.ObjectId(userId);
-    let row = await this.queues.findOne({ userId: owner }).exec();
-    if (!row) {
-      const tracks = await this.tracks.random();
-      const entries = tracks.map((track) => ({ entryId: randomUUID(), trackId: new Types.ObjectId(track._id), source: 'automatic' as const,
-        display: { name: track.name, artist: track.artist } }));
-      try {
-        row = await this.queues.create({ userId: owner, revision: 1, entries });
-      } catch (error) {
-        if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 11000) throw error;
-        row = await this.queues.findOne({ userId: owner }).exec();
-      }
+    const existing = await this.queues.findOne({ userId: owner }).exec();
+    if (existing) return this.hydrate(existing);
+
+    const tracks = await this.tracks.random();
+    const entries = tracks.map((track) => ({ entryId: randomUUID(), trackId: new Types.ObjectId(track._id), source: 'automatic' as const,
+      display: { name: track.name, artist: track.artist } }));
+    let row: Queue;
+    try {
+      row = await this.queues.create({ userId: owner, revision: 1, entries });
+    } catch (error) {
+      if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 11000) throw error;
+      const winner = await this.queues.findOne({ userId: owner }).exec();
+      if (!winner) throw error;
+      row = winner;
     }
-    return row ? this.hydrate(row) : emptyQueue();
+    return this.hydrate(row);
   }
   async put(userId: string, dto: QueueWriteDto): Promise<QueueResponseDto> {
     if (Array.isArray(dto.entries) && dto.entries.length > QUEUE_CAPACITY) throw new QueueError('QUEUE_FULL', 'Queue capacity exceeded');

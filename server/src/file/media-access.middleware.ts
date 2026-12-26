@@ -36,6 +36,8 @@ export class MediaAccessMiddleware implements NestMiddleware {
         if (!track || match[2].startsWith('.')) { response.sendStatus(404); return; }
         const title = [track.name, track.artist]
           .filter((value): value is string => typeof value === 'string')
+          // Strip ASCII controls from the download filename, including CR and LF.
+          // oxlint-disable-next-line no-control-regex
           .map((value) => value.replace(/[<>:"/\\|?*\u0000-\u001f\u007f]/g, '_').trim().replace(/[. ]+$/, ''))
           .filter(Boolean)
           .join(' - ');

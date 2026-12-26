@@ -80,3 +80,5 @@ Completion requires every applicable acceptance gate; blocked checks remain bloc
 ## Completion status
 
 The project owner confirmed all P8 steps complete on 2026-11-10. The execution tracker reflects that confirmation. This handover update does not add new test evidence for P8.2–P8.6.
+
+The [2026-12-23 assessment](acceptance-report.md) distinguishes historical sign-off, the current local snapshot and remote CI. For a new release, use the [production checklist](../production-readiness.md) and [ordered tasks](../improvement-backlog.md).

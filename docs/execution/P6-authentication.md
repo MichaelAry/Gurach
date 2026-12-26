@@ -1,5 +1,7 @@
 # P6 — local accounts, sessions, permissions and login
 
+> **Archive.** Provisioned accounts are still supported. [Controlled registration](../implementation/controlled-registration.md) added opt-in registration, recovery, moderation and quotas. Current HTTPS test results are recorded in the [assessment](acceptance-report.md#диагностика).
+
 Prerequisites: P2 reproducible runtime, P3 ownership DTOs and P4/P5 mutation paths. Default is provisioned local accounts, no public signup/external identity decision required.
 
 ## P6.1 Users and password service

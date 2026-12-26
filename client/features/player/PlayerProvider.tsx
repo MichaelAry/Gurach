@@ -16,6 +16,7 @@ import { acquireGuestAudioLease, releaseGuestAudioLease } from './guestAudioLeas
 import { GuestQueueImport } from '@/features/queue/components/GuestQueueImport'
 import { ListenProgress } from './listenProgress'
 import { cacheAudioAhead, prepareAudioCache } from './audioCache'
+import { useParasiteEvent } from '@/features/interface-parasite/ParasiteProvider'
 type RepeatMode = 'off' | 'all' | 'one'
 type PlayerSettings = { volume: number; muted: boolean; repeat: RepeatMode; shuffle: boolean }
 const DEFAULT_SETTINGS: PlayerSettings = { volume: 1, muted: false, repeat: 'off', shuffle: false }
@@ -125,15 +126,38 @@ function AudioPlayer({ children, enabled, identity, storageWarning }: { children
   const activeIdentity = useRef(identity)
   const restoredIdentity = useRef<string | null>(null)
   const playbackToPersist = useRef<SavedPlayback | null>(null)
-  const lastPersistAt = useRef(0)
+  const lastPersist = useRef<{ identity: string; at: number }>({ identity: '', at: 0 })
+  const oneOffEntryRef = useRef<QueueEntry | null>(oneOffEntry)
   const lastCacheAt = useRef(0)
   const session = useRef(0), counted = useRef<number | null>(null), intent = useRef<boolean | null>(null), savedTime = useRef<number | null>(null)
-  const listenProgress = useRef(new ListenProgress()), advancing = useRef(false), playbackId = useRef<string | null>(null)
+  const listenProgress = useRef(new ListenProgress()), advancing = useRef(false)
+  const qualifiedPlayback = useRef<{ id: string; at: number } | null>(null)
   const [playing, setPlaying] = useState(false)
   const [transportError, setTransportError] = useState<string | null>(null)
   const [progress, setProgress] = useState({ currentTime: 0, duration: 0 })
   const { volume, muted, repeat, shuffle, setVolume, toggleMute, cycleRepeat, toggleShuffle } = usePlayerSettings(identity, enabled)
   const shuffleOrder = useRef<{ identity: string; ids: string[] } | null>(null)
+  useEffect(() => { oneOffEntryRef.current = oneOffEntry }, [oneOffEntry])
+  const canPersistPlayback = useCallback((targetIdentity: string) => {
+    if (targetIdentity === 'loading') return false
+    return targetIdentity === 'guest' ? guestQueuePersistenceAvailable() : isConfirmed(targetIdentity)
+  }, [isConfirmed])
+  const writePlayback = useCallback((targetIdentity: string, playback: SavedPlayback) => {
+    if (!canPersistPlayback(targetIdentity)) return false
+    try {
+      localStorage.setItem(playbackKey(targetIdentity), JSON.stringify(playback))
+      lastPersist.current = { identity: targetIdentity, at: Date.now() }
+      return true
+    } catch { return false }
+  }, [canPersistPlayback])
+  const buildPlayback = useCallback((selectedEntryId: string | null, fallbackPosition: number): SavedPlayback => {
+    const audio = audioRef.current
+    const fallback = Number.isFinite(fallbackPosition) ? Math.max(0, fallbackPosition) : 0
+    const position = savedTime.current !== null ? Math.max(0, savedTime.current)
+      : selectedEntryId && source.current === selectedEntryId && audio && Number.isFinite(audio.currentTime)
+        ? Math.max(0, audio.currentTime) : fallback
+    return { version: 1, selectedEntryId, position }
+  }, [])
   useEffect(() => {
     const audio = audioRef.current
     if (audio) { audio.volume = volume; audio.muted = muted }
@@ -155,6 +179,7 @@ function AudioPlayer({ children, enabled, identity, storageWarning }: { children
   }, [identity, shuffle, store])
   useEffect(() => { traversal() }, [traversal, state.canonical.entries])
   const recordListen = useRecordListen()
+  const reportParasiteEvent = useParasiteEvent()
   const selected = state.canonical.entries.find((entry) => entry.entryId === state.selectedEntryId)
   const current = oneOffEntry?.track ?? (selected?.availability === 'playable' ? selected.track : null)
   const playbackEntryId = oneOffEntry?.entryId ?? state.selectedEntryId
@@ -208,7 +233,7 @@ function AudioPlayer({ children, enabled, identity, storageWarning }: { children
     actionEpoch.current++; retryInFlight.current = false
     setOneOffEntry(null); setFullQueueEntry(null); setAudioError(null); setRetrying(false)
     source.current = null; intent.current = null; savedTime.current = null; counted.current = null
-    session.current++; listenProgress.current = new ListenProgress(); playbackId.current = null; advancing.current = false
+    session.current++; listenProgress.current = new ListenProgress(); qualifiedPlayback.current = null; advancing.current = false
     setPlaying(false); setProgress({ currentTime: 0, duration: 0 }); setTransportError(null)
     releaseGuestAudioLease()
   }, [identity])
@@ -222,7 +247,7 @@ function AudioPlayer({ children, enabled, identity, storageWarning }: { children
     audio.pause(); source.current = playbackEntryId; session.current++; lastCacheAt.current = 0
     counted.current = null
     setAudioError(null); setTransportError(null); retryInFlight.current = false; setRetrying(false)
-    listenProgress.current = new ListenProgress(); playbackId.current = null; advancing.current = false
+    listenProgress.current = new ListenProgress(); qualifiedPlayback.current = null; advancing.current = false
     audio.src = current.audio; audio.currentTime = 0; audio.load()
     if (resume) void playAudio()
   }, [playbackEntryId, current?.audio, enabled, identity, playAudio])
@@ -406,27 +431,39 @@ function AudioPlayer({ children, enabled, identity, storageWarning }: { children
     playbackToPersist.current = { version: 1, selectedEntryId: state.selectedEntryId, position: Number.isFinite(progress.currentTime) ? Math.max(0, progress.currentTime) : 0 }
   }, [state.selectedEntryId, progress.currentTime, oneOffEntry])
   useEffect(() => {
-    if (oneOffEntry || !enabled || state.status !== 'ready' || identity === 'loading' || (identity === 'guest' && !guestQueuePersistenceAvailable())) return
+    if (!enabled || state.status !== 'ready' || identity === 'loading' || oneOffEntry || !state.selectedEntryId) return
+    writePlayback(identity, buildPlayback(state.selectedEntryId, 0))
+  }, [enabled, identity, state.status, state.selectedEntryId, oneOffEntry, viewer.confirmed, writePlayback, buildPlayback])
+  useEffect(() => {
+    if (oneOffEntry || !enabled || state.status !== 'ready' || identity === 'loading' || !state.selectedEntryId || !canPersistPlayback(identity)) return
+    const previous = lastPersist.current
+    const delay = previous.identity === identity && previous.at ? Math.max(0, 1000 - (Date.now() - previous.at)) : 0
     const timer = window.setTimeout(() => {
-      if (identity !== 'guest' && !isConfirmed(identity)) return
-      try { localStorage.setItem(playbackKey(identity), JSON.stringify(playbackToPersist.current)); lastPersistAt.current = Date.now() } catch { /* Playback resume is optional when storage is unavailable. */ }
-    }, lastPersistAt.current ? Math.max(0, 1000 - (Date.now() - lastPersistAt.current)) : 0)
+      if (oneOffEntryRef.current || !canPersistPlayback(identity)) return
+      const playback = playbackToPersist.current
+      if (!playback || playback.selectedEntryId !== state.selectedEntryId) return
+      writePlayback(identity, playback)
+    }, delay)
     return () => window.clearTimeout(timer)
-  }, [enabled, identity, state.status, state.selectedEntryId, progress.currentTime, oneOffEntry, isConfirmed])
+  }, [enabled, identity, state.status, state.selectedEntryId, progress.currentTime, oneOffEntry, viewer.confirmed, canPersistPlayback, writePlayback])
   useEffect(() => {
     const save = () => {
-      if (identity === 'loading' || (identity !== 'guest' && !isConfirmed(identity)) || (identity === 'guest' && !guestQueuePersistenceAvailable())) return
-      const audio = audioRef.current
-      const playback = playbackToPersist.current
-      if (!playback || source.current !== playback.selectedEntryId) return
-      const position = audio && Number.isFinite(audio.currentTime) ? audio.currentTime : playback.position
-      try { localStorage.setItem(playbackKey(identity), JSON.stringify({ ...playback, position })) } catch { /* Optional resume state. */ }
+      if (!enabled || identity === 'loading' || !canPersistPlayback(identity)) return
+      const snapshot = store.getSnapshot()
+      if (snapshot.status !== 'ready' || oneOffEntryRef.current || !snapshot.selectedEntryId) return
+      const persisted = playbackToPersist.current
+      const fallback = persisted?.selectedEntryId === snapshot.selectedEntryId ? persisted.position : 0
+      writePlayback(identity, buildPlayback(snapshot.selectedEntryId, fallback))
     }
     const hidden = () => { if (document.visibilityState === 'hidden') save() }
     window.addEventListener('pagehide', save)
     document.addEventListener('visibilitychange', hidden)
-    return () => { window.removeEventListener('pagehide', save); document.removeEventListener('visibilitychange', hidden) }
-  }, [identity, isConfirmed])
+    return () => {
+      window.removeEventListener('pagehide', save)
+      document.removeEventListener('visibilitychange', hidden)
+      save()
+    }
+  }, [identity, store, enabled, canPersistPlayback, buildPlayback, writePlayback])
   const value = useMemo<Transport>(() => ({ current, queue: state.canonical.entries.flatMap((entry) => entry.track ? [entry.track] : []), playing,
     selectedEntryId: playbackEntryId, position: oneOffEntry ? 0 : state.canonical.entries.findIndex((entry) => entry.entryId === state.selectedEntryId) + 1,
     count: state.canonical.entries.length, pending: state.status === 'pending' || state.status === 'loading', error: audioError ?? transportError ?? (viewer.error ? localMessage('yourSessionCouldNotBeConfirmedCurrentAudioIs') : null) ?? storageWarning ?? state.error,
@@ -440,8 +477,12 @@ function AudioPlayer({ children, enabled, identity, storageWarning }: { children
     if (!listenProgress.current.qualifies(audio.duration) || counted.current === session.current || !isConfirmed(identity === 'guest' ? null : identity)) return
     const active = session.current
     counted.current = active
-    playbackId.current ??= crypto.randomUUID()
-    void recordListen(current._id, playbackId.current).then((ok) => { if (!ok && counted.current === active) counted.current = null })
+    if (!qualifiedPlayback.current) {
+      qualifiedPlayback.current = { id: crypto.randomUUID(), at: Date.now() }
+      reportParasiteEvent({ type: 'listen', id: current._id, artist: current.artist, playbackId: qualifiedPlayback.current.id })
+    }
+    const { id, at } = qualifiedPlayback.current
+    void recordListen(current._id, id, at).then((ok) => { if (!ok && counted.current === active) counted.current = null })
   }
   function suspendListen() {
     collectListen()
@@ -469,7 +510,7 @@ function AudioPlayer({ children, enabled, identity, storageWarning }: { children
       setAudioError(code === 3 || code === 4 ? localMessage('couldNotDecodeTheAudioOrTheFormatIs') : localMessage('couldNotLoadAudioCheckYourConnectionAndSelect'))
       if (identity === 'guest') releaseGuestAudioLease()
     }}
-    onEnded={() => { suspendListen(); setPlaying(false); session.current++; listenProgress.current = new ListenProgress(); playbackId.current = null; if (repeat === 'one' || (oneOffEntry && repeat === 'all')) restart(); else if (!oneOffEntry) next(); else if (identity === 'guest') releaseGuestAudioLease() }}
+    onEnded={() => { suspendListen(); setPlaying(false); session.current++; listenProgress.current = new ListenProgress(); qualifiedPlayback.current = null; if (repeat === 'one' || (oneOffEntry && repeat === 'all')) restart(); else if (!oneOffEntry) next(); else if (identity === 'guest') releaseGuestAudioLease() }}
     onEmptied={() => setProgress({ currentTime: 0, duration: 0 })}
     onTimeUpdate={() => { collectListen(); if (!audioRef.current?.paused) warmAudio(); setProgress((old) => ({ ...old, currentTime: audioRef.current?.currentTime ?? 0 })) }}
     onLoadedMetadata={() => { const audio = audioRef.current!; if (savedTime.current !== null && Number.isFinite(audio.duration)) { audio.currentTime = Math.min(savedTime.current, audio.duration); savedTime.current = null }; warmAudio(true); setProgress({ currentTime: audio.currentTime, duration: Number.isFinite(audio.duration) ? audio.duration : 0 }) }} />

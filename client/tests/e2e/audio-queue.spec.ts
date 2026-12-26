@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { addTrackToQueue } from './track-actions'
 
 test('pauses and resumes playback with Space without scrolling the catalogue', async ({ page }) => {
   await page.goto('/tracks')
@@ -66,6 +67,16 @@ test('restarts duplicate occurrences and commits current removal/clear through t
   await page.getByRole('button', { name: 'Войти', exact: true }).click()
   await expect(page).toHaveURL(/\/tracks$/)
   const footer = page.getByRole('contentinfo'), audio = page.locator('audio')
+  const openQueue = footer.getByRole('button', { name: /Открыть очередь/ })
+  const queue = page.getByRole('region', { name: 'Очередь воспроизведения' })
+  await expect(openQueue).toHaveAccessibleName('Открыть очередь, 3 из 100')
+  await openQueue.click()
+  await queue.getByRole('button', { name: 'Убрать: 2. Track 3 — Artist 3' }).click()
+  await expect(queue.getByText('2 / 100 треков')).toBeVisible()
+  await queue.getByRole('button', { name: 'Закрыть' }).click()
+  await addTrackToQueue(page, 'Track 1')
+  await expect(openQueue).toHaveAccessibleName('Открыть очередь, 3 из 100')
+
   let listenRequests = 0
   page.on('request', (request) => { if (new URL(request.url()).pathname === '/api/account/listens') listenRequests++ })
   await expect(audio).toHaveCount(1)
@@ -85,7 +96,6 @@ test('restarts duplicate occurrences and commits current removal/clear through t
   await expect.poll(() => listenRequests, { timeout: 10_000 }).toBe(2)
   await audio.evaluate((node: HTMLAudioElement) => { node.playbackRate = 0.25 })
   await footer.getByRole('button', { name: /Открыть очередь/ }).click()
-  const queue = page.getByRole('region', { name: 'Очередь воспроизведения' })
   await queue.getByRole('button', { name: 'Выше: 3. Track 2 — Artist 2' }).click()
   await queue.getByRole('button', { name: 'Закрыть' }).click()
   await expect(footer.getByText('3 / 3', { exact: true })).toBeVisible()

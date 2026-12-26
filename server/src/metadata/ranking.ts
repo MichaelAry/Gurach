@@ -24,11 +24,11 @@ export interface Recording {
 }
 
 export function escapeLucene(value: string) {
-  return value.replace(/[+\-!(){}\[\]^"~*?:\\/|&]/g, '\\$&');
+  return value.replace(/[+\-!(){}\x5B\x5D^"~*?:\\/|&]/g, '\\$&');
 }
 
 function splitTitle(title: string) {
-  const suffix = /\s*(?:\(([^()]+)\)|\[([^\[\]]+)\]|\s[-–—]\s(.+))\s*$/u.exec(title);
+  const suffix = /\s*(?:\(([^()]+)\)|\x5B([^\x5B\x5D]+)\x5D|\s[-–—]\s(.+))\s*$/u.exec(title);
   const label = suffix?.slice(1).find(Boolean)?.trim();
   return suffix && label && /\b(radio edit|extended|remix|live)\b/iu.test(label)
     ? { title: title.slice(0, suffix.index), label }
