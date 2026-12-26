@@ -8,7 +8,6 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { AppModule } from '../src/app.module.js';
 import { ApiErrorFilter } from '../src/common/api-error.filter.js';
 import { assertIsolatedTestDatabase } from '../src/common/test-database.js';
-import { socialRelationsMigration } from '../src/scripts/migrations/007-social-relations.js';
 import { NotificationsService } from '../src/notifications/notifications.service.js';
 import type { NotificationsPage } from '../src/notifications/notifications.contract.js';
 
@@ -32,7 +31,6 @@ beforeAll(async () => {
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
   await app.init();
   db = app.get<{ db: Db }>(getConnectionToken()).db;
-  await socialRelationsMigration.finalize?.(db);
   await db.collection('users').insertMany([
     { _id: viewer, username: `viewer_${String(viewer)}`, displayName: 'Viewer', role: 'user', disabled: false },
     { _id: activeActor, username: `active_${String(activeActor)}`, displayName: 'Active', role: 'user', disabled: false },

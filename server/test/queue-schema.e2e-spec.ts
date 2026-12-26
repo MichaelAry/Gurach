@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { MongoClient, ObjectId } from 'mongodb';
 import { assertIsolatedTestDatabase } from '../src/common/test-database.js';
 import { queueIndexesMigration } from '../src/scripts/migrations/006-queue-indexes.js';
-const uri = process.env.MONGODB_URI!;
+const uri = process.env.MIGRATOR_MONGODB_URI ?? process.env.MONGODB_URI!;
 const name = new URL(uri).pathname.slice(1);
 assertIsolatedTestDatabase(name);
 const client = new MongoClient(uri);

@@ -16,7 +16,7 @@ const users = connection.model(User.name, UserSchema);
 const sessions = connection.model(Session.name, SessionSchema);
 const passwords = new PasswordService();
 const service = new SessionService(users, sessions, passwords);
-beforeAll(async () => { await connection.asPromise(); await authIndexesMigration.finalize!(connection.db!); });
+beforeAll(async () => { await connection.asPromise(); });
 afterAll(async () => { await users.deleteMany({ username: { $in: ['session_fixture', 'provision_fixture'] } }); await sessions.deleteMany({}); await connection.close(); });
 
 it('handles provisioning races and updates explicitly with session revocation', async () => {

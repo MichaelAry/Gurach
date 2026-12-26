@@ -5,6 +5,7 @@ import path from 'node:path';
 import mongoose from 'mongoose';
 import { MongoClient, ObjectId } from 'mongodb';
 import { HealthController } from '../src/health/health.controller.js';
+import { ShutdownState } from '../src/health/shutdown-state.service.js';
 import { createTargetFingerprint } from '../src/scripts/lib/migration-context.js';
 import { MigrationRunner } from '../src/scripts/lib/migration-runner.js';
 import { migrationDefinitions } from '../src/scripts/migrations/registry.js';
@@ -143,7 +144,7 @@ describe('schema evolution on isolated copies', () => {
         dbName: databaseName, autoIndex: false, autoCreate: false, serverSelectionTimeoutMS: 10_000,
       });
       await healthConnection.asPromise();
-      const health = new HealthController(healthConnection);
+      const health = new HealthController(healthConnection, new ShutdownState());
       await expect(health.ready()).resolves.toEqual({ status: 'ok' });
 
       expect((await runner.verify(migrationDefinitions.find(({ id }) => id === '013-service-indexes')!, {
