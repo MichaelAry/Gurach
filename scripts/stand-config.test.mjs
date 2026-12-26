@@ -12,10 +12,13 @@ import {
 } from './lib/stand-config.mjs';
 
 const name = 'staging-test01';
+const nodeImage = 'node:24.21.0-bookworm-slim@sha256:' + 'a'.repeat(64);
+const mongoImage = 'mongo@sha256:' + 'b'.repeat(64);
+const sourceRevision = 'c'.repeat(40);
 
 async function validEnv(overrides = {}) {
   const ports = await allocateStandPorts();
-  return createStandEnv(name, { nodeVersion: '24.21.0', ...ports, overrides });
+  return createStandEnv(name, { nodeImage, mongoImage, sourceRevision, ...ports, overrides });
 }
 
 test('generates a valid, self-consistent stand configuration with independent keys', async () => {
@@ -25,6 +28,7 @@ test('generates a valid, self-consistent stand configuration with independent ke
     env.GURACH_MONGO_KEY,
     env.GURACH_MONGO_ROOT_PASSWORD,
     env.GURACH_MONGO_APP_PASSWORD,
+    env.GURACH_MONGO_MIGRATOR_PASSWORD,
     env.GURACH_INITIAL_PASSWORD,
     env.GURACH_CACHE_SECRET,
     env.GURACH_BFF_PROXY_SECRET,
@@ -54,6 +58,12 @@ test('rejects mismatched or incomplete addresses before startup', async () => {
   assert.ok(validateStandEnv(withoutSecret).some((e) => e.includes('GURACH_CACHE_SECRET is required')));
   const { GURACH_FIELD_KEYRING_B64: __, ...withoutKeyring } = env;
   assert.ok(validateStandEnv(withoutKeyring).some((e) => e.includes('GURACH_FIELD_KEYRING_B64 is required')));
+  const { GURACH_MONGO_MIGRATOR_PASSWORD: ___, ...withoutMigrator } = env;
+  assert.ok(validateStandEnv(withoutMigrator).some((e) => e.includes('GURACH_MONGO_MIGRATOR_PASSWORD is required')));
+  assert.ok(validateStandEnv({ ...env, GURACH_NODE_IMAGE: 'node:24-bookworm-slim' }).some((e) => e.includes('GURACH_NODE_IMAGE')));
+  assert.ok(validateStandEnv({ ...env, GURACH_MONGO_IMAGE: 'mongo:latest' }).some((e) => e.includes('GURACH_MONGO_IMAGE')));
+  assert.ok(validateStandEnv({ ...env, GURACH_SOURCE_REVISION: 'short' }).some((e) => e.includes('GURACH_SOURCE_REVISION')));
+  assert.ok(validateStandEnv({ ...env, GURACH_MONGO_MIGRATOR_PASSWORD: env.GURACH_MONGO_APP_PASSWORD }).some((e) => e.includes('independent')));
 });
 
 test('rejects shared keys, weak secrets, external integrations and unsafe resources', async () => {
@@ -79,12 +89,12 @@ test('rejects unsafe names and non-unique resources', async () => {
   const env = await validEnv();
   for (const badName of ['ab', 'BadName', '-leading', 'two_words', 'a'.repeat(25)]) {
     const ports = await allocateStandPorts();
-    const candidate = createStandEnv('valid-name', { nodeVersion: '24.21.0', ...ports });
+    const candidate = createStandEnv('valid-name', { nodeImage, mongoImage, sourceRevision, ...ports });
     assert.ok(validateStandEnv({ ...candidate, GURACH_STAND_NAME: badName }).some((e) => e.includes('GURACH_STAND_NAME')));
   }
   const ports = await allocateStandPorts();
   assert.equal(ports.apiPort !== ports.webPort, true);
-  const renamed = createStandEnv(name, { nodeVersion: '24.21.0', ...ports, overrides: {
+  const renamed = createStandEnv(name, { nodeImage, mongoImage, sourceRevision, ...ports, overrides: {
     GURACH_API_IMAGE: 'gurach-api:local',
   } });
   assert.ok(validateStandEnv(renamed).some((e) => e.includes('GURACH_API_IMAGE')));
@@ -94,7 +104,7 @@ test('rejects unsafe names and non-unique resources', async () => {
 test('builds opt-in TLS mode with separate ingress ports and strict origins', async () => {
   const ports = await allocateStandPorts([], true);
   const env = createStandEnv(name, {
-    nodeVersion: '24.21.0', ...ports, mode: 'tls', ingressUid: 1001, ingressGid: 1001,
+    nodeImage, mongoImage, sourceRevision, ...ports, mode: 'tls', ingressUid: 1001, ingressGid: 1001,
   });
   assert.deepEqual(validateStandEnv(env), []);
   const origin = `https://app.${name}.gurach.test:${ports.httpsPort}`;

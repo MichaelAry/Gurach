@@ -11,6 +11,8 @@ const FIELD_KEY_HEX_PATTERN = /^[a-f0-9]{64}$/i;
 const FIELD_KEY_BASE64URL_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const PASSWORD_PATTERN = /^[A-Za-z0-9._~-]{24,128}$/;
 const MONGO_KEY_PATTERN = /^[A-Za-z0-9+/_-]{512,2048}$/;
+const PINNED_IMAGE_PATTERN = /^[^\s@]+(?::[^\s@]+)?@sha256:[a-f0-9]{64}$/;
+const SOURCE_REVISION_PATTERN = /^[a-f0-9]{40}$/;
 const MEMORY_PATTERN = /^(\d+)([mg])$/;
 const CPU_PATTERN = /^(?:0\.\d+|[1-9]\d*(?:\.\d+)?)$/;
 const EXTERNAL_KEYS = [
@@ -154,10 +156,12 @@ export function validateStandEnv(values) {
   const errors = [];
   const required = [
     'GURACH_STAND_ID', 'GURACH_STAND_MODE', 'GURACH_STAND_NAME', 'GURACH_STAND_PROJECT', 'GURACH_STAND_NETWORK',
-    'GURACH_NODE_VERSION', 'GURACH_API_IMAGE', 'GURACH_CLIENT_IMAGE',
+    'GURACH_NODE_IMAGE', 'GURACH_MONGO_IMAGE', 'GURACH_SOURCE_REVISION',
+    'GURACH_API_IMAGE', 'GURACH_CLIENT_IMAGE',
     'GURACH_API_PORT', 'GURACH_WEB_PORT', 'GURACH_API_PUBLIC_URL', 'GURACH_WEB_ORIGIN',
     'GURACH_CORS_ORIGINS', 'GURACH_API_INTERNAL_URL', 'GURACH_CACHE_EVENT_URL',
     'GURACH_MONGO_KEY', 'GURACH_MONGO_ROOT_PASSWORD', 'GURACH_MONGO_APP_PASSWORD',
+    'GURACH_MONGO_MIGRATOR_PASSWORD',
     'GURACH_CACHE_SECRET', 'GURACH_BFF_PROXY_SECRET', 'GURACH_EDGE_PROXY_SECRET',
     'GURACH_FIELD_KEYRING_B64', 'GURACH_INITIAL_PASSWORD',
     'GURACH_SHUTDOWN_DRAIN_MS', 'GURACH_SHUTDOWN_DRAIN_DELAY_MS',
@@ -177,8 +181,13 @@ export function validateStandEnv(values) {
     if (values.GURACH_API_IMAGE !== imageFor(name, 'api')) errors.push('GURACH_API_IMAGE must be a stand-unique local image');
     if (values.GURACH_CLIENT_IMAGE !== imageFor(name, 'client')) errors.push('GURACH_CLIENT_IMAGE must be a stand-unique local image');
   }
-  if (values.GURACH_NODE_VERSION && !/^\d+\.\d+\.\d+$/.test(values.GURACH_NODE_VERSION)) {
-    errors.push('GURACH_NODE_VERSION must be a semantic version');
+  for (const key of ['GURACH_NODE_IMAGE', 'GURACH_MONGO_IMAGE']) {
+    if (values[key] && !PINNED_IMAGE_PATTERN.test(values[key])) {
+      errors.push(`${key} must be an immutable image reference pinned by sha256 digest`);
+    }
+  }
+  if (values.GURACH_SOURCE_REVISION && !SOURCE_REVISION_PATTERN.test(values.GURACH_SOURCE_REVISION)) {
+    errors.push('GURACH_SOURCE_REVISION must be a 40-character lowercase git revision');
   }
 
   const mode = values.GURACH_STAND_MODE;
@@ -236,6 +245,7 @@ export function validateStandEnv(values) {
   const passwords = [
     ['GURACH_MONGO_ROOT_PASSWORD', values.GURACH_MONGO_ROOT_PASSWORD],
     ['GURACH_MONGO_APP_PASSWORD', values.GURACH_MONGO_APP_PASSWORD],
+    ['GURACH_MONGO_MIGRATOR_PASSWORD', values.GURACH_MONGO_MIGRATOR_PASSWORD],
     ['GURACH_INITIAL_PASSWORD', values.GURACH_INITIAL_PASSWORD],
   ];
   for (const [key, value] of passwords) {
@@ -261,7 +271,8 @@ export function validateStandEnv(values) {
   }
   const secretValues = [
     values.GURACH_MONGO_KEY, values.GURACH_MONGO_ROOT_PASSWORD, values.GURACH_MONGO_APP_PASSWORD,
-    values.GURACH_INITIAL_PASSWORD, values.GURACH_CACHE_SECRET, values.GURACH_BFF_PROXY_SECRET,
+    values.GURACH_MONGO_MIGRATOR_PASSWORD, values.GURACH_INITIAL_PASSWORD,
+    values.GURACH_CACHE_SECRET, values.GURACH_BFF_PROXY_SECRET,
     values.GURACH_EDGE_PROXY_SECRET, values.GURACH_FIELD_KEYRING_B64,
   ].filter(Boolean);
   if (new Set(secretValues).size !== secretValues.length) {
@@ -331,6 +342,7 @@ export function generateStandSecrets() {
     GURACH_MONGO_KEY: randomBytes(768).toString('base64').replace(/=+$/, ''),
     GURACH_MONGO_ROOT_PASSWORD: token(32),
     GURACH_MONGO_APP_PASSWORD: token(32),
+    GURACH_MONGO_MIGRATOR_PASSWORD: token(32),
     GURACH_INITIAL_PASSWORD: token(32),
     GURACH_CACHE_SECRET: token(32),
     GURACH_BFF_PROXY_SECRET: token(32),
@@ -340,7 +352,9 @@ export function generateStandSecrets() {
 }
 
 export function createStandEnv(name, {
-  nodeVersion,
+  nodeImage,
+  mongoImage,
+  sourceRevision,
   apiPort,
   webPort,
   mode = 'direct',
@@ -360,7 +374,9 @@ export function createStandEnv(name, {
     GURACH_STAND_NAME: name,
     GURACH_STAND_PROJECT: projectFor(name),
     GURACH_STAND_NETWORK: networkFor(name),
-    GURACH_NODE_VERSION: nodeVersion,
+    GURACH_NODE_IMAGE: nodeImage,
+    GURACH_MONGO_IMAGE: mongoImage,
+    GURACH_SOURCE_REVISION: sourceRevision,
     GURACH_API_IMAGE: imageFor(name, 'api'),
     GURACH_CLIENT_IMAGE: imageFor(name, 'client'),
     GURACH_API_PORT: String(apiPort),
@@ -432,6 +448,8 @@ export function publicStandState(name, env, paths) {
     ports: { api: Number(env.GURACH_API_PORT), web: Number(env.GURACH_WEB_PORT) },
     urls,
     images: { api: env.GURACH_API_IMAGE, client: env.GURACH_CLIENT_IMAGE },
+    baseImages: { node: env.GURACH_NODE_IMAGE, mongo: env.GURACH_MONGO_IMAGE },
+    sourceRevision: env.GURACH_SOURCE_REVISION,
     volumes: { database: volumeFor(name, 'database'), media: volumeFor(name, 'media') },
     stateDir: paths.stateDir,
     envFile: paths.envFile,

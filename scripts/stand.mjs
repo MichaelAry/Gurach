@@ -1,5 +1,5 @@
 import { chmod, chown, lstat, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import net from 'node:net';
@@ -29,8 +29,10 @@ const composeFile = path.join(root, 'deploy', 'stand', 'compose.yml');
 const composeBuildFile = path.join(root, 'deploy', 'stand', 'compose.build.yml');
 const composeOverrideFile = path.join(root, 'deploy', 'stand', 'compose.override.yml');
 const SECRET_KEY = /(PASSWORD|SECRET|MONGO_KEY|INITIAL_PASSWORD|FIELD_KEYRING)/;
-const MIGRATION_SERVICES = ['mongodb', 'setup', 'api', 'client'];
+const MIGRATION_SERVICES = ['mongodb', 'roles', 'setup', 'api', 'client'];
 const INGRESS_SERVICE = 'ingress';
+const BASE_IMAGES_FILE = path.join(root, 'deploy', 'base-images.env');
+const ENSURE_USERS_SCRIPT = path.join(root, 'docker', 'mongo', 'ensure-users.js');
 
 function servicesFor(stand) {
   return stand?.state?.mode === 'tls' ? [...MIGRATION_SERVICES, INGRESS_SERVICE] : MIGRATION_SERVICES;
@@ -82,6 +84,28 @@ function dockerJson(args) {
 
 function dockerAvailable() {
   return docker(['info'], { allowFailure: true }).status === 0;
+}
+
+function readPinnedBaseImages() {
+  let values;
+  try {
+    values = parseEnv(readFileSync(BASE_IMAGES_FILE, 'utf8'));
+  } catch {
+    fail('deploy/base-images.env is required for pinned stand images');
+  }
+  const nodeImage = values.GURACH_NODE_IMAGE;
+  const mongoImage = values.GURACH_MONGO_IMAGE;
+  if (typeof nodeImage !== 'string' || typeof mongoImage !== 'string') {
+    fail('deploy/base-images.env must define GURACH_NODE_IMAGE and GURACH_MONGO_IMAGE');
+  }
+  return { nodeImage, mongoImage };
+}
+
+function currentSourceRevision() {
+  const configured = process.env.GURACH_STAND_SOURCE_REVISION?.trim();
+  const revision = configured || spawnSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).stdout?.trim();
+  if (!/^[a-f0-9]{40}$/.test(revision ?? '')) fail('Could not determine a 40-character source revision for stand image labels');
+  return revision;
 }
 
 function composeAvailable() {
@@ -181,13 +205,16 @@ async function createStand(name, mode = 'direct') {
   if (mode !== 'direct' && mode !== 'tls') fail('Stand mode must be direct or tls');
   const paths = statePaths(name);
   if (existsSync(paths.stateDir)) fail(`Stand "${name}" already exists`);
-  const nodeVersion = (await readFile(path.join(root, '.node-version'), 'utf8')).trim();
+  const { nodeImage, mongoImage } = readPinnedBaseImages();
+  const sourceRevision = currentSourceRevision();
   const ports = await allocateStandPorts(await usedStandPorts(), mode === 'tls');
   const hostUid = typeof process.getuid === 'function' ? process.getuid() : 1000;
   const hostGid = typeof process.getgid === 'function' ? process.getgid() : 1000;
   const ingressUid = hostUid === 0 ? 65532 : hostUid;
   const ingressGid = hostGid === 0 ? 65532 : hostGid;
-  const env = createStandEnv(name, { nodeVersion, ...ports, mode, ingressUid, ingressGid });
+  const env = createStandEnv(name, {
+    nodeImage, mongoImage, sourceRevision, ...ports, mode, ingressUid, ingressGid,
+  });
   assertStandEnv(env);
   activeSecrets = Object.entries(env).filter(([key]) => SECRET_KEY.test(key)).map(([, value]) => value);
   await mkdir(standsRoot, { recursive: true, mode: 0o700 });
@@ -285,7 +312,7 @@ function assertOwnership(stand) {
     const expected = expectedContainerName(stand.state, service);
     const exact = inspectOptional('container', expected);
     if (exact) {
-      const expectedRole = { mongodb: 'database', setup: 'setup', api: 'api', client: 'web', ingress: 'ingress' }[service];
+      const expectedRole = { mongodb: 'database', roles: 'roles', setup: 'setup', api: 'api', client: 'web', ingress: 'ingress' }[service];
       assertOwnedContainer(exact, stand.state, expectedRole);
       if (labelsOf(exact)['com.docker.compose.service'] !== service) {
         fail(`Refusing to touch container ${expected}: expected compose service ${service}`);
@@ -350,7 +377,7 @@ function assertNewStandCollisions(stand) {
   for (const service of servicesFor(stand)) {
     const existing = inspectOptional('container', expectedContainerName(stand.state, service));
     if (existing) {
-      const expectedRole = { mongodb: 'database', setup: 'setup', api: 'api', client: 'web', ingress: 'ingress' }[service];
+      const expectedRole = { mongodb: 'database', roles: 'roles', setup: 'setup', api: 'api', client: 'web', ingress: 'ingress' }[service];
       assertOwnedContainer(existing, stand.state, expectedRole);
       if (labelsOf(existing)['com.docker.compose.service'] !== service) {
         fail(`Refusing to touch container ${expectedContainerName(stand.state, service)}: unexpected service label`);
@@ -440,7 +467,7 @@ async function ensureIngressSetup(stand) {
 }
 
 function containerFetch(container, url, timeoutMs = 3000) {
-  const code = `fetch(${JSON.stringify(url)},{signal:AbortSignal.timeout(${Math.max(500, timeoutMs - 200)})}).then(async r=>{console.log(JSON.stringify({status:r.status,cache:r.headers.get('cache-control')||'',body:await r.text()}))}).catch(()=>process.exit(1))`;
+  const code = `fetch(${JSON.stringify(url)},{signal:AbortSignal.timeout(${Math.max(500, timeoutMs - 200)})}).then(async r=>{console.log(JSON.stringify({status:r.status,cache:r.headers.get('cache-control')||'',headers:Object.fromEntries(r.headers.entries()),body:await r.text()}))}).catch(()=>process.exit(1))`;
   const result = docker(['exec', container.Id, 'node', '-e', code], { allowFailure: true });
   if (result.status !== 0) return { status: 0, headers: new Map(), text: '', cache: '' };
   try {
@@ -449,7 +476,7 @@ function containerFetch(container, url, timeoutMs = 3000) {
       status: parsed.status,
       cache: parsed.cache,
       text: parsed.body,
-      headers: { get: (name) => name.toLowerCase() === 'cache-control' ? parsed.cache : null },
+      headers: parsed.headers ?? new Map(),
     };
   } catch {
     return { status: 0, headers: new Map(), text: '', cache: '' };
@@ -509,6 +536,146 @@ function headerValue(response, name) {
   const value = response.headers?.[name.toLowerCase()] ?? response.headers?.get?.(name);
   if (Array.isArray(value)) return value[0] ?? '';
   return value ?? '';
+}
+
+async function browserRequest(stand, pathname, { method = 'GET', headers = {}, body = null } = {}) {
+  if (stand.state.mode === 'tls') return httpsProbe(stand, pathname, { method, headers, body });
+  try {
+    const response = await fetch(`${stand.state.urls.webOrigin}${pathname}`, {
+      method,
+      headers,
+      ...(body === null ? {} : { body }),
+      cache: 'no-store',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(6000),
+    });
+    const text = await response.text().catch(() => '');
+    return { status: response.status, headers: response.headers, text };
+  } catch {
+    return { status: 0, headers: new Map(), text: '' };
+  }
+}
+
+function verifyCsp(stand, response, add) {
+  const tls = stand.state.mode === 'tls';
+  const csp = headerValue(response, 'content-security-policy');
+  const nonceMatch = /'nonce-([^']+)'/.exec(csp);
+  const baseOk = response.status === 200 &&
+    csp.includes("default-src 'self'") &&
+    /script-src 'self' 'nonce-[^']+' 'strict-dynamic'/.test(csp) &&
+    !csp.includes("'unsafe-eval'") &&
+    csp.includes("style-src 'self' 'unsafe-inline'") &&
+    csp.includes("object-src 'none'") &&
+    csp.includes("frame-ancestors 'none'") &&
+    csp.includes("base-uri 'self'") &&
+    !csp.includes('http://api:5000') &&
+    !csp.includes('http://client:3000') &&
+    !headerValue(response, 'content-security-policy-report-only');
+  add('production CSP enforced without internal upstream', baseOk, `status=${response.status}`);
+  add('CSP nonce matches production HTML', Boolean(nonceMatch && response.text.includes(`nonce="${nonceMatch[1]}"`)));
+  const headersOk = headerValue(response, 'x-content-type-options') === 'nosniff' &&
+    headerValue(response, 'x-frame-options') === 'DENY' &&
+    Boolean(headerValue(response, 'referrer-policy')) &&
+    headerValue(response, 'permissions-policy').includes('camera=()');
+  add('browser security headers present', headersOk);
+  const hsts = headerValue(response, 'strict-transport-security');
+  if (tls) {
+    add('TLS CSP upgrades insecure requests and ingress sets HSTS',
+      csp.includes('upgrade-insecure-requests') && /max-age=\d+/.test(hsts), `hsts=${Boolean(hsts)}`);
+  } else {
+    add('direct-loopback CSP keeps HTTP local media without upgrade/HSTS',
+      !csp.includes('upgrade-insecure-requests') &&
+      csp.includes('http://127.0.0.1:*') && csp.includes('http://localhost:*') && !hsts);
+  }
+}
+
+async function verifyApiSecurityHeaders(stand, containers, add) {
+  const response = stand.state.mode === 'tls'
+    ? containerFetch(containers.api, 'http://127.0.0.1:5000/tracks')
+    : await httpStatus(`${stand.state.urls.apiPublic}/tracks`);
+  const csp = headerValue(response, 'content-security-policy');
+  const ok = response.status === 200 &&
+    csp === "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" &&
+    headerValue(response, 'x-content-type-options') === 'nosniff' &&
+    headerValue(response, 'referrer-policy') === 'no-referrer' &&
+    headerValue(response, 'x-frame-options') === 'DENY' &&
+    headerValue(response, 'permissions-policy').includes('camera=()') &&
+    !headerValue(response, 'strict-transport-security');
+  add('api security headers and CSP match production policy', ok, `status=${response.status}`);
+}
+
+async function verifySessionAndMfa(stand, add) {
+  const origin = stand.state.urls.webOrigin;
+  const password = stand.env.GURACH_INITIAL_PASSWORD;
+  const loginBody = JSON.stringify({ username: 'gurach', password });
+  const login = await browserRequest(stand, '/api/auth/login', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      origin,
+      'x-gurach-request': '1',
+      'content-length': String(Buffer.byteLength(loginBody)),
+    },
+    body: loginBody,
+  });
+  let loginOk = false;
+  try {
+    const payload = JSON.parse(login.text);
+    loginOk = login.status === 200 && payload?.user?.username === 'gurach' && payload?.user?.role === 'admin' &&
+      payload?.user?.mfaEnabled === false && !Object.prototype.hasOwnProperty.call(payload, 'token') &&
+      !login.text.includes(password);
+  } catch { /* handled */ }
+  const cookie = headerValue(login, 'set-cookie').split(';')[0] ?? '';
+  add('login succeeds without leaking token/password', loginOk && /gurach_session=/.test(cookie), `status=${login.status}`);
+  const me = await browserRequest(stand, '/api/auth/me', { headers: { cookie } });
+  let meOk = false;
+  try {
+    const payload = JSON.parse(me.text);
+    meOk = me.status === 200 && payload?.user?.username === 'gurach' && payload?.user?.mfaEnabled === false;
+  } catch { /* handled */ }
+  add('authenticated session accesses protected API', meOk, `status=${me.status}`);
+  const confirmBody = JSON.stringify({ password });
+  const confirm = await browserRequest(stand, '/api/auth/confirm', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      origin,
+      'x-gurach-request': '1',
+      'content-length': String(Buffer.byteLength(confirmBody)),
+      cookie,
+    },
+    body: confirmBody,
+  });
+  let confirmEnforced = false;
+  try {
+    confirmEnforced = confirm.status === 403 && JSON.parse(confirm.text)?.error?.code === 'FORBIDDEN';
+  } catch { /* handled */ }
+  add('operator confirmation enforces MFA enrollment', confirmEnforced, `status=${confirm.status}`);
+  const mfaBody = JSON.stringify({ password });
+  const mfaSetup = await browserRequest(stand, '/api/auth/mfa/setup', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      origin,
+      'x-gurach-request': '1',
+      'content-length': String(Buffer.byteLength(mfaBody)),
+    },
+    body: mfaBody,
+  });
+  add('MFA setup endpoint requires an authenticated session', mfaSetup.status === 401, `status=${mfaSetup.status}`);
+}
+
+function verifyKeySelection(stand, containers, add) {
+  const script = `import { fieldEncryption } from './dist/common/field-encryption-config.js'; const encryption = fieldEncryption(); if (!encryption) process.exit(2); const value = 'stand-active-key-check'; const envelope = encryption.encrypt(value, 'users.mfaSecret', 'user:stand-check'); if (!envelope.startsWith('enc:v1:' + encryption.activeKeyId + ':') || encryption.decrypt(envelope, 'users.mfaSecret', 'user:stand-check') !== value) process.exit(3); console.log(JSON.stringify({ activeKeyId: encryption.activeKeyId }));`;
+  const result = docker(['exec', containers.api.Id, 'node', '--input-type=module', '-e', script], { allowFailure: true });
+  let selected = null;
+  if (result.status === 0) {
+    try { selected = JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1)).activeKeyId; } catch { /* handled */ }
+  }
+  let expectedActive = null;
+  try { expectedActive = parseFieldKeyringBase64(stand.env.GURACH_FIELD_KEYRING_B64).active; } catch { /* config check handles */ }
+  add('api selects active keyring key for field encryption', result.status === 0 && selected === expectedActive,
+    selected ? `activeKeyId=${selected}` : 'key selection check failed');
 }
 
 async function ensureImages(stand, { build = false, rebuild = false } = {}) {
@@ -645,12 +812,12 @@ async function verifyStand(stand) {
     return { ok: false, checks };
   }
 
-  const expectedRoles = { api: 'api', client: 'web', setup: 'setup', mongodb: 'database', ingress: 'ingress' };
+  const expectedRoles = { api: 'api', client: 'web', setup: 'setup', roles: 'roles', mongodb: 'database', ingress: 'ingress' };
   for (const [service, container] of Object.entries(containers)) {
     const host = container.HostConfig ?? {};
     const labels = labelsOf(container);
     const prefix = `${service}:`;
-    if (service === 'setup') {
+    if (service === 'setup' || service === 'roles') {
       set(`${prefix} completed successfully`, container.State?.Status === 'exited' && container.State?.ExitCode === 0,
         `status=${container.State?.Status} exit=${container.State?.ExitCode}`);
     } else if (service === 'ingress') {
@@ -685,9 +852,13 @@ async function verifyStand(stand) {
     const tmpfs = host.Tmpfs ?? {};
     const expectedTmpfs = service === 'client'
       ? ['/tmp', '/app/.next/cache']
-      : service === 'api' || service === 'setup' || service === 'ingress'
-        ? ['/tmp']
-        : ['/run', '/tmp'];
+      : service === 'mongodb'
+        ? ['/run', '/tmp', '/data/configdb']
+        : service === 'roles'
+          ? ['/tmp', '/data/db', '/data/configdb']
+          : service === 'api' || service === 'setup' || service === 'ingress'
+            ? ['/tmp']
+            : ['/run', '/tmp'];
     set(`${prefix} bounded tmpfs`, expectedTmpfs.every((target) => {
       const options = tmpfs[target];
       return typeof options === 'string' && /(?:^|,)size=\d+[kmg](?:,|$)/i.test(options);
@@ -707,6 +878,13 @@ async function verifyStand(stand) {
       set(`${prefix} database volume mounted read-write`, databaseMount?.Type === 'volume' && databaseMount?.Name === stand.state.volumes.database && databaseMount?.RW === true);
       const binds = mounts.filter((mount) => mount.Type === 'bind');
       set(`${prefix} only expected read-only binds`, binds.length === 3 && binds.every((mount) => mount.RW === false));
+    } else if (service === 'roles') {
+      const ensureMount = mounts.find((mount) => mount.Destination === '/opt/ensure-users.js');
+      const onlyExpected = mounts.length === 1 && ensureMount?.Type === 'bind' && ensureMount?.RW === false &&
+        path.resolve(ensureMount?.Source ?? '') === ENSURE_USERS_SCRIPT;
+      set(`${prefix} only read-only ensure-users script mount`, onlyExpected,
+        mounts.map((mount) => `${mount.Type}:${mount.Destination}:${mount.RW ? 'rw' : 'ro'}`).join(','));
+      set(`${prefix} no media/database volumes`, !mounts.some((mount) => mount.Type === 'volume'));
     } else if (service === 'ingress') {
       const scriptsMount = mounts.find((mount) => mount.Destination === '/opt/ingress');
       const stateMount = mounts.find((mount) => mount.Destination === '/run/ingress');
@@ -762,7 +940,24 @@ async function verifyStand(stand) {
     const labels = image?.Config?.Labels ?? {};
     add(`image ${role} owned by stand`, Boolean(image) && labels[LABEL_NAME] === stand.name &&
       labels[LABEL_ID] === stand.state.id && labels[LABEL_MANAGED] === 'true' && labels[LABEL_ROLE] === role);
+    add(`image ${role} built from pinned base and source revision`,
+      labels['org.gurach.base-image'] === stand.env.GURACH_NODE_IMAGE &&
+      labels['org.opencontainers.image.revision'] === stand.env.GURACH_SOURCE_REVISION &&
+      labels['org.opencontainers.image.source'] === 'https://github.com/MichaelAry/Gurach');
   }
+  const mongoImage = inspectOptional('image', stand.env.GURACH_MONGO_IMAGE);
+  add('mongodb runs image pinned by sha256 digest', Boolean(mongoImage) &&
+    containers.mongodb.Config?.Image === stand.env.GURACH_MONGO_IMAGE &&
+    (mongoImage.RepoDigests ?? []).includes(stand.env.GURACH_MONGO_IMAGE));
+  let pinnedBase = null;
+  try {
+    const fileValues = parseEnv(readFileSync(BASE_IMAGES_FILE, 'utf8'));
+    pinnedBase = { node: fileValues.GURACH_NODE_IMAGE, mongo: fileValues.GURACH_MONGO_IMAGE };
+  } catch { /* reported below */ }
+  add('stand uses current deploy/base-images.env pinned digests', Boolean(pinnedBase) &&
+    pinnedBase.node === stand.env.GURACH_NODE_IMAGE && pinnedBase.mongo === stand.env.GURACH_MONGO_IMAGE);
+  add('roles bootstrap runs pinned mongo image', containers.roles.Config?.Image === stand.env.GURACH_MONGO_IMAGE &&
+    containers.roles.Image === mongoImage?.Id);
   if (stand.state.mode === 'tls') {
     const ingressContainer = containers.ingress;
     add('ingress runs pinned stand web image', ingressContainer.Image === standImages.web?.Id &&
@@ -777,6 +972,7 @@ async function verifyStand(stand) {
   const clientEnv = envMap(containers.client);
   const mongoEnv = envMap(containers.mongodb);
   const setupEnv = envMap(containers.setup);
+  const rolesEnv = envMap(containers.roles);
   const ingressEnv = containers.ingress ? envMap(containers.ingress) : {};
 
   set('api configuration addresses match stand', apiEnv.PUBLIC_URL === stand.env.GURACH_API_PUBLIC_URL &&
@@ -820,16 +1016,53 @@ async function verifyStand(stand) {
   set('no previous-only secrets in container environment', !previousOnly);
   const appPasswordInUri = apiEnv.MONGODB_URI?.includes(`:${stand.env.GURACH_MONGO_APP_PASSWORD}@`) &&
     apiEnv.MONGODB_URI?.includes('@mongodb:27017/gurach?');
-  set('database roles separated', appPasswordInUri && !apiEnv.MONGODB_URI?.includes(stand.env.GURACH_MONGO_ROOT_PASSWORD) &&
-    !apiEnv.GURACH_MONGO_KEY && !apiEnv.GURACH_INITIAL_PASSWORD && !apiEnv.MONGO_INITDB_ROOT_PASSWORD);
-  set('web has no database or provisioning credentials', !clientEnv.MONGODB_URI && !clientEnv.GURACH_MONGO_KEY &&
-    !clientEnv.GURACH_MONGO_ROOT_PASSWORD && !clientEnv.GURACH_MONGO_APP_PASSWORD && !clientEnv.GURACH_INITIAL_PASSWORD &&
-    !clientEnv.MONGO_INITDB_ROOT_PASSWORD);
+  set('database roles separated in api', appPasswordInUri &&
+    !apiEnv.MONGODB_URI?.includes(stand.env.GURACH_MONGO_ROOT_PASSWORD) &&
+    !apiEnv.MONGODB_URI?.includes(stand.env.GURACH_MONGO_MIGRATOR_PASSWORD) &&
+    !apiEnv.MONGODB_URI?.includes('gurach_migrator') &&
+    !apiEnv.GURACH_MONGO_KEY && !apiEnv.GURACH_INITIAL_PASSWORD && !apiEnv.MONGO_INITDB_ROOT_PASSWORD &&
+    !apiEnv.MIGRATOR_MONGODB_URI && !apiEnv.GURACH_MONGO_ROOT_PASSWORD && !apiEnv.GURACH_MONGO_MIGRATOR_PASSWORD &&
+    !apiEnv.MONGODB_ADMIN_URI);
+  set('setup uses separate MIGRATOR_MONGODB_URI without root credentials',
+    setupEnv.MONGODB_URI === apiEnv.MONGODB_URI &&
+    typeof setupEnv.MIGRATOR_MONGODB_URI === 'string' &&
+    setupEnv.MIGRATOR_MONGODB_URI.includes(`:${stand.env.GURACH_MONGO_MIGRATOR_PASSWORD}@mongodb:27017/gurach?authSource=gurach`) &&
+    setupEnv.MIGRATOR_MONGODB_URI.includes('gurach_migrator') &&
+    !setupEnv.MIGRATOR_MONGODB_URI.includes(stand.env.GURACH_MONGO_ROOT_PASSWORD) &&
+    !setupEnv.GURACH_MONGO_KEY && !setupEnv.GURACH_MONGO_ROOT_PASSWORD && !setupEnv.MONGO_INITDB_ROOT_PASSWORD);
+  const webMongoSecrets = [
+    stand.env.GURACH_MONGO_ROOT_PASSWORD, stand.env.GURACH_MONGO_APP_PASSWORD,
+    stand.env.GURACH_MONGO_MIGRATOR_PASSWORD, stand.env.GURACH_MONGO_KEY,
+    stand.env.GURACH_INITIAL_PASSWORD, stand.env.GURACH_FIELD_KEYRING_B64,
+  ];
+  set('web has no database, keyring, or provisioning credentials',
+    !clientEnv.MONGODB_URI && !clientEnv.MIGRATOR_MONGODB_URI && !clientEnv.GURACH_MONGO_KEY &&
+    !clientEnv.GURACH_MONGO_ROOT_PASSWORD && !clientEnv.GURACH_MONGO_APP_PASSWORD &&
+    !clientEnv.GURACH_MONGO_MIGRATOR_PASSWORD && !clientEnv.GURACH_INITIAL_PASSWORD &&
+    !clientEnv.MONGO_INITDB_ROOT_PASSWORD && !clientEnv.FIELD_ENCRYPTION_KEYRING_BASE64 &&
+    !webMongoSecrets.some((secret) => Object.values(clientEnv).some((value) => value.includes(secret))));
   set('mongodb has only its own credentials', !mongoEnv.CACHE_EVENT_SECRET && !mongoEnv.BFF_PROXY_SECRET &&
-    !mongoEnv.EDGE_PROXY_SECRET && !mongoEnv.GURACH_INITIAL_PASSWORD &&
+    !mongoEnv.EDGE_PROXY_SECRET && !mongoEnv.GURACH_INITIAL_PASSWORD && !mongoEnv.FIELD_ENCRYPTION_KEYRING_BASE64 &&
     mongoEnv.GURACH_MONGO_KEY === stand.env.GURACH_MONGO_KEY &&
     mongoEnv.MONGO_INITDB_ROOT_PASSWORD === stand.env.GURACH_MONGO_ROOT_PASSWORD &&
-    mongoEnv.MONGO_APP_PASSWORD === stand.env.GURACH_MONGO_APP_PASSWORD);
+    mongoEnv.MONGO_APP_PASSWORD === stand.env.GURACH_MONGO_APP_PASSWORD &&
+    mongoEnv.MONGO_MIGRATOR_USERNAME === 'gurach_migrator' &&
+    mongoEnv.MONGO_MIGRATOR_PASSWORD === stand.env.GURACH_MONGO_MIGRATOR_PASSWORD);
+  set('roles service has split accounts and no app/cache/keyring secrets',
+    rolesEnv.MONGO_INITDB_ROOT_USERNAME === 'gurach_root' &&
+    rolesEnv.MONGO_INITDB_ROOT_PASSWORD === stand.env.GURACH_MONGO_ROOT_PASSWORD &&
+    rolesEnv.MONGO_APP_USERNAME === 'gurach_app' &&
+    rolesEnv.MONGO_APP_PASSWORD === stand.env.GURACH_MONGO_APP_PASSWORD &&
+    rolesEnv.MONGO_MIGRATOR_USERNAME === 'gurach_migrator' &&
+    rolesEnv.MONGO_MIGRATOR_PASSWORD === stand.env.GURACH_MONGO_MIGRATOR_PASSWORD &&
+    rolesEnv.MONGO_APP_DATABASE === 'gurach' &&
+    !rolesEnv.GURACH_MONGO_KEY && !rolesEnv.CACHE_EVENT_SECRET && !rolesEnv.BFF_PROXY_SECRET &&
+    !rolesEnv.EDGE_PROXY_SECRET && !rolesEnv.FIELD_ENCRYPTION_KEYRING_BASE64 && !rolesEnv.GURACH_INITIAL_PASSWORD);
+  const rolesLogs = docker(['logs', '--tail', '200', containers.roles.Id], { allowFailure: true });
+  const rolesLogText = `${rolesLogs.stdout ?? ''}${rolesLogs.stderr ?? ''}`;
+  const rolesLogLeaks = activeSecrets.filter((secret) => rolesLogText.includes(secret));
+  set('roles bootstrap logs contain no stand secrets', rolesLogLeaks.length === 0,
+    rolesLogLeaks.length ? `${rolesLogLeaks.length} leaked` : undefined);
 
   const processUser = (service) => {
     const container = containers[service];
@@ -871,6 +1104,7 @@ async function verifyStand(stand) {
       Number(lines.at(-1)) > 0 && Number(lines.at(-1)) <= 70_000, `${lines.at(-1)} KiB`);
   }
 
+  let homeResponse = null;
   if (stand.state.mode === 'tls') {
     const ingress = stand.state.ingress;
     const ingressExec = docker(['exec', containers.ingress.Id, 'sh', '-c',
@@ -949,36 +1183,13 @@ async function verifyStand(stand) {
         /\bno-store\b/i.test(response.cache ?? ''), `status=${response.status}`);
     }
     const httpsHome = await httpsProbe(stand, '/');
+    homeResponse = httpsHome;
     add('TLS ingress public home responds with HTML', httpsHome.status === 200 && /<html/i.test(httpsHome.text ?? ''),
       `status=${httpsHome.status}`);
     const httpsTracks = await httpsProbe(stand, '/api/tracks');
     let tracksOk = false;
     try { tracksOk = httpsTracks.status === 200 && Boolean(JSON.parse(httpsTracks.text)); } catch { /* handled */ }
     add('TLS ingress public API tracks responds', tracksOk, `status=${httpsTracks.status}`);
-    const loginBody = JSON.stringify({ username: 'gurach', password: stand.env.GURACH_INITIAL_PASSWORD });
-    const login = await httpsProbe(stand, '/api/auth/login', {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        origin: stand.state.urls.webOrigin,
-        'x-gurach-request': '1',
-        'content-length': String(Buffer.byteLength(loginBody)),
-      },
-      body: loginBody,
-    });
-    let loginOk = false;
-    try {
-      const payload = JSON.parse(login.text);
-      loginOk = login.status === 200 && payload?.user?.username === 'gurach' && payload?.user?.role === 'admin' &&
-        !Object.prototype.hasOwnProperty.call(payload, 'token') && !login.text.includes(stand.env.GURACH_INITIAL_PASSWORD);
-    } catch { /* handled */ }
-    const cookie = headerValue(login, 'set-cookie').split(';')[0] ?? '';
-    add('HTTPS ingress login succeeds without leaking token/password',
-      loginOk && /^__Host-gurach_session=/.test(cookie), `status=${login.status}`);
-    const me = await httpsProbe(stand, '/api/auth/me', { headers: { cookie } });
-    let meOk = false;
-    try { meOk = me.status === 200 && JSON.parse(me.text)?.user?.username === 'gurach'; } catch { /* handled */ }
-    add('HTTPS ingress session cookie accesses protected API', meOk, `status=${me.status}`);
     const hiddenHealth = await httpsProbe(stand, '/health/ready');
     add('TLS ingress hides internal health route', hiddenHealth.status === 404, `status=${hiddenHealth.status}`);
     const hiddenInternal = await httpsProbe(stand, '/api/internal/cache-events');
@@ -1002,9 +1213,29 @@ async function verifyStand(stand) {
     const apiTracks = await httpStatus(`${stand.state.urls.apiPublic}/tracks`);
     add('api catalogue responds', apiTracks.status === 200, `status=${apiTracks.status}`);
     const webHome = await httpStatus(`${stand.state.urls.webOrigin}/`);
+    homeResponse = webHome;
     add('web home responds with HTML', webHome.status === 200 && /<html/i.test(webHome.text ?? ''), `status=${webHome.status}`);
   }
+  verifyCsp(stand, homeResponse ?? { status: 0, headers: new Map(), text: '' }, add);
+  await verifyApiSecurityHeaders(stand, containers, add);
+  await verifySessionAndMfa(stand, add);
+  verifyKeySelection(stand, containers, add);
 
+  const registryProbe = docker(['exec', containers.api.Id, 'node', '--input-type=module', '-e',
+    "import('./dist/scripts/migrations/registry.js').then(m=>console.log(JSON.stringify(m.migrationDefinitions.map(({id,version})=>({id,version})))))",
+  ], { allowFailure: true });
+  let expectedMigrations = [];
+  if (registryProbe.status !== 0) {
+    add('migration registry readable', false, registryProbe.stderr?.trim() || 'registry probe failed');
+  } else {
+    try {
+      expectedMigrations = JSON.parse(registryProbe.stdout.trim().split(/\r?\n/).at(-1));
+      add('migration registry readable', Array.isArray(expectedMigrations) && expectedMigrations.length > 0 &&
+        expectedMigrations.every((entry) => typeof entry.id === 'string' && Number.isInteger(entry.version)));
+    } catch {
+      add('migration registry readable', false, 'unexpected registry output');
+    }
+  }
   const migrationProbe = docker(['exec', containers.mongodb.Id, 'mongosh', '--quiet', '--eval', `
     const admin = db.getSiblingDB('admin');
     admin.auth(process.env.MONGO_INITDB_ROOT_USERNAME, process.env.MONGO_INITDB_ROOT_PASSWORD);
@@ -1017,10 +1248,51 @@ async function verifyStand(stand) {
   } else {
     try {
       const states = JSON.parse(migrationProbe.stdout.trim().split(/\r?\n/).at(-1));
+      const expectedComplete = expectedMigrations.filter((expected) => states.some((state) =>
+        state._id === expected.id && state.status === 'completed' && state.migrationVersion === expected.version));
       const completed = states.filter((entry) => entry.status === 'completed').length;
-      add('all recorded migrations completed', states.length > 0 && completed === states.length, `completed=${completed}/${states.length}`);
+      const exact = expectedMigrations.length > 0 && states.length === expectedMigrations.length &&
+        expectedComplete.length === expectedMigrations.length;
+      add(`all ${expectedMigrations.length || 'registered'} migrations completed from registry`,
+        exact, `completed=${expectedComplete.length}/${expectedMigrations.length}${exact ? '' : ` recorded=${completed}/${states.length}`}`);
     } catch {
       add('migration state readable', false, 'unexpected mongosh output');
+    }
+  }
+  const rolesProbe = docker(['exec', containers.mongodb.Id, 'mongosh', '--quiet', '--eval', `
+    const admin = db.getSiblingDB('admin');
+    admin.auth(process.env.MONGO_INITDB_ROOT_USERNAME, process.env.MONGO_INITDB_ROOT_PASSWORD);
+    const app = db.getSiblingDB('gurach');
+    const appUser = app.runCommand({ usersInfo: { user: 'gurach_app', db: 'gurach' } });
+    const migratorUser = app.runCommand({ usersInfo: { user: 'gurach_migrator', db: 'gurach' } });
+    const runtimeRole = app.runCommand({ rolesInfo: { role: 'gurachRuntime', db: 'gurach' }, showPrivileges: true });
+    print(JSON.stringify({
+      appRoles: appUser.users?.[0]?.roles ?? null,
+      migratorRoles: migratorUser.users?.[0]?.roles ?? null,
+      runtimePrivileges: runtimeRole.roles?.[0]?.privileges ?? null,
+    }));
+  `], { allowFailure: true });
+  if (rolesProbe.status !== 0) {
+    add('mongodb role grants readable', false, rolesProbe.stderr?.trim() || 'mongosh failed');
+  } else {
+    try {
+      const roleInfo = JSON.parse(rolesProbe.stdout.trim().split(/\r?\n/).at(-1));
+      const appRoles = roleInfo.appRoles ?? [];
+      const migratorRoles = roleInfo.migratorRoles ?? [];
+      const privileges = roleInfo.runtimePrivileges ?? [];
+      const actions = new Set(privileges.flatMap((entry) => entry.actions ?? []));
+      const allowedActions = ['find', 'insert', 'update', 'remove', 'killCursors', 'listCollections', 'listIndexes', 'collStats', 'dbStats'];
+      const runtimeOk = appRoles.length === 1 && appRoles[0].role === 'gurachRuntime' && appRoles[0].db === 'gurach' &&
+        privileges.length === 1 && privileges[0].resource?.db === 'gurach' && privileges[0].resource?.collection === '' &&
+        allowedActions.every((action) => actions.has(action)) &&
+        !['createIndex', 'createCollection', 'dropCollection', 'dropDatabase', 'createUser', 'grantRole'].some((action) => actions.has(action));
+      const migratorOk = migratorRoles.length === 2 &&
+        ['readWrite', 'dbAdmin'].every((role) => migratorRoles.some((entry) => entry.role === role && entry.db === 'gurach')) &&
+        migratorRoles.every((entry) => entry.db === 'gurach');
+      add('mongodb app uses minimal gurachRuntime role', runtimeOk);
+      add('mongodb migrator uses only readWrite and dbAdmin on target database', migratorOk);
+    } catch {
+      add('mongodb role grants readable', false, 'unexpected mongosh output');
     }
   }
 
@@ -1077,7 +1349,7 @@ async function verifyCommand(stand, options) {
     console.log(formatVerify(result));
     const failed = result.checks.filter((check) => !check.ok);
     if (!failed.length && result.checks.every((check) => check.ok)) {
-      const migrations = result.checks.find((check) => check.name === 'all recorded migrations completed');
+      const migrations = result.checks.find((check) => /migrations completed/.test(check.name));
       if (migrations?.detail) console.log(`migrations: ${migrations.detail}`);
     }
   }
@@ -1133,7 +1405,7 @@ async function readyCommand(stand) {
 async function stopStand(stand) {
   assertOwnership(stand);
   const containers = containerMap(stand);
-  for (const service of ['ingress', 'client', 'api', 'mongodb', 'setup']) {
+  for (const service of ['ingress', 'client', 'api', 'setup', 'roles', 'mongodb']) {
     const container = containers[service];
     if (!container) continue;
     if (container.State?.Status === 'running') {

@@ -89,6 +89,11 @@ TLS-прокси перед production Next/Nest и выполнить скво�
 - `node scripts/ingress/stand-config.mjs --name <id> --check` и
   `... --mode stand-network --generate-local-pki` — CLI для проверки и
   генерации конфига.
+- Follow-up стенда (закреплённые `GURACH_NODE_IMAGE`/`GURACH_MONGO_IMAGE` и
+  ревизия источника, сервис `roles`, `MIGRATOR_MONGODB_URI`, динамический
+  набор миграций) не меняет `state` версии 2 и адаптер ingress: новые ключи
+  `stand.env` относятся к сборке и БД и не попадают в `ingress.config.json`
+  или окружение контейнера `ingress`.
 
 В итоговом коммите PROD-05 стенд адаптирован под TLS:
 

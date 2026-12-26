@@ -4,7 +4,8 @@ services:
       context: ../..
       dockerfile: deploy/Dockerfile.client
       args:
-        NODE_VERSION: ${GURACH_NODE_VERSION:?}
+        NODE_IMAGE: ${GURACH_NODE_IMAGE:?}
+        SOURCE_REVISION: ${GURACH_SOURCE_REVISION:?}
       labels:
         gurach.stand.name: ${GURACH_STAND_NAME:?}
         gurach.stand.id: ${GURACH_STAND_ID:?}
@@ -15,7 +16,8 @@ services:
       context: ../..
       dockerfile: deploy/Dockerfile.api
       args:
-        NODE_VERSION: ${GURACH_NODE_VERSION:?}
+        NODE_IMAGE: ${GURACH_NODE_IMAGE:?}
+        SOURCE_REVISION: ${GURACH_SOURCE_REVISION:?}
       labels:
         gurach.stand.name: ${GURACH_STAND_NAME:?}
         gurach.stand.id: ${GURACH_STAND_ID:?}

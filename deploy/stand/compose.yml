@@ -6,7 +6,7 @@ name: ${GURACH_STAND_PROJECT:?Run node scripts/stand.mjs up instead of docker co
 
 services:
   mongodb:
-    image: mongo@sha256:0f64db83d5926400d1cbcbaf35fbf2b0dfa6a4eaa71e04a26481a38cd803b27b
+    image: ${GURACH_MONGO_IMAGE:?}
     restart: "no"
     labels:
       gurach.stand.name: ${GURACH_STAND_NAME:?}
@@ -32,6 +32,7 @@ services:
     tmpfs:
       - /run:rw,nosuid,nodev,noexec,size=8m,mode=0755
       - /tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777
+      - /data/configdb:rw,nosuid,nodev,noexec,size=1m,mode=0777
     logging:
       driver: json-file
       options:
@@ -50,6 +51,8 @@ services:
       MONGO_INITDB_ROOT_PASSWORD: ${GURACH_MONGO_ROOT_PASSWORD:?}
       MONGO_APP_USERNAME: gurach_app
       MONGO_APP_PASSWORD: ${GURACH_MONGO_APP_PASSWORD:?}
+      MONGO_MIGRATOR_USERNAME: gurach_migrator
+      MONGO_MIGRATOR_PASSWORD: ${GURACH_MONGO_MIGRATOR_PASSWORD:?}
       MONGO_APP_DATABASE: gurach
       MONGO_INITDB_DATABASE: gurach
     volumes:
@@ -82,6 +85,55 @@ services:
     networks:
       - stand
 
+  roles:
+    image: ${GURACH_MONGO_IMAGE:?}
+    restart: "no"
+    labels:
+      gurach.stand.name: ${GURACH_STAND_NAME:?}
+      gurach.stand.id: ${GURACH_STAND_ID:?}
+      gurach.stand.managed: "true"
+      gurach.stand.role: roles
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    user: "999:999"
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    cap_drop:
+      - ALL
+    pids_limit: 128
+    cpus: 0.5
+    mem_limit: 256m
+    memswap_limit: 256m
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777
+      - /data/db:rw,nosuid,nodev,noexec,size=1m,mode=0700
+      - /data/configdb:rw,nosuid,nodev,noexec,size=1m,mode=0700
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
+    entrypoint: ["mongosh"]
+    command: ["--quiet", "--host", "mongodb", "--port", "27017", "--file", "/opt/ensure-users.js"]
+    environment:
+      HOME: /tmp
+      MONGO_INITDB_ROOT_USERNAME: gurach_root
+      MONGO_INITDB_ROOT_PASSWORD: ${GURACH_MONGO_ROOT_PASSWORD:?}
+      MONGO_APP_USERNAME: gurach_app
+      MONGO_APP_PASSWORD: ${GURACH_MONGO_APP_PASSWORD:?}
+      MONGO_MIGRATOR_USERNAME: gurach_migrator
+      MONGO_MIGRATOR_PASSWORD: ${GURACH_MONGO_MIGRATOR_PASSWORD:?}
+      MONGO_APP_DATABASE: gurach
+    volumes:
+      - type: bind
+        source: ../../docker/mongo/ensure-users.js
+        target: /opt/ensure-users.js
+        read_only: true
+    networks:
+      - stand
+
   setup:
     image: ${GURACH_API_IMAGE:?}
     restart: "no"
@@ -93,6 +145,8 @@ services:
     depends_on:
       mongodb:
         condition: service_healthy
+      roles:
+        condition: service_completed_successfully
     security_opt:
       - no-new-privileges:true
     read_only: true
@@ -112,6 +166,7 @@ services:
     environment:
       NODE_ENV: production
       MONGODB_URI: mongodb://gurach_app:${GURACH_MONGO_APP_PASSWORD:?}@mongodb:27017/gurach?authSource=gurach&replicaSet=rs0
+      MIGRATOR_MONGODB_URI: mongodb://gurach_migrator:${GURACH_MONGO_MIGRATOR_PASSWORD:?}@mongodb:27017/gurach?authSource=gurach&replicaSet=rs0
       PUBLIC_URL: ${GURACH_API_PUBLIC_URL:?}
       CORS_ORIGINS: ${GURACH_CORS_ORIGINS:?}
       CACHE_EVENT_URL: ${GURACH_CACHE_EVENT_URL:?}
