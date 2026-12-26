@@ -5,7 +5,8 @@ import { checkBrowserMutation } from '@/lib/server/csrf'
 import { sessionToken } from '@/lib/server/session'
 import { invalidateTrackCaches } from '@/lib/server/track-cache'
 
-// 50 MiB audio + 10 MiB cover, with room for text fields and multipart headers.
+// Keep aligned with server FILE_POLICY.maxUploadBodyBytes: 50 MiB audio + 10 MiB cover,
+// bounded fields and multipart headers.
 const MAX_UPLOAD_BYTES = 61 * 1024 * 1024
 
 export async function POST(request: Request) {

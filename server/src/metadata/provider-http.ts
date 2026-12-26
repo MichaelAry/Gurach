@@ -1,3 +1,38 @@
+import { isIP } from 'node:net';
+
+export type ProviderSource = 'musicbrainz' | 'lastfm' | 'discogs' | 'theaudiodb' | 'artwork';
+
+const PROVIDER_HOSTS: Readonly<Record<Exclude<ProviderSource, 'artwork'>, readonly string[]>> = {
+  musicbrainz: ['musicbrainz.org'],
+  lastfm: ['ws.audioscrobbler.com'],
+  discogs: ['api.discogs.com'],
+  theaudiodb: ['www.theaudiodb.com'],
+};
+
+function isArtworkHost(hostname: string): boolean {
+  return hostname === 'coverartarchive.org' || hostname === 'archive.org'
+    || /^(?:ia\d+|www)\.archive\.org$/.test(hostname)
+    || /^ia\d+\.us\.archive\.org$/.test(hostname);
+}
+
+export function validateProviderUrl(source: ProviderSource, url: URL): void {
+  if (url.protocol !== 'https:' || url.username || url.password || url.port || url.hash || isIP(url.hostname)) {
+    throw new Error('Provider URL is not allowed');
+  }
+  const allowed = source === 'artwork' ? isArtworkHost(url.hostname) : PROVIDER_HOSTS[source]?.includes(url.hostname);
+  if (!allowed) throw new Error('Provider host is not allowed');
+}
+
+export function isAllowedProviderUrl(source: ProviderSource, url: URL): boolean {
+  try { validateProviderUrl(source, url); return true; }
+  catch { return false; }
+}
+
+export async function providerFetch(source: ProviderSource, url: URL, init: RequestInit = {}): Promise<Response> {
+  validateProviderUrl(source, url);
+  return fetch(url, { ...init, redirect: init.redirect ?? 'error' });
+}
+
 export async function boundedProviderBody(response: Response, limit: number): Promise<Buffer> {
   if (!response.body || Number(response.headers.get('content-length')) > limit) {
     await response.body?.cancel();

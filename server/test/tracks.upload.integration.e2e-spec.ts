@@ -12,6 +12,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import rawRequest from 'supertest';
 import { fixtureActor, installAdmin } from './auth-fixture.js';
+import { FILE_POLICY } from '../src/file/file-policy.js';
 let fixtureToken = '';
 const request = (server: Parameters<typeof rawRequest>[0]) => rawRequest.agent(server).set('Authorization', `Bearer ${fixtureToken}`);
 import { assertIsolatedTestDatabase } from '../src/common/test-database.js';
@@ -527,4 +528,17 @@ describe('POST /tracks disk staging (Mongo integration)', () => {
     expect(admission.activeCount).toBe(0);
     await expectOwnStagingClean();
   }, 30_000);
+  it('rejects declared oversized upload bodies before staging and releases admission', async () => {
+    const admission = app.get(UploadAdmissionService);
+    await request(app.getHttpServer())
+      .post('/tracks')
+      .set('Content-Type', 'multipart/form-data; boundary=not-sent')
+      .set('Content-Length', String(FILE_POLICY.maxUploadBodyBytes + 1))
+      .expect(413);
+    expect(admission.activeCount).toBe(0);
+    const account = await database.collection('users').findOne({ _id: new Types.ObjectId(fixtureActor.id) });
+    expect(account?.quotaEntries ?? []).toEqual([]);
+    await expectOwnStagingClean();
+  }, 30_000);
+
 });

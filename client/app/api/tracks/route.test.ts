@@ -118,6 +118,12 @@ describe('track upload proxy', () => {
     expect(fetch).not.toHaveBeenCalled()
   })
 
+  it('accepts declared payloads up to the shared 61 MiB ceiling', async () => {
+    const response = await POST(upload('body', { 'content-length': String(61 * 1024 * 1024) }))
+    expect(response.status).toBe(201)
+    expect(fetch).toHaveBeenCalledOnce()
+  })
+
   it('bounds streamed uploads even without content-length and cancels the source', async () => {
     const cancel = vi.fn()
     const chunk = new Uint8Array(1024 * 1024)

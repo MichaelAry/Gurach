@@ -75,20 +75,19 @@ describe('MediaValidatorService', () => {
     const directory = await makeTempDirectory();
     const audioPath = path.join(directory, 'signature.mp3');
     await writeFile(audioPath, Buffer.from([0xff, 0xfb, 0x90, 0x64]));
-    const argumentPath = path.join(directory, 'args.json');
+    const argumentPath = path.join(directory, 'args.txt');
     const probePath = path.join(directory, 'fake-ffprobe');
     await writeFile(probePath, [
-      '#!/usr/bin/env node',
-      "import { writeFileSync } from 'node:fs';",
-      'writeFileSync(process.env.FFPROBE_TEST_ARGS, JSON.stringify(process.argv.slice(2)));',
-      "process.stdout.write(JSON.stringify({streams:[{codec_type:'audio',codec_name:'mp3',duration:'1.25'}],format:{format_name:'mp3',duration:'1.25'}}));",
+      '#!/bin/sh',
+      'printf "%s\\n" "$@" > "$FFPROBE_TEST_ARGS"',
+      `printf '%s' '{"streams":[{"codec_type":"audio","codec_name":"mp3","duration":"1.25"}],"format":{"format_name":"mp3","duration":"1.25"}}'`,
     ].join('\n'));
     await chmod(probePath, 0o700);
     process.env.FFPROBE_TEST_ARGS = argumentPath;
     try {
       const result = await new MediaValidatorService(probePath).validateAudio(audioPath, 'signature.mp3');
       expect(result.durationSeconds).toBe(1.25);
-      const args = JSON.parse(await readFile(argumentPath, 'utf8')) as string[];
+      const args = (await readFile(argumentPath, 'utf8')).trimEnd().split('\n');
       expect(args).toContain('-protocol_whitelist');
       expect(args).toContain('file');
       expect(args.at(-1)).toBe(audioPath);
@@ -98,7 +97,7 @@ describe('MediaValidatorService', () => {
     }
 
     const noisyProbe = path.join(directory, 'noisy-ffprobe');
-    await writeFile(noisyProbe, '#!/usr/bin/env node\nprocess.stdout.write("x".repeat(1_100_000));\n');
+    await writeFile(noisyProbe, '#!/bin/sh\nhead -c 1100000 /dev/zero | tr "\\000" x\n');
     await chmod(noisyProbe, 0o700);
     await expect(new MediaValidatorService(noisyProbe).validateAudio(audioPath, 'signature.mp3'))
       .rejects.toThrow(/output exceeded/);
@@ -128,4 +127,40 @@ describe('MediaValidatorService', () => {
       .png({ compressionLevel: 9 }).toFile(largePath);
     await expect(validator.validateCover(largePath, 'large.png')).rejects.toThrow(/pixel/);
   });
+  it('rejects audio longer than the one-hour duration ceiling', async () => {
+    const directory = await makeTempDirectory();
+    const audioPath = path.join(directory, 'long.mp3');
+    await writeFile(audioPath, Buffer.from([0xff, 0xfb, 0x90, 0x64]));
+    const probe = path.join(directory, 'long-ffprobe');
+    await writeFile(probe, [
+      '#!/bin/sh',
+      `printf '%s' '{"streams":[{"codec_type":"audio","codec_name":"mp3","duration":"3600.5"}],"format":{"format_name":"mp3","duration":"3600.5"}}'`,
+    ].join('\n'));
+    await chmod(probe, 0o700);
+    await expect(new MediaValidatorService(probe).validateAudio(audioPath, 'long.mp3')).rejects.toThrow(/one hour/);
+  });
+
+  it('bounds concurrent probes and rejects excess queued work with a dependency error', async () => {
+    const directory = await makeTempDirectory();
+    const audioPath = path.join(directory, 'queue.mp3');
+    await writeFile(audioPath, Buffer.from([0xff, 0xfb, 0x90, 0x64]));
+    const probe = path.join(directory, 'slow-ffprobe');
+    await writeFile(probe, [
+      '#!/bin/sh',
+      'sleep 0.15',
+      `printf '%s' '{"streams":[{"codec_type":"audio","codec_name":"mp3","duration":"1.25"}],"format":{"format_name":"mp3","duration":"1.25"}}'`,
+    ].join('\n'));
+    await chmod(probe, 0o700);
+    const service = new MediaValidatorService(probe);
+    const results = await Promise.allSettled(
+      Array.from({ length: 11 }, () => service.validateAudio(audioPath, 'queue.mp3')),
+    );
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(10);
+    const rejected = results.filter((result) => result.status === 'rejected');
+    expect(rejected).toHaveLength(1);
+    expect((rejected[0] as PromiseRejectedResult).reason).toMatchObject({
+      status: 503, message: expect.stringMatching(/capacity is full/),
+    });
+  }, 15_000);
+
 });

@@ -50,7 +50,7 @@ export class MediaValidatorService {
         '-threads', '1', '-filter_threads', '1', '-i', source,
         '-map', '0:a:0', '-vn', '-sn', '-dn', '-map_metadata', '-1',
         '-threads', '1', '-c:a', 'libmp3lame', '-b:a', '192k', '-ar', '44100', '-ac', '2',
-        '-t', '3600', '-fs', String(FILE_POLICY.maxAudioBytes), '-f', 'mp3', target,
+        '-t', String(FILE_POLICY.maxAudioDurationSeconds), '-fs', String(FILE_POLICY.maxAudioBytes), '-f', 'mp3', target,
       ], { shell: false, stdio: 'ignore' });
       let timedOut = false;
       const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, 120_000);
@@ -79,6 +79,9 @@ export class MediaValidatorService {
       ?? Number(result.format?.duration);
     if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) {
       throw new BadRequestException('Audio duration could not be validated');
+    }
+    if (durationSeconds > FILE_POLICY.maxAudioDurationSeconds) {
+      throw new BadRequestException('Audio duration exceeds one hour');
     }
     const container = this.stringValue(result.format?.format_name);
     const codec = this.stringValue(audioStreams[0]?.codec_name);
@@ -110,7 +113,10 @@ export class MediaValidatorService {
         throw new BadRequestException('Cover image exceeds the decoded pixel limit');
       }
       // Decode all frames in bounded grayscale memory to reject truncated and malformed payloads.
-      await image.clone().greyscale().raw().toBuffer();
+      const decoded = await image.clone().greyscale().raw().toBuffer();
+      if (!decoded.length || decoded.length > width * height * pages * 4) {
+        throw new BadRequestException('Cover image decoded data exceeds the pixel limit');
+      }
       return { width, height, format: metadata.format, pages };
     } catch (error) {
       if (error instanceof BadRequestException) throw error;
@@ -154,20 +160,27 @@ export class MediaValidatorService {
 
   private async withProbeSlot<T>(operation: () => Promise<T>): Promise<T> {
     if (this.activeProbes >= FILE_POLICY.maxConcurrentProbes) {
+      if (this.probeWaiters.length >= FILE_POLICY.maxProbeWaiters) {
+        throw new ServiceUnavailableException('Audio validation capacity is full');
+      }
       await new Promise<void>((resolve) => this.probeWaiters.push(resolve));
+    } else {
+      this.activeProbes += 1;
     }
-    this.activeProbes += 1;
     try {
       return await operation();
     } finally {
-      this.activeProbes -= 1;
-      this.probeWaiters.shift()?.();
+      const next = this.probeWaiters.shift();
+      if (next) next();
+      else this.activeProbes -= 1;
     }
   }
 
   private runProbe(filePath: string): Promise<ProbeResult> {
     return new Promise((resolve, reject) => {
-      const child = spawn(this.ffprobePath, [
+      const child = spawn(env.mediaPrlimitPath, [
+        '--as=1073741824', '--cpu=30', `--fsize=${FILE_POLICY.maxProbeOutputBytes}`, '--core=0', '--',
+        this.ffprobePath,
         '-v', 'error',
         '-protocol_whitelist', 'file',
         '-analyzeduration', '10000000',
@@ -198,12 +211,16 @@ export class MediaValidatorService {
       });
       child.once('error', () => {
         clearTimeout(timeout);
-        reject(new ServiceUnavailableException('Audio validation tool is unavailable; configure FFPROBE_PATH'));
+        reject(new ServiceUnavailableException('Audio validation tool is unavailable; configure FFPROBE_PATH and MEDIA_PRLIMIT_PATH'));
       });
       child.once('close', (code) => {
         clearTimeout(timeout);
         if (failure) {
           reject(new BadRequestException(failure.message));
+          return;
+        }
+        if (code === 126 || code === 127) {
+          reject(new ServiceUnavailableException('Audio validation tool is unavailable; configure FFPROBE_PATH and MEDIA_PRLIMIT_PATH'));
           return;
         }
         if (code !== 0) {

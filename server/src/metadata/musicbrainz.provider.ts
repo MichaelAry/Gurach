@@ -3,7 +3,7 @@ import { InjectConnection } from '@nestjs/mongoose';
 import type { Connection } from 'mongoose';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { providerJson, retryAfter } from './provider-http.js';
+import { providerFetch, providerJson, retryAfter, validateProviderUrl, type ProviderSource } from './provider-http.js';
 import { musicBrainzUserAgent } from '../common/env-validation.js';
 
 const queueTimeout = 4000;
@@ -59,7 +59,8 @@ export class MusicBrainzProvider {
     return this.request('musicbrainz', url, 1050, { 'User-Agent': userAgent }, parent);
   }
 
-  async request<T>(source: string, url: URL, interval: number, headers: Record<string, string>, parent: AbortSignal): Promise<T> {
+  async request<T>(source: ProviderSource, url: URL, interval: number, headers: Record<string, string>, parent: AbortSignal): Promise<T> {
+    validateProviderUrl(source, url);
     const deadline = performance.now() + queueTimeout;
     const queueSignal = AbortSignal.any([parent, AbortSignal.timeout(queueTimeout)]);
     const token = await this.acquire(source, interval, queueSignal);
@@ -70,7 +71,7 @@ export class MusicBrainzProvider {
       queueSignal.throwIfAborted();
       if (performance.now() >= deadline) throw new DOMException('Provider queue timed out', 'TimeoutError');
 
-      const pending = fetch(url, {
+      const pending = providerFetch(source, url, {
         signal: AbortSignal.any([parent, AbortSignal.timeout(requestTimeout)]),
         redirect: 'error', headers: { ...headers, Accept: 'application/json' },
       });

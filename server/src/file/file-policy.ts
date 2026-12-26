@@ -3,6 +3,9 @@ import { MAX_CATALOG_BYTES } from '../contracts/catalog-metadata.js';
 export const FILE_POLICY = Object.freeze({
   maxAudioBytes: 50 * 1024 * 1024,
   maxCoverBytes: 10 * 1024 * 1024,
+  maxAudioDurationSeconds: 3600,
+  maxUploadBodyBytes: 61 * 1024 * 1024,
+  maxMultipartOverheadBytes: 64 * 1024,
   maxCoverPixels: 40_000_000,
   maxRequestFiles: 2,
   maxBodyFields: 5,
@@ -12,6 +15,7 @@ export const FILE_POLICY = Object.freeze({
   maxLyricsChars: 100_000,
   maxDurationChars: 32,
   maxConcurrentProbes: 2,
+  maxProbeWaiters: 8,
   maxConcurrentUploads: 2,
   probeTimeoutMs: 10_000,
   maxProbeOutputBytes: 1024 * 1024,

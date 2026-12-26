@@ -10,6 +10,7 @@ import type { TrackDetail } from '../contracts/track.contract.js';
 import { commitAccountQuota } from '../file/account-quota.js';
 import { AudioFingerprintService, similarAudio, type AudioFingerprints } from '../file/audio-fingerprint.service.js';
 import { FileService, FileType } from '../file/file.service.js';
+import { FILE_POLICY } from '../file/file-policy.js';
 import { MediaValidatorService } from '../file/media-validator.service.js';
 import { CacheEvent, type CacheEventDocument } from '../maintenance/schemas/cache-event.schema.js';
 import { MediaOperation, type MediaOperationDocument } from '../maintenance/schemas/media-operation.schema.js';
@@ -86,11 +87,13 @@ export class TrackPublicationService {
       if (coverValidation.status === 'rejected') throw coverValidation.reason;
       const audioMetadata = audioValidation.value;
       const coverMetadata = coverValidation.value;
+      if (audioMetadata.durationSeconds > FILE_POLICY.maxAudioDurationSeconds) {
+        throw new BadRequestException('Audio duration exceeds one hour');
+      }
       // Still private: no allocated or public file exists when preflight rejects.
       audioPrints = await this.fingerprints.compute(audio.path);
       await this.assertNoAudioDuplicate(audioPrints);
       const compatiblePath = job?.output ?? path.join(path.dirname(audio.path), `${operationId}.mp3`);
-      if (audioMetadata.durationSeconds > 3600) throw new BadRequestException('Audio duration exceeds one hour');
       await this.mediaValidator.createCompatibleAudio(audio.path, compatiblePath);
       const compatibleMetadata = await this.mediaValidator.validateAudio(compatiblePath, 'compatible.mp3');
       if (Math.abs(compatibleMetadata.durationSeconds - audioMetadata.durationSeconds) > 2) {
