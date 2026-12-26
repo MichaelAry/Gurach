@@ -77,6 +77,8 @@ Follow [task 20's runbook](../execution/migrations.md): freeze writers and worke
 drain operations, snapshot Mongo **and both media directories**, record checksums
 and application SHA. `MEDIA_STAGING_DIR` now contains retained originals, not
 just disposable temporary files; include it in encrypted backup and restore.
+The local coordinated backup/restore tool and its isolated rehearsal are
+documented in [backup and restore](backup-restore.md).
 Restore all three together in an isolated target before starting maintenance.
 Never restart the previous application version with new pending job states;
 drain jobs first or restore the matching pre-release snapshots. Reconciliation

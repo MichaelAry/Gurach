@@ -43,7 +43,12 @@
     "operations:retry": "npm run tools:build && node .tools/src/scripts/operations.js retry",
     "test:integration": "vitest run --config ./vitest.config.e2e.ts",
     "auth:provision": "npm run tools:build && node .tools/src/scripts/auth-provision.js",
-    "security:migrate-fields": "npm run tools:build && node .tools/src/scripts/field-encryption-migrate.js"
+    "security:migrate-fields": "npm run tools:build && node .tools/src/scripts/field-encryption-migrate.js",
+    "backup:create": "npm run tools:build && node .tools/src/scripts/backup.js create",
+    "backup:verify": "npm run tools:build && node .tools/src/scripts/backup.js verify",
+    "backup:restore": "npm run tools:build && node .tools/src/scripts/backup.js restore",
+    "backup:status": "npm run tools:build && node .tools/src/scripts/backup.js status",
+    "backup:prune": "npm run tools:build && node .tools/src/scripts/backup.js prune"
   },
   "dependencies": {
     "@nestjs/common": "^12.0.1",

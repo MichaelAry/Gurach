@@ -4,6 +4,9 @@ import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import type { Db } from 'mongodb';
 import { env } from '../../common/env.js';
+import { createTargetFingerprint } from './target-fingerprint.js';
+
+export { createTargetFingerprint };
 
 export type MigrationCommand =
   | 'db:audit'
@@ -135,24 +138,6 @@ export function assertSafeApplyTarget(databaseName: string): void {
   if (!/^gurach_test_[a-zA-Z0-9_-]+$/.test(databaseName)) {
     throw new Error('Apply is restricted to an isolated gurach_test_* database in this migration-framework phase');
   }
-}
-
-export function createTargetFingerprint(databaseName: string, hello: Record<string, unknown>): string {
-  const serviceId = hello.serviceId;
-  const serviceIdHex = typeof serviceId === 'object' && serviceId !== null && 'toHexString' in serviceId &&
-    typeof serviceId.toHexString === 'function'
-    ? serviceId.toHexString()
-    : null;
-  const stableIdentity = {
-    databaseName,
-    setName: hello.setName ?? null,
-    serviceId: serviceIdHex,
-    hosts: Array.isArray(hello.hosts) ? [...hello.hosts].map(String).sort() : [],
-    standaloneHost: !hello.setName && !serviceIdHex
-      ? (typeof hello.me === 'string' ? hello.me : typeof hello.primary === 'string' ? hello.primary : null)
-      : null,
-  };
-  return createHash('sha256').update(JSON.stringify(stableIdentity)).digest('hex');
 }
 
 export async function auditDatabase(db: Db): Promise<{

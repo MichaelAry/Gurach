@@ -39,5 +39,6 @@ npm run test:isolated --prefix server
 
 - [Регистрация, восстановление, квоты и модерация](../docs/implementation/controlled-registration.md)
 - [Фоновая обработка и восстановление файлов](../docs/implementation/background-media.md)
+- [Согласованное резервирование и восстановление](../docs/implementation/backup-restore.md)
 - [Редактирование метаданных](../docs/implementation/track-metadata.md) и [выбор каталогов](../docs/design/track-metadata-autofill.md)
 - [Друзья](../docs/execution/friends.md), [уведомления](../docs/execution/notifications.md) и [плейлисты](../docs/development.md#приватные-плейлисты)
