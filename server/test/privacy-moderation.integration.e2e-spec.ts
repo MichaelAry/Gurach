@@ -61,6 +61,13 @@ const ownerRecoveryEmail = 'owner@example.test';
 const legacyTokenEmail = 'legacy-token@example.test';
 const ownerNote = 'Synthetic private note';
 const legacyNote = 'Legacy unencrypted private note';
+const ownerMfaSecret = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
+const ownerRecoveryCode = 'ABCD-EF01-2345-6789';
+const ownerRecoveryHash = createHash('sha256').update(ownerRecoveryCode.replaceAll('-', '')).digest('hex');
+const ownerAuditMarker = 'ADMIN_AUDIT_PRIVATE_MARKER';
+const ownerChallengeId = new ObjectId();
+const ownerConfirmationId = new ObjectId();
+const ownerAuditId = new ObjectId();
 const legacyRecoveryId = new ObjectId();
 const cleanupUserIds = [ownerId, otherId, adminId];
 const cleanupTrackIds = [ownerTrackIds[0], ownerTrackIds[1], otherTrackId];
@@ -86,6 +93,10 @@ const secrets = [
   ownerToken,
   otherToken,
   adminToken,
+  ownerMfaSecret,
+  ownerRecoveryCode,
+  ownerRecoveryHash,
+  ownerAuditMarker,
 ];
 
 function tokenHash(token: string): string {
@@ -99,6 +110,8 @@ async function seedSyntheticData() {
       _id: ownerId, username: ownerUsername, displayName: 'Synthetic Owner', preferredLocale: 'ru', role: 'user', disabled: false,
       recoveryEmail: fieldEncryption()!.encrypt(ownerRecoveryEmail, 'users.recoveryEmail', `user:${ownerId.toHexString()}`), recoveryVerifiedAt: now, recoveryNextAt: now, quotaReady: true,
       quotaEntries: [{ operationId: uploadOperationId, bytes: 42, state: 'committed', trackId: ownerTrackIds[0] }],
+      mfaEnabled: true, mfaSecret: fieldEncryption()!.encrypt(ownerMfaSecret, 'users.mfaSecret', `user:${ownerId.toHexString()}`),
+      mfaEnabledAt: now, mfaLastStep: 12, mfaRecoveryHashes: [ownerRecoveryHash],
       sessionWriteRevision: 4, passwordHash: { secret: secrets[0] },
     },
     {
@@ -107,6 +120,7 @@ async function seedSyntheticData() {
     },
     {
       _id: adminId, username: adminUsername, displayName: 'Synthetic Moderator', preferredLocale: 'en', role: 'admin', disabled: false,
+      mfaEnabled: true, mfaEnabledAt: now,
       passwordHash: { secret: 'PASSWORD_HASH_SECRET_ADMIN' },
     },
   ]);
@@ -126,6 +140,18 @@ async function seedSyntheticData() {
       tokenHash: 'f'.repeat(64), expiresAt: new Date(Date.now() + 600000),
     },
   ]);
+  await db.collection<Row>('mfa_challenges').insertOne({
+    _id: ownerChallengeId, tokenHash: 'c'.repeat(64), userId: ownerId, role: 'user', expectedRevision: 4,
+    expiresAt: new Date(Date.now() + 300000), attempts: 0, createdAt: now,
+  });
+  await db.collection<Row>('auth_confirmations').insertOne({
+    _id: ownerConfirmationId, tokenHash: 'd'.repeat(64), userId: ownerId,
+    sessionTokenHash: tokenHash(ownerToken), role: 'user', expiresAt: new Date(Date.now() + 300000),
+  });
+  await db.collection<Row>('adminaudit').insertOne({
+    _id: ownerAuditId, at: now, action: 'fixture.audit', actorId: ownerId.toHexString(),
+    targetType: 'user', targetId: ownerId.toHexString(), metadata: { marker: ownerAuditMarker },
+  });
   await db.collection<Row>('tracks').insertMany([
     {
       _id: ownerTrackIds[0], name: 'Owner Track One', artist: 'Synthetic Artist', album: 'Synthetic Album',
@@ -221,6 +247,8 @@ async function restoreOwnerArchive(snapshot: Record<string, Row[]>) {
     users: { _id: ownerId },
     sessions: { userId: ownerId },
     recoverytokens: { userId: ownerId },
+    mfa_challenges: { userId: ownerId },
+    auth_confirmations: { userId: ownerId },
     playlists: { ownerId },
     accountfavorites: { userId: ownerId },
     accountlistens: { userId: ownerId },
@@ -249,6 +277,8 @@ async function snapshotOwnerArchive(): Promise<Record<string, Row[]>> {
     users: { _id: ownerId },
     sessions: { userId: ownerId },
     recoverytokens: { userId: ownerId },
+    mfa_challenges: { userId: ownerId },
+    auth_confirmations: { userId: ownerId },
     playlists: { ownerId },
     accountfavorites: { userId: ownerId },
     accountlistens: { userId: ownerId },
@@ -292,7 +322,8 @@ afterAll(async () => {
   const users = [...cleanupUserIds];
   const tracks = [...cleanupTrackIds];
   const collections = [
-    'compat_placeholder', 'users', 'sessions', 'recoverytokens', 'playlists', 'accountfavorites', 'accountlistens',
+    'compat_placeholder', 'users', 'sessions', 'recoverytokens', 'mfa_challenges', 'auth_confirmations', 'adminaudit',
+    'playlists', 'accountfavorites', 'accountlistens',
     'queues', 'artworkwearresets', 'musicfindingentries', 'comments', 'trackreports', 'notifications',
     'social_relations', 'friend_request_counters', 'tracks', 'mediaoperations', 'cacheevents',
   ];
@@ -320,6 +351,7 @@ afterAll(async () => {
   await db.collection<Row>('musicfindingentries').deleteMany({ _id: { $regex: `^(${[ownerId, otherId].map(String).join('|')}):` } });
   await db.collection<Row>('musicfindingentries').deleteMany({ _id: { $in: cleanupExtraIds } });
   await db.collection<Row>('notifications').deleteMany({ eventKey: { $regex: `^privacy:` } });
+  await db.collection<Row>('adminaudit').deleteMany({ $or: [{ actorId: { $in: users.map(String) } }, { targetId: { $in: users.map(String) } }] });
   Object.assign(env, { fieldEncryption: originalFieldEncryption });
   fieldEncryption();
   await app.close();
@@ -338,6 +370,8 @@ it('exports all account classes privately, decrypts PROD-07 fields and leaks no 
   }).toArray();
   expect(String(rawFindings.find((row) => row._id === ownerFindingId)?.note)).toMatch(/^enc:v1:k1:/);
   expect(JSON.stringify(rawFindings)).not.toContain(ownerNote);
+  expect(String(rawOwner?.mfaSecret)).toMatch(/^enc:v1:k1:/);
+  expect(JSON.stringify(rawOwner)).not.toContain(ownerMfaSecret);
 
   const exported = await collectAccountExport(db, ownerUsername);
   expect(exported).not.toBeNull();
@@ -390,6 +424,9 @@ it('exports all account classes privately, decrypts PROD-07 fields and leaks no 
   }
   expect(serialized).not.toContain('quotaEntries');
   expect(serialized).not.toContain('passwordHash');
+  for (const forbidden of [ownerMfaSecret, ownerRecoveryCode, ownerRecoveryHash, ownerAuditMarker, 'mfaSecret', 'mfaRecoveryHashes', 'mfa_challenges', 'auth_confirmations', 'adminaudit']) {
+    expect(serialized).not.toContain(forbidden);
+  }
 
   const report = path.join(tempRoot, 'export.json');
   await writePrivateJsonFile(report, exported);
@@ -410,7 +447,7 @@ it('exports all account classes privately, decrypts PROD-07 fields and leaks no 
 it('deletes the account with tombstones, restores the synthetic archive, and reapplies deletion idempotently', async () => {
   const plan = await planAccountDeletion(db, { username: ownerUsername });
   expect(plan.counts).toMatchObject({
-    users: 1, sessions: 1, recoverytokens: 2, playlists: 1, accountfavorites: 1,
+    users: 1, sessions: 1, recoverytokens: 2, mfa_challenges: 1, auth_confirmations: 1, playlists: 1, accountfavorites: 1,
     accountlistens: 1, queues: 1, artworkwearresets: 1, musicfindingentries: 2,
     comments: 2, trackreports: 1, notifications: 2, social_relations: 1,
     friend_request_counters: 1, tracks: 2, mediaoperations: 1,
@@ -439,7 +476,7 @@ it('deletes the account with tombstones, restores the synthetic archive, and rea
   expect(execution.scheduledTrackDeletions).toBe(2);
   expect(execution.insertedCacheEvents).toBe(2);
   expect(execution.counts).toMatchObject({
-    users: 1, sessions: 1, recoverytokens: 2, playlists: 1, accountfavorites: 1,
+    users: 1, sessions: 1, recoverytokens: 2, mfa_challenges: 1, auth_confirmations: 1, playlists: 1, accountfavorites: 1,
     accountlistens: 1, queues: 1, tracks: 2, social_relations: 1, friend_request_counters: 1,
   });
   expect(await collectAccountExport(db, ownerUsername)).toBeNull();
@@ -447,6 +484,8 @@ it('deletes the account with tombstones, restores the synthetic archive, and rea
     ['users', { _id: ownerId }],
     ['sessions', { userId: ownerId }],
     ['recoverytokens', { userId: ownerId }],
+    ['mfa_challenges', { userId: ownerId }],
+    ['auth_confirmations', { userId: ownerId }],
     ['playlists', { ownerId }],
     ['accountfavorites', { userId: ownerId }],
     ['accountlistens', { userId: ownerId }],
@@ -480,6 +519,7 @@ it('deletes the account with tombstones, restores the synthetic archive, and rea
     eventId: { $in: ownerTrackIds.map((id) => `track.deleted:${id.toHexString()}`) }, type: 'track.deleted', state: 'pending',
   })).toBe(2);
 
+  expect(await db.collection<Row>('adminaudit').findOne({ _id: ownerAuditId })).toMatchObject({ metadata: { marker: ownerAuditMarker } });
   expect(await db.collection<Row>('tracks').findOne({ _id: otherTrackId })).toMatchObject({ lifecycle: 'active', ownerId: otherId });
   expect(await db.collection<Row>('sessions').countDocuments({ _id: { $in: [otherSessionId, adminSessionId] } })).toBe(2);
   expect(await db.collection<Row>('comments').countDocuments({ _id: otherCommentOnOwner })).toBe(0);
@@ -576,6 +616,14 @@ it('handles a complaint, hides moderation fields, removes personal note with unp
     const pending = request(app.getHttpServer())[method](url);
     return token ? pending.auth(token, { type: 'bearer' }) : pending;
   };
+  const adminConfirmation = async () => {
+    const token = randomBytes(32).toString('base64url');
+    await db.collection<Row>('auth_confirmations').insertOne({
+      tokenHash: tokenHash(token), userId: adminId, sessionTokenHash: tokenHash(adminToken),
+      role: 'admin', expiresAt: new Date(Date.now() + 60000),
+    });
+    return token;
+  };
 
   const notePath = `/account/music-findings/${otherId.toHexString()}/${otherTrackId.toHexString()}`;
   await auth('put', notePath, otherToken).send({ note: 'Note before moderation', stamps: ['rediscovered'] }).expect(200);
@@ -603,10 +651,12 @@ it('handles a complaint, hides moderation fields, removes personal note with unp
     .send({ reason: 'Non-admin decision' }).expect(403);
 
   const moderationReason = 'Synthetic moderation decision with appeal record';
+  await auth('post', `/tracks/${otherTrackId.toHexString()}/unpublish`, adminToken)
+    .send({ reason: moderationReason }).expect(403);
   const firstDecision = await auth('post', `/tracks/${otherTrackId.toHexString()}/unpublish`, adminToken)
-    .send({ reason: moderationReason }).expect(202);
+    .set('x-gurach-confirm', await adminConfirmation()).send({ reason: moderationReason }).expect(202);
   const repeatedDecision = await auth('post', `/tracks/${otherTrackId.toHexString()}/unpublish`, adminToken)
-    .send({ reason: moderationReason }).expect(202);
+    .set('x-gurach-confirm', await adminConfirmation()).send({ reason: moderationReason }).expect(202);
   expect(repeatedDecision.body.operationId).toBe(firstDecision.body.operationId);
   expect(firstDecision.headers['cache-control']).toBeUndefined();
 
@@ -619,6 +669,8 @@ it('handles a complaint, hides moderation fields, removes personal note with unp
   expect(resolved).toMatchObject({ state: 'removed', moderatorId: adminId });
   expect(resolved?.resolvedAt).toBeInstanceOf(Date);
   expect(await db.collection<Row>('trackreports').countDocuments({ state: 'open', trackId: otherTrackId })).toBe(0);
+  expect(await db.collection<Row>('adminaudit').find({ action: 'track.unpublish', actorId: adminId.toHexString(), targetId: otherTrackId.toHexString() }).sort({ at: -1 }).limit(1).toArray())
+    .toEqual([expect.objectContaining({ reason: moderationReason, actorUsername: adminUsername })]);
 
   await auth('get', `/tracks/${otherTrackId.toHexString()}`).expect(404);
   const catalogue = await auth('get', '/tracks?count=100').expect(200);

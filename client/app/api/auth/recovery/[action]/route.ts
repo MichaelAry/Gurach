@@ -1,4 +1,6 @@
 import { proxyBackend } from '@/lib/server/backend'
+import { cookies } from 'next/headers'
+import { sessionCookieName, sessionCookieOptions } from '@/lib/server/session'
 import { proxySessionBackend } from '@/lib/server/session'
 import { checkBrowserMutation } from '@/lib/server/csrf'
 import { readBoundedJson } from '@/lib/server/bounded-json'
@@ -16,5 +18,8 @@ export async function POST(request: Request, context: { params: Promise<{ action
     ? await proxySessionBackend('/auth/recovery/channel', init)
     : await proxyBackend(`/auth/recovery/${action}`, init)
   response.headers.set('Cache-Control', 'private, no-store')
+  if (response.ok && (action === 'reset' || action === 'verify')) {
+    ;(await cookies()).set(sessionCookieName(), '', { ...sessionCookieOptions(), expires: new Date(0), maxAge: 0 })
+  }
   return response
 }

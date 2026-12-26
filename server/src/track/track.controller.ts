@@ -3,7 +3,7 @@ import { ApiProperty } from '@nestjs/swagger';
 import type { Actor } from '../auth/session.service.js';
 import { TrackReadService } from './track-read.service.js';
 import { ResolveTracksDto, ResolveTracksResponse } from './dto/resolve-tracks.dto.js';
-import { Public, CurrentActor } from '../auth/session.guard.js';
+import { Public, CurrentActor, type ActorRequest } from '../auth/session.guard.js';
 import {
   BadRequestException,
   Body,
@@ -59,6 +59,11 @@ import { UPLOAD_RESERVATION, type UploadRequestContext } from '../file/upload-re
 
 export class TrackReportDto {
   @ApiProperty() @IsString() @MinLength(1) @MaxLength(2000) reason: string;
+}
+
+function headerRequestId(request: Request): string | undefined {
+  const value = request.headers['x-request-id'];
+  return typeof value === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(value) ? value : undefined;
 }
 
 @Controller('/tracks')
@@ -227,8 +232,13 @@ export class TrackController {
   @ApiParam({ name: 'id', schema: { type: 'string', pattern: '^[a-fA-F0-9]{24}$' } })
   @ApiAcceptedResponse({ type: DeletionAccepted })
   @ApiStandardErrors({ authenticated: true, notFound: true })
-  deleteOne(@Param('id') id: string, @CurrentActor() actor: Actor) {
-    return this.trackService.deleteOne(id, actor);
+  deleteOne(@Param('id') id: string, @CurrentActor() actor: Actor, @Req() request: ActorRequest) {
+    return this.trackService.deleteOne(id, actor, undefined, {
+      requestId: headerRequestId(request),
+      confirmationToken: request.headers['x-gurach-confirm'],
+      sessionToken: request.sessionToken,
+      enforceAdminConfirmation: true,
+    });
   }
 
   @Post(':id/reports')
@@ -244,8 +254,13 @@ export class TrackController {
   @HttpCode(202)
   @ApiAcceptedResponse({ type: DeletionAccepted })
   @ApiStandardErrors({ authenticated: true, notFound: true })
-  unpublish(@Param('id') id: string, @Body() dto: TrackReportDto, @CurrentActor() actor: Actor) {
-    return this.trackService.unpublish(id, dto.reason, actor);
+  unpublish(@Param('id') id: string, @Body() dto: TrackReportDto, @CurrentActor() actor: Actor, @Req() request: ActorRequest) {
+    return this.trackService.unpublish(id, dto.reason, actor, {
+      requestId: headerRequestId(request),
+      confirmationToken: request.headers['x-gurach-confirm'],
+      sessionToken: request.sessionToken,
+      enforceAdminConfirmation: true,
+    });
   }
 
   // Жёстче глобального лимита: накрутка прослушиваний банальным спамом запросов

@@ -3,7 +3,7 @@ import { ValidationPipe, type INestApplication } from '@nestjs/common';
 import { Types } from 'mongoose';
 import type { Model } from 'mongoose';
 import rawRequest from 'supertest';
-import { fixtureActor, installAdmin } from './auth-fixture.js';
+import { fixtureActor, installAdmin, issueAdminConfirmation } from './auth-fixture.js';
 let fixtureToken = '';
 const request = (server: Parameters<typeof rawRequest>[0]) => rawRequest.agent(server).set('Authorization', `Bearer ${fixtureToken}`);
 import { assertIsolatedTestDatabase } from '../src/common/test-database.js';
@@ -348,10 +348,11 @@ describe('GET /tracks cursor API (Mongo integration)', () => {
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const track = await trackModel.create({ name: `comment-delete-race-${attempt}`, audio: `race-${attempt}.mp3` });
       insertedIds.push(track._id);
+      const confirmation = await issueAdminConfirmation(app, fixtureActor.id, fixtureToken);
       const race = Promise.all([
         request(app.getHttpServer()).post(`/tracks/${String(track._id)}/comments`)
           .send({ username: 'Race', text: `race ${attempt}` }),
-        request(app.getHttpServer()).delete(`/tracks/${String(track._id)}`),
+        request(app.getHttpServer()).delete(`/tracks/${String(track._id)}`).set(confirmation),
       ]);
       let raceTimeout: ReturnType<typeof setTimeout> | undefined;
       const [create, deletion] = await Promise.race([

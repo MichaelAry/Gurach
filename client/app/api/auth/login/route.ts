@@ -1,10 +1,8 @@
 import { readBoundedJson } from '@/lib/server/bounded-json'
-import { NextResponse } from 'next/server'
-import { cookies } from 'next/headers'
 import { proxyBackend } from '@/lib/server/backend'
 import { checkBrowserMutation } from '@/lib/server/csrf'
-import { sessionCookieName, sessionCookieOptions } from '@/lib/server/session'
 import { privateApiErrorResponse } from '@/lib/server/api-error-response'
+import { completeLoginResponse, mfaChallengeResponse } from '@/lib/server/auth-session'
 
 export async function POST(request: Request) {
   const rejected = checkBrowserMutation(request)
@@ -21,13 +19,9 @@ export async function POST(request: Request) {
   })
   upstream.headers.set('Cache-Control', 'private, no-store')
   if (!upstream.ok) return upstream
-  const result = await upstream.json()
-  const expiry = new Date(result.expiresAt)
-  if (typeof result.token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(result.token) || !Number.isFinite(expiry.valueOf()) || expiry.valueOf() <= Date.now()) {
-    return privateApiErrorResponse(502, 'BACKEND_UNAVAILABLE', 'Invalid login response')
-  }
-  const expires = new Date(Math.min(expiry.valueOf(), Date.now() + 7 * 86400000))
-  ;(await cookies()).set(sessionCookieName(), result.token, { ...sessionCookieOptions(), expires })
-  const user = { id: result.user.id, username: result.user.username, displayName: result.user.displayName, role: result.user.role, preferredLocale: result.user.preferredLocale }
-  return NextResponse.json({ user, expiresAt: expires.toISOString() }, { headers: { 'Cache-Control': 'private, no-store', 'x-request-id': upstream.headers.get('x-request-id') ?? '' } })
+  let result: unknown
+  try { result = await upstream.json() } catch { return privateApiErrorResponse(502, 'BACKEND_UNAVAILABLE', 'Invalid login response', upstream.headers.get('x-request-id')) }
+  const challenge = mfaChallengeResponse(result, upstream)
+  if (challenge) return challenge
+  return completeLoginResponse(result, upstream)
 }

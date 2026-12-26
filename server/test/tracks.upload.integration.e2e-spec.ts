@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import rawRequest from 'supertest';
-import { fixtureActor, installAdmin } from './auth-fixture.js';
+import { fixtureActor, installAdmin, issueAdminConfirmation } from './auth-fixture.js';
 import { FILE_POLICY } from '../src/file/file-policy.js';
 let fixtureToken = '';
 const request = (server: Parameters<typeof rawRequest>[0]) => rawRequest.agent(server).set('Authorization', `Bearer ${fixtureToken}`);
@@ -327,7 +327,8 @@ describe('POST /tracks disk staging (Mongo integration)', () => {
     await database.collection('comments').insertOne({ _id: commentId, track_id: firstTrackId, username: 'test', text: 'remove me' });
 
     try {
-      const firstResponse = await request(app.getHttpServer()).delete(`/tracks/${String(firstTrackId)}`).expect(202);
+      const firstResponse = await request(app.getHttpServer()).delete(`/tracks/${String(firstTrackId)}`)
+        .set(await issueAdminConfirmation(app, fixtureActor.id, fixtureToken)).expect(202);
       expect(firstResponse.body).toMatchObject({ _id: String(firstTrackId), status: 'accepted', operationId: expect.any(String) });
       const firstOperationId = firstResponse.body.operationId as string;
       await app.get(MaintenanceService).runOnce();
@@ -337,7 +338,8 @@ describe('POST /tracks disk staging (Mongo integration)', () => {
       expect(await stat(audioPath)).toBeDefined();
       expect(await stat(picturePath)).toBeDefined();
 
-      const repeated = await request(app.getHttpServer()).delete(`/tracks/${String(firstTrackId)}`).expect(202);
+      const repeated = await request(app.getHttpServer()).delete(`/tracks/${String(firstTrackId)}`)
+        .set(await issueAdminConfirmation(app, fixtureActor.id, fixtureToken)).expect(202);
       expect(repeated.body.operationId).toBe(firstOperationId);
       await request(app.getHttpServer()).get(`/tracks/${String(firstTrackId)}`).expect(404);
       const catalogue = await request(app.getHttpServer()).get('/tracks').query({ count: 100 }).expect(200);
@@ -351,7 +353,8 @@ describe('POST /tracks disk staging (Mongo integration)', () => {
       await request(app.getHttpServer()).post(`/tracks/${String(firstTrackId)}/listen`).expect(404);
       await request(app.getHttpServer()).delete('/tracks/507f1f77bcf86cd799439099').expect(404);
 
-      await request(app.getHttpServer()).delete(`/tracks/${String(secondTrackId)}`).expect(202);
+      await request(app.getHttpServer()).delete(`/tracks/${String(secondTrackId)}`)
+        .set(await issueAdminConfirmation(app, fixtureActor.id, fixtureToken)).expect(202);
       await app.get(MaintenanceService).runOnce();
       expect(await database.collection('tracks').findOne({ _id: secondTrackId })).toMatchObject({ lifecycle: 'deleted' });
       await expect(stat(audioPath)).rejects.toMatchObject({ code: 'ENOENT' });

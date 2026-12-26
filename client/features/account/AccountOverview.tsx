@@ -12,6 +12,7 @@ import { useListenRevision } from '@/features/tracks/components/ListenCountsProv
 import { AccountStatistics } from './AccountStatistics'
 import { AccountTracks } from './AccountTracks'
 import { AccountFriends } from './AccountFriends'
+import { AccountSecurity } from './AccountSecurity'
 
 function AccountLanguageSettings() {
   const lt = useText()
@@ -66,6 +67,7 @@ export function AccountOverview() {
           </Paper>
 
           <AccountLanguageSettings />
+          <AccountSecurity />
           <AccountStatistics revision={revision} friendsRevision={refresh} />
           <AccountFriends revision={refresh} />
           <Button component={Link} href="/favorites" variant="outlined">{lt('favoriteTracks')}</Button>

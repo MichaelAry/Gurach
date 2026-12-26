@@ -1,6 +1,7 @@
 import { checkBrowserMutation } from '@/lib/server/csrf'
 import { proxySessionBackend } from '@/lib/server/session'
 import { connection, type NextRequest } from 'next/server'
+import { confirmationHeader } from '@/lib/server/confirmation'
 
 interface RouteContext {
   params: Promise<{ id: string }>
@@ -14,6 +15,6 @@ export async function DELETE(request: NextRequest, { params }: RouteContext) {
   return proxySessionBackend(`/comments/${encodeURIComponent(id)}`, {
     method: 'DELETE',
     signal: request.signal,
-    headers: { 'x-request-id': request.headers.get('x-request-id') ?? '' },
+    headers: { ...confirmationHeader(request), 'x-request-id': request.headers.get('x-request-id') ?? '' },
   })
 }

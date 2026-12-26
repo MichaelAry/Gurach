@@ -39,6 +39,8 @@ export function personalFieldContexts() {
     recoveryEmail: (userId: string) => `user:${userId}`,
     recoveryTokenEmail: (userId: string, purpose: 'verify' | 'reset') => `user:${userId}:${purpose}`,
     musicFindingNote: (key: string) => `musicfinding:${key}`,
+    mfaSecret: (userId: string) => `user:${userId}`,
+    mfaPendingSecret: (userId: string) => `user:${userId}`,
   } as const;
 }
 

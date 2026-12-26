@@ -39,6 +39,8 @@ const email = 'private-recovery@example.test';
 const password = 'field encryption test password';
 const newPassword = 'rotated field test password';
 const note = 'Личная заметка: снег в июле';
+const mfaSecret = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
+const mfaPendingSecret = 'KBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
 const legacyNote = 'Legacy plaintext note';
 const k1 = randomBytes(32).toString('hex');
 const k2 = randomBytes(32).toString('hex');
@@ -103,6 +105,8 @@ beforeAll(async () => {
     passwordHash: await passwords.hash(password),
     recoveryEmail: 'legacy-recovery@example.test',
     recoveryVerifiedAt: new Date(),
+    mfaSecret,
+    mfaPendingSecret,
   });
   await db.collection('tracks').insertOne({
     _id: trackId,
@@ -169,8 +173,8 @@ it('protects recovery email and tokens across channel verification, reset and se
   await sessions.confirmRecovery(resetDelivery.token, newPassword);
   await expect(sessions.login(username, password)).rejects.toThrow('Invalid credentials');
   const login = await sessions.login(username, newPassword);
-  expect(login.user.username).toBe(username);
-  await sessions.logout(login.token);
+  expect(login.user?.username).toBe(username);
+  await sessions.logout(login.token!);
 }, 30_000);
 
 it('encrypts private music notes, reads legacy plaintext and migrates idempotently', async () => {
@@ -184,24 +188,28 @@ it('encrypts private music notes, reads legacy plaintext and migrates idempotent
 
   const encryption = fieldEncryption()!;
   const dry = await migratePersonalFields(db, encryption, { apply: false });
-  expect(dry.legacy).toBeGreaterThanOrEqual(3);
+  expect(dry.legacy).toBeGreaterThanOrEqual(5);
   expect(dry.applied).toBe(0);
   expect((await db.collection('users').findOne({ _id: legacyUserId }))?.recoveryEmail).toBe('legacy-recovery@example.test');
 
   const applied = await migratePersonalFields(db, encryption, { apply: true });
-  expect(applied.legacy).toBeGreaterThanOrEqual(3);
-  expect(applied.applied).toBeGreaterThanOrEqual(3);
+  expect(applied.legacy).toBeGreaterThanOrEqual(5);
+  expect(applied.applied).toBeGreaterThanOrEqual(5);
   expect(applied.unreadable).toBe(0);
   expect((await verifyPersonalFields(db, encryption)).issueCount).toBe(0);
   const migratedUser = await db.collection('users').findOne({ _id: legacyUserId });
   const migratedToken = await db.collection('recoverytokens').findOne({ userId: legacyUserId, purpose: 'reset' });
   const migratedNote = await db.collection<{ _id: string; note?: string; stamps?: string[] }>('musicfindingentries').findOne({ _id: `${legacyUserId.toHexString()}:${trackId.toHexString()}` });
   expect(String(migratedUser?.recoveryEmail)).toMatch(/^enc:v1:k1:/);
+  expect(String(migratedUser?.mfaSecret)).toMatch(/^enc:v1:k1:/);
+  expect(String(migratedUser?.mfaPendingSecret)).toMatch(/^enc:v1:k1:/);
   expect(String(migratedToken?.email)).toMatch(/^enc:v1:k1:/);
   expect(String(migratedNote?.note)).toMatch(/^enc:v1:k1:/);
   expect(JSON.stringify({ migratedUser, migratedToken, migratedNote })).not.toContain('legacy-recovery@example.test');
   expect(JSON.stringify({ migratedUser, migratedToken, migratedNote })).not.toContain('legacy-token@example.test');
   expect(JSON.stringify({ migratedUser, migratedToken, migratedNote })).not.toContain(legacyNote);
+  expect(JSON.stringify({ migratedUser, migratedToken, migratedNote })).not.toContain(mfaSecret);
+  expect(JSON.stringify({ migratedUser, migratedToken, migratedNote })).not.toContain(mfaPendingSecret);
 
   const repeat = await migratePersonalFields(db, encryption, { apply: true });
   expect(repeat.applied).toBe(0);
@@ -216,14 +224,19 @@ it('rewraps old data after rotation, fails closed when a key is missing and reco
   const rotated = fieldEncryption()!;
   expect(rotated.activeKeyId).toBe('k2');
   expect(rotated.decrypt(oldCiphertext, 'musicfindings.note', `musicfinding:${legacyUserId.toHexString()}:${trackId.toHexString()}`)).toBe(legacyNote);
-  expect((await verifyPersonalFields(db, rotated)).issueCount).toBeGreaterThanOrEqual(3);
+  expect((await verifyPersonalFields(db, rotated)).issueCount).toBeGreaterThanOrEqual(5);
 
   const rewrapped = await migratePersonalFields(db, rotated, { apply: true });
-  expect(rewrapped.applied).toBeGreaterThanOrEqual(3);
+  expect(rewrapped.applied).toBeGreaterThanOrEqual(5);
   expect(rewrapped.unreadable).toBe(0);
   expect((await verifyPersonalFields(db, rotated)).issueCount).toBe(0);
   const newCiphertext = String((await db.collection<{ _id: string; note?: string; stamps?: string[] }>('musicfindingentries').findOne({ _id: `${legacyUserId.toHexString()}:${trackId.toHexString()}` }))?.note);
   expect(newCiphertext).toMatch(/^enc:v1:k2:/);
+  const rotatedUser = await db.collection('users').findOne({ _id: legacyUserId });
+  expect(String(rotatedUser?.mfaSecret)).toMatch(/^enc:v1:k2:/);
+  expect(String(rotatedUser?.mfaPendingSecret)).toMatch(/^enc:v1:k2:/);
+  expect(JSON.stringify(rotatedUser)).not.toContain(mfaSecret);
+  expect(JSON.stringify(rotatedUser)).not.toContain(mfaPendingSecret);
 
   // Simulate retiring k1 before one old ciphertext was rewrapped.
   await db.collection<{ _id: string; note?: string; stamps?: string[] }>('musicfindingentries').updateOne(

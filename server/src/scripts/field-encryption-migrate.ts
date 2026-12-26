@@ -39,6 +39,18 @@ const TARGETS: readonly FieldTarget[] = [
     purpose: 'musicfindings.note',
     context: (row) => `musicfinding:${String(row._id)}`,
   },
+  {
+    collection: 'users',
+    field: 'mfaSecret',
+    purpose: 'users.mfaSecret',
+    context: (row) => `user:${String(row._id)}`,
+  },
+  {
+    collection: 'users',
+    field: 'mfaPendingSecret',
+    purpose: 'users.mfaPendingSecret',
+    context: (row) => `user:${String(row._id)}`,
+  },
 ];
 
 export interface FieldMigrationCounts {

@@ -99,6 +99,8 @@ export async function backendHeaders(
     const value = incomingHeaders.get(name)
     if (value) headers.set(name, value)
   }
+  const confirmation = incomingHeaders.get('x-gurach-confirm')
+  if (confirmation && /^[A-Za-z0-9_-]{43}$/.test(confirmation)) headers.set('x-gurach-confirm', confirmation)
   headers.set(REQUEST_ID_HEADER, requestId)
   if (forwardClientIp) {
     try {

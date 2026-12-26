@@ -1,7 +1,7 @@
 'use client'
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 
-interface Viewer { id: string; username: string; displayName: string; role: 'user' | 'admin' }
+interface Viewer { id: string; username: string; displayName: string; role: 'user' | 'admin'; mfaEnabled?: boolean }
 interface ViewerState { user: Viewer | null; loading: boolean; error: boolean; confirmed: boolean; resolved: boolean }
 interface ViewerSession extends ViewerState {
   isConfirmed: (identity: string | null) => boolean
@@ -47,7 +47,8 @@ export function ViewerProvider({ children }: { children: ReactNode }) {
         if (!user || typeof user !== 'object' || !('id' in user) || typeof user.id !== 'string' || !/^[a-f\d]{24}$/i.test(user.id)
           || !('username' in user) || typeof user.username !== 'string'
           || !('displayName' in user) || typeof user.displayName !== 'string'
-          || !('role' in user) || (user.role !== 'user' && user.role !== 'admin')) throw new Error('Invalid session')
+          || !('role' in user) || (user.role !== 'user' && user.role !== 'admin')
+          || ('mfaEnabled' in user && user.mfaEnabled !== undefined && typeof user.mfaEnabled !== 'boolean')) throw new Error('Invalid session')
         return user as Viewer
       }).then((user) => {
         if (!controller.signal.aborted && generation === version) update({ user, loading: false, error: false, confirmed: true, resolved: true })

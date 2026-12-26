@@ -198,6 +198,13 @@ async function findAccountRow(db: Db, username: string): Promise<Row | null> {
       quotaReady: 0,
       recoveryNextAt: 0,
       sessionWriteRevision: 0,
+      mfaEnabled: 0,
+      mfaSecret: 0,
+      mfaEnabledAt: 0,
+      mfaLastStep: 0,
+      mfaRecoveryHashes: 0,
+      mfaPendingSecret: 0,
+      mfaPendingExpiresAt: 0,
     },
   });
 }
@@ -420,6 +427,8 @@ async function scopedCounts(db: Db, userId: ObjectId): Promise<{ counts: Record<
   counts.users = await db.collection<Row>('users').countDocuments({ _id: userId });
   counts.sessions = await db.collection<Row>('sessions').countDocuments({ userId });
   counts.recoverytokens = await db.collection<Row>('recoverytokens').countDocuments({ userId });
+  counts.mfa_challenges = await db.collection<Row>('mfa_challenges').countDocuments({ userId });
+  counts.auth_confirmations = await db.collection<Row>('auth_confirmations').countDocuments({ userId });
   counts.playlists = await db.collection<Row>('playlists').countDocuments({ ownerId: userId });
   counts.accountfavorites = await db.collection<Row>('accountfavorites').countDocuments({ userId });
   counts.accountlistens = await db.collection<Row>('accountlistens').countDocuments({ userId });
@@ -466,6 +475,8 @@ function emptyDeletionCounts(): Record<string, number> {
     users: 0,
     sessions: 0,
     recoverytokens: 0,
+    mfa_challenges: 0,
+    auth_confirmations: 0,
     playlists: 0,
     accountfavorites: 0,
     accountlistens: 0,
@@ -622,6 +633,8 @@ async function deleteScopedAccountData(db: Db, userId: ObjectId): Promise<Deleti
       )).deletedCount ?? 0;
       counts.sessions = (await db.collection<Row>('sessions').deleteMany({ userId }, { session })).deletedCount ?? 0;
       counts.recoverytokens = (await db.collection<Row>('recoverytokens').deleteMany({ userId }, { session })).deletedCount ?? 0;
+      counts.mfa_challenges = (await db.collection<Row>('mfa_challenges').deleteMany({ userId }, { session })).deletedCount ?? 0;
+      counts.auth_confirmations = (await db.collection<Row>('auth_confirmations').deleteMany({ userId }, { session })).deletedCount ?? 0;
       counts.playlists = (await db.collection<Row>('playlists').deleteMany({ ownerId: userId }, { session })).deletedCount ?? 0;
       counts.accountfavorites = (await db.collection<Row>('accountfavorites').deleteMany({ userId }, { session })).deletedCount ?? 0;
       counts.accountlistens = (await db.collection<Row>('accountlistens').deleteMany({ userId }, { session })).deletedCount ?? 0;
