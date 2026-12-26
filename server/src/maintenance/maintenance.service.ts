@@ -12,6 +12,14 @@ import { MediaOperation, MediaOperationDocument } from './schemas/media-operatio
 import { Comment, CommentDocument } from '../comment/schemas/comment.schema.js';
 import { Track, TrackDocument } from '../track/schemas/track.schema.js';
 import { deliverCacheEvent } from './cache-event-delivery.js';
+import {
+  CACHE_EVENT_RETENTION_MS,
+  cacheEventDueTargets,
+  cacheEventRetryDelayMs,
+  nextCacheEventAttemptAt,
+  reconcileCacheEventDeliveries,
+  type CacheEventDeliveryState,
+} from './cache-event-outbox.js';
 import { LostMaintenanceLeaseError, type ClaimedOperation } from './claimed-media-operation.js';
 import { MediaCleanup } from './media-cleanup.js';
 import { MAX_UPLOAD_ATTEMPTS } from './media-operation-constants.js';
@@ -31,6 +39,7 @@ export interface MaintenanceRunResult {
   eventsClaimed: number;
   eventsDelivered: number;
   eventsRetried: number;
+  eventsPurged: number;
 }
 
 interface ClaimedCacheEvent {
@@ -40,6 +49,7 @@ interface ClaimedCacheEvent {
   leaseToken: string;
   attempts: number;
   requestId?: string;
+  deliveries?: CacheEventDeliveryState[];
 }
 
 @Injectable()
@@ -65,8 +75,8 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
   }
 
   onModuleInit(): void {
-    if (!env.cacheEvents.callbackUrl || !env.cacheEvents.secret) {
-      this.logger.warn('Cache-event delivery is disabled until CACHE_EVENT_URL and CACHE_EVENT_SECRET are configured');
+    if (!env.cacheEvents.targets.length || !env.cacheEvents.secret) {
+      this.logger.warn('Cache-event delivery is disabled until CACHE_EVENT_URLS (or CACHE_EVENT_URL) and CACHE_EVENT_SECRET are configured');
     }
     this.timer = setInterval(() => {
       void this.runOnce().catch((error: unknown) => {
@@ -86,7 +96,7 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
       throw new Error('Maintenance batch size must be between 1 and 1000');
     }
     if (this.running) {
-      return { claimed: 0, completed: 0, retried: 0, eventsClaimed: 0, eventsDelivered: 0, eventsRetried: 0 };
+      return { claimed: 0, completed: 0, retried: 0, eventsClaimed: 0, eventsDelivered: 0, eventsRetried: 0, eventsPurged: 0 };
     }
     this.running = true;
     metrics.setGauge('gurach_background_worker_busy', { worker: 'maintenance' }, 1);
@@ -109,6 +119,7 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
       eventsClaimed: 0,
       eventsDelivered: 0,
       eventsRetried: 0,
+      eventsPurged: 0,
     };
     await this.cleanup.recoverUploads(limit);
     while (result.claimed < limit) {
@@ -118,7 +129,7 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
       if (await this.process(operation)) result.completed += 1;
       else result.retried += 1;
     }
-    if (env.cacheEvents.callbackUrl && env.cacheEvents.secret) {
+    if (env.cacheEvents.targets.length && env.cacheEvents.secret) {
       while (result.eventsClaimed < limit) {
         const event = await this.claimNextCacheEvent();
         if (!event) break;
@@ -126,6 +137,7 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
         if (await this.deliverClaimedEvent(event)) result.eventsDelivered += 1;
         else result.eventsRetried += 1;
       }
+      result.eventsPurged = await this.purgeDeliveredCacheEvents(limit);
     }
     await this.updateQueueMetrics();
     return result;
@@ -220,6 +232,16 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
       { returnDocument: 'after', sort: { nextAttemptAt: 1, createdAt: 1 } },
     ).lean().exec();
     if (!event) return null;
+    const deliveries = Array.isArray(event.deliveries)
+      ? event.deliveries.map((delivery) => ({
+          url: delivery.url,
+          state: delivery.state,
+          attempts: delivery.attempts,
+          nextAttemptAt: delivery.nextAttemptAt instanceof Date ? delivery.nextAttemptAt : new Date(delivery.nextAttemptAt),
+          ...(delivery.deliveredAt ? { deliveredAt: delivery.deliveredAt instanceof Date ? delivery.deliveredAt : new Date(delivery.deliveredAt) } : {}),
+          ...(delivery.lastErrorCode ? { lastErrorCode: delivery.lastErrorCode } : {}),
+        }))
+      : undefined;
     return {
       eventId: event.eventId,
       type: event.type,
@@ -227,69 +249,116 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
       leaseToken,
       attempts: event.attempts,
       ...(event.requestId ? { requestId: event.requestId } : {}),
+      ...(deliveries ? { deliveries } : {}),
     };
   }
 
   private async deliverClaimedEvent(event: ClaimedCacheEvent): Promise<boolean> {
-    const url = env.cacheEvents.callbackUrl;
-    const secret = env.cacheEvents.secret;
-    if (!url || !secret) return false;
+    const targets = env.cacheEvents.targets;
+    const secrets = [env.cacheEvents.secret, env.cacheEvents.previousSecret]
+      .filter((value): value is string => Boolean(value));
+    if (!targets.length || !secrets.length) return false;
     return runWithCorrelation({ requestId: event.requestId, eventId: event.eventId }, async () => {
       const started = Date.now();
       emitLog('info', 'background.cache_event.started', {
         eventType: event.type,
         attempt: event.attempts,
       });
-      try {
-        await deliverCacheEvent(url, secret, {
-          eventId: event.eventId,
-          type: event.type,
-          trackId: event.trackId,
-        }, fetch, event.requestId);
-        const delivered = await this.cacheEventModel.updateOne(
-          { eventId: event.eventId, state: 'pending', leaseToken: event.leaseToken },
-          {
-            $set: { state: 'delivered', deliveredAt: new Date() },
+      const now = new Date();
+      const deliveries = reconcileCacheEventDeliveries(event.deliveries, targets, now);
+      const due = cacheEventDueTargets(deliveries, now.getTime());
+      let lastErrorCode: string | undefined;
+      if (due.length) {
+        await Promise.all(due.map(async (delivery) => {
+          const attempts = delivery.attempts + 1;
+          try {
+            await deliverCacheEvent(delivery.url, secrets, {
+              eventId: event.eventId,
+              type: event.type,
+              trackId: event.trackId,
+            }, fetch, event.requestId);
+            delivery.state = 'delivered';
+            delivery.attempts = attempts;
+            delivery.deliveredAt = new Date();
+            delete delivery.lastErrorCode;
+          } catch (error) {
+            const code = this.safeErrorCode(error);
+            delivery.attempts = attempts;
+            delivery.nextAttemptAt = new Date(Date.now() + cacheEventRetryDelayMs(attempts));
+            delivery.lastErrorCode = code;
+            lastErrorCode = code;
+          }
+        }));
+      }
+      const completedAt = new Date();
+      const allDelivered = deliveries.every((delivery) => delivery.state === 'delivered');
+      const nextAttemptAt = nextCacheEventAttemptAt(deliveries, completedAt);
+      const update = allDelivered
+        ? {
+            $set: {
+              state: 'delivered' as const,
+              deliveredAt: completedAt,
+              nextAttemptAt: new Date(completedAt.getTime() + CACHE_EVENT_RETENTION_MS),
+              deliveries,
+              ...(lastErrorCode ? { lastErrorCode } : {}),
+            },
+            $unset: { leaseOwner: '', leaseToken: '', leaseUntil: '', lastErrorCode: '' },
+          }
+        : {
+            $set: {
+              state: 'pending' as const,
+              nextAttemptAt: nextAttemptAt ?? new Date(completedAt.getTime() + 5_000),
+              deliveries,
+              ...(lastErrorCode ? { lastErrorCode } : {}),
+            },
             $unset: { leaseOwner: '', leaseToken: '', leaseUntil: '' },
-          },
+          };
+      try {
+        const saved = await this.cacheEventModel.updateOne(
+          { eventId: event.eventId, state: 'pending', leaseToken: event.leaseToken },
+          update,
         ).exec();
-        const completed = delivered.matchedCount === 1;
         const durationMs = Date.now() - started;
-        recordBackgroundJob(metrics, 'cache_event', completed ? 'completed' : 'failed', durationMs, completed ? undefined : 'LeaseLost');
-        emitLog(completed ? 'info' : 'warn', 'background.cache_event.completed', {
-          durationMs,
-          matched: delivered.matchedCount,
-        });
-        return completed;
-      } catch (error) {
-        await this.scheduleCacheEventRetry(event, error);
-        const code = this.safeErrorCode(error);
-        recordBackgroundJob(metrics, 'cache_event', 'failed', Date.now() - started, code);
+        if (saved.matchedCount !== 1) {
+          recordBackgroundJob(metrics, 'cache_event', 'failed', durationMs, 'LeaseLost');
+          emitLog('warn', 'background.cache_event.retry', { errorCode: 'LeaseLost', attempt: event.attempts });
+          return false;
+        }
+        if (allDelivered) {
+          recordBackgroundJob(metrics, 'cache_event', 'completed', durationMs);
+          emitLog('info', 'background.cache_event.completed', { durationMs, matched: saved.matchedCount });
+          return true;
+        }
+        const code = lastErrorCode ?? deliveries.find((delivery) => delivery.state === 'pending')?.lastErrorCode ?? 'CACHE_RETRY';
+        recordBackgroundJob(metrics, 'cache_event', 'failed', durationMs, code);
         emitLog('warn', 'background.cache_event.retry', { errorCode: code, attempt: event.attempts });
+        this.logger.warn(`Cache event ${event.eventId} will retry (${code})`);
+        return false;
+      } catch (retryError) {
+        const code = this.safeErrorCode(retryError);
+        const durationMs = Date.now() - started;
+        recordBackgroundJob(metrics, 'cache_event', 'failed', durationMs, code);
+        emitLog('warn', 'background.cache_event.retry', { errorCode: code, attempt: event.attempts });
+        this.logger.error(`Could not save cache-event delivery state ${event.eventId} (${code})`);
         return false;
       }
     });
   }
 
-  private async scheduleCacheEventRetry(
-    event: { eventId: string; leaseToken: string; attempts: number },
-    error: unknown,
-  ): Promise<void> {
-    const delay = Math.min(5_000 * (2 ** Math.min(event.attempts - 1, 6)), MAX_RETRY_DELAY_MS);
-    try {
-      await this.cacheEventModel.updateOne(
-        { eventId: event.eventId, state: 'pending', leaseToken: event.leaseToken },
-        {
-          $set: {
-            nextAttemptAt: new Date(Date.now() + delay),
-            lastErrorCode: this.safeErrorCode(error),
-          },
-          $unset: { leaseOwner: '', leaseToken: '', leaseUntil: '' },
-        },
-      ).exec();
-    } catch (retryError) {
-      this.logger.error(`Could not schedule cache-event retry ${event.eventId} (${this.safeErrorCode(retryError)})`);
-    }
+  private async purgeDeliveredCacheEvents(limit: number): Promise<number> {
+    const now = new Date();
+    const stale = await this.cacheEventModel
+      .find({ state: 'delivered', nextAttemptAt: { $lte: now } }, { _id: 1 })
+      .sort({ nextAttemptAt: 1 })
+      .limit(limit)
+      .lean()
+      .exec();
+    if (!stale.length) return 0;
+    const deleted = await this.cacheEventModel.deleteMany({
+      _id: { $in: stale.map((row) => row._id) },
+      state: 'delivered',
+    }).exec();
+    return deleted.deletedCount ?? 0;
   }
 
   private async process(operation: ClaimedOperation): Promise<boolean> {

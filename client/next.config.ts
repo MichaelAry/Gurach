@@ -2,6 +2,9 @@ import type { NextConfig } from 'next'
 
 const nextConfig: NextConfig = {
   distDir: process.env.NEXT_DIST_DIR ?? '.next',
+  // Same value across replicas of one build enables Next version-skew detection
+  // during rolling deployments; change it with the deployment id.
+  ...(process.env.DEPLOYMENT_ID?.trim() ? { deploymentId: process.env.DEPLOYMENT_ID.trim() } : {}),
   experimental: {
     agentFeedback: true,
   },

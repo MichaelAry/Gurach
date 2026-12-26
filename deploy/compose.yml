@@ -41,7 +41,8 @@ services:
       MONGODB_URI: mongodb://gurach_app:${GURACH_MONGO_APP_PASSWORD:?}@mongodb:27017/gurach?authSource=gurach&replicaSet=rs0
       PUBLIC_URL: http://localhost:${GURACH_API_PORT:-5000}
       CORS_ORIGINS: http://localhost:${GURACH_WEB_PORT:-3000}
-      CACHE_EVENT_URL: http://client:3000/api/internal/cache-events
+      # Comma-separated fixed callback URLs when scaling the web service; all replicas must be listed.
+      CACHE_EVENT_URLS: ${GURACH_CACHE_EVENT_URLS:-http://client:3000/api/internal/cache-events}
       CACHE_EVENT_SECRET: ${GURACH_CACHE_SECRET:?}
       FIELD_ENCRYPTION_KEYRING_BASE64: ${GURACH_FIELD_KEYRING_B64:?}
       STATIC_DIR: /data/static

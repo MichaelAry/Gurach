@@ -81,7 +81,7 @@ describe('track upload proxy', () => {
     const response = await POST(request)
     expect(response.status).toBe(201)
     expect(await response.json()).toEqual({ _id: 'track-id' })
-    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(response.headers.get('cache-control')).toBe('private, no-store')
     expect(timeout).toHaveBeenCalledWith(120_000)
   })
 
@@ -98,7 +98,9 @@ describe('track upload proxy', () => {
   it.each([undefined, { value: 'invalid-token' }])('rejects missing or malformed sessions', async (cookie) => {
     cookieJar.get.mockReturnValue(cookie)
     const request = upload()
-    expect((await POST(request)).status).toBe(401)
+    const response = await POST(request)
+    expect(response.status).toBe(401)
+    expect(response.headers.get('cache-control')).toBe('private, no-store')
     expect(request.bodyUsed).toBe(false)
     expect(fetch).not.toHaveBeenCalled()
   })

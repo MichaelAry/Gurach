@@ -32,7 +32,8 @@ it('uses host-only production cookie policy and forwards only the cookie token',
   expect(sessionCookieOptions()).toEqual({ httpOnly: true, secure: true, sameSite: 'lax', path: '/' })
   jar.get.mockReturnValue({ value: 'a'.repeat(43) })
   proxyBackend.mockResolvedValue(new Response(null, { status: 204 }))
-  await proxySessionBackend('/auth/me')
+  const response = await proxySessionBackend('/auth/me')
+  expect(response.headers.get('cache-control')).toBe('private, no-store')
   expect(proxyBackend).toHaveBeenCalledWith('/auth/me', undefined, 'a'.repeat(43))
 })
 it('sets cookie after successful login, omits token from JSON and clears expired logout', async () => {

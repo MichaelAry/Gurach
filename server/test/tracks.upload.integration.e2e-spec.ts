@@ -444,11 +444,18 @@ describe('POST /tracks disk staging (Mongo integration)', () => {
     expect(failedDelivery.eventsRetried).toBeGreaterThanOrEqual(1);
     const retryRecord = await database.collection('cacheevents').findOne({ eventId });
     expect(retryRecord).toMatchObject({ state: 'pending', attempts: 1, lastErrorCode: 'CACHE_CALLBACK_503' });
-    await database.collection('cacheevents').updateOne({ eventId }, { $set: { nextAttemptAt: new Date(0) } });
+    expect(retryRecord?.deliveries).toEqual([
+      expect.objectContaining({ url: 'http://cache-callback.invalid/api/internal/cache-events', state: 'pending', attempts: 1, lastErrorCode: 'CACHE_CALLBACK_503' }),
+    ]);
+    await database.collection('cacheevents').updateOne({ eventId }, { $set: { nextAttemptAt: new Date(0), 'deliveries.$[].nextAttemptAt': new Date(0) } });
 
     const successfulDelivery = await app.get(MaintenanceService).runOnce();
     expect(successfulDelivery.eventsDelivered).toBeGreaterThanOrEqual(1);
-    expect(await database.collection('cacheevents').findOne({ eventId })).toMatchObject({ state: 'delivered', attempts: 2 });
+    const deliveredRecord = await database.collection('cacheevents').findOne({ eventId });
+    expect(deliveredRecord).toMatchObject({ state: 'delivered', attempts: 2 });
+    expect(deliveredRecord?.deliveries).toEqual([
+      expect.objectContaining({ url: 'http://cache-callback.invalid/api/internal/cache-events', state: 'delivered', attempts: 2 }),
+    ]);
     const callback = callbackRequests.find((request) => JSON.parse(request.body).eventId === eventId);
     expect(callback?.url).toBe('http://cache-callback.invalid/api/internal/cache-events');
     expect(callback?.headers.get('x-gurach-cache-secret')).toBe(process.env.CACHE_EVENT_SECRET);

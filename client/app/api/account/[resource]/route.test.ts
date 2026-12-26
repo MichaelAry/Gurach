@@ -13,7 +13,9 @@ it('forwards private account queries through the session boundary', async () => 
   const response = await GET(new Request('http://localhost:3000/api/account/history?cursor=test&count=1'), context('history'))
   expect(response.headers.get('cache-control')).toBe('private, no-store')
   expect(proxySessionBackend.mock.calls[0][0]).toBe('/account/history?cursor=test&count=1')
-  expect((await GET(new Request('http://localhost:3000/api/account/unknown'), context('unknown'))).status).toBe(404)
+  const missing = await GET(new Request('http://localhost:3000/api/account/unknown'), context('unknown'))
+  expect(missing.status).toBe(404)
+  expect(missing.headers.get('cache-control')).toBe('private, no-store')
   expect(proxySessionBackend).toHaveBeenCalledTimes(1)
 })
 

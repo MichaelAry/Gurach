@@ -1,6 +1,6 @@
 import { connection, type NextRequest } from 'next/server'
 import { proxyBackend } from '@/lib/server/backend'
-import { apiErrorResponse } from '@/lib/server/api-error-response'
+import { apiErrorResponse, privateApiErrorResponse } from '@/lib/server/api-error-response'
 import { checkBrowserMutation } from '@/lib/server/csrf'
 import { sessionToken } from '@/lib/server/session'
 import { invalidateTrackCaches } from '@/lib/server/track-cache'
@@ -11,23 +11,23 @@ const MAX_UPLOAD_BYTES = 61 * 1024 * 1024
 
 export async function POST(request: Request) {
   const rejected = checkBrowserMutation(request)
-  if (rejected) return rejected
+  if (rejected) { rejected.headers.set('Cache-Control', 'private, no-store'); return rejected }
   await connection()
   const requestId = request.headers.get('x-request-id')
   const token = await sessionToken()
-  if (!token) return apiErrorResponse(401, 'UNAUTHORIZED', 'Sign in to upload tracks', requestId)
+  if (!token) return privateApiErrorResponse(401, 'UNAUTHORIZED', 'Sign in to upload tracks', requestId)
 
   const contentType = request.headers.get('content-type') ?? ''
   if (!/^multipart\/form-data\s*;/i.test(contentType) || !/;\s*boundary=(?:"[^"\r\n]+"|[^;"\s]+)(?:\s*;|\s*$)/i.test(contentType)) {
-    return apiErrorResponse(415, 'UNSUPPORTED_MEDIA_TYPE', 'Expected multipart/form-data with a boundary', requestId)
+    return privateApiErrorResponse(415, 'UNSUPPORTED_MEDIA_TYPE', 'Expected multipart/form-data with a boundary', requestId)
   }
-  if (!request.body) return apiErrorResponse(400, 'VALIDATION_ERROR', 'Request body is required', requestId)
+  if (!request.body) return privateApiErrorResponse(400, 'VALIDATION_ERROR', 'Request body is required', requestId)
   const contentLength = request.headers.get('content-length')
   if (contentLength !== null && !/^\d+$/.test(contentLength)) {
-    return apiErrorResponse(400, 'VALIDATION_ERROR', 'Invalid content length', requestId)
+    return privateApiErrorResponse(400, 'VALIDATION_ERROR', 'Invalid content length', requestId)
   }
   if (contentLength !== null && Number(contentLength) > MAX_UPLOAD_BYTES) {
-    return apiErrorResponse(413, 'PAYLOAD_TOO_LARGE', 'Upload exceeds the request size limit', requestId)
+    return privateApiErrorResponse(413, 'PAYLOAD_TOO_LARGE', 'Upload exceeds the request size limit', requestId)
   }
 
   let size = 0
@@ -43,7 +43,7 @@ export async function POST(request: Request) {
     },
   }))
   const mode = request.headers.get('x-gurach-upload-mode')
-  if (mode !== null && mode !== 'background') return apiErrorResponse(400, 'VALIDATION_ERROR', 'Unsupported upload mode', requestId)
+  if (mode !== null && mode !== 'background') return privateApiErrorResponse(400, 'VALIDATION_ERROR', 'Unsupported upload mode', requestId)
   const response = await proxyBackend(mode === 'background' ? '/tracks/uploads' : '/tracks', {
     method: 'POST',
     body,
@@ -52,7 +52,8 @@ export async function POST(request: Request) {
     signal: request.signal,
     headers: { 'content-type': contentType, 'x-request-id': requestId ?? '' },
   }, token)
-  if (tooLarge) return apiErrorResponse(413, 'PAYLOAD_TOO_LARGE', 'Upload exceeds the request size limit', requestId)
+  if (tooLarge) return privateApiErrorResponse(413, 'PAYLOAD_TOO_LARGE', 'Upload exceeds the request size limit', requestId)
+  response.headers.set('Cache-Control', 'private, no-store')
   if (response.status === 201) {
     // Invalidate shared data before the browser opens the newly published track.
     const track: unknown = await response.clone().json().catch(() => null)

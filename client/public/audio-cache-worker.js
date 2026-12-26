@@ -9,7 +9,9 @@ const jobs = new Map()
 
 self.addEventListener('install', (event) => event.waitUntil(self.skipWaiting()))
 self.addEventListener('activate', (event) => event.waitUntil((async () => {
-  await caches.delete('gurach-audio-v1')
+  for (const name of await caches.keys()) {
+    if (name.startsWith('gurach-audio-') && name !== CACHE) await caches.delete(name)
+  }
   await self.clients.claim()
 })()))
 
@@ -22,6 +24,9 @@ function key(url, block) {
 function mediaUrl(value) {
   try {
     const url = new URL(value, self.location.origin)
+    // Only public /static/audio/<name> URLs returned by the trusted API may
+    // enter Cache Storage; never cache API responses or private originals.
+    // The media origin may differ from the Next origin in self-hosted setups.
     return ['http:', 'https:'].includes(url.protocol) && /\/static\/audio\/[^/]+$/.test(url.pathname) ? url.href : null
   } catch { return null }
 }
@@ -84,6 +89,7 @@ async function warm(message, signal) {
   }
 }
 self.addEventListener('message', (event) => {
+  if (event.source && 'url' in event.source && new URL(event.source.url).origin !== self.location.origin) return
   const message = event.data
   const url = mediaUrl(message?.url)
   if (message?.type !== 'audio-lookahead' || !url || !Number.isFinite(message.position) || message.position < 0 || !Number.isFinite(message.duration) || message.duration <= 0) return
@@ -112,7 +118,7 @@ async function cachedRange(request) {
   const block = await cache.match(key(request.url, Math.floor(start / BLOCK)))
   if (!block) return fetch(request)
   const access = await checkAvailable(cache, request.url, request.signal)
-  if (access && !access.ok) return access
+  if (access && !access.ok) return new Response(null, { status: access.status, headers: { 'Cache-Control': 'no-store' } })
   const total = Number(block.headers.get('X-Audio-Total'))
   const offset = start - Number(block.headers.get('X-Audio-Start'))
   const bytes = await block.arrayBuffer()
@@ -123,6 +129,7 @@ async function cachedRange(request) {
     'Content-Length': String(end - start + 1),
     'Content-Range': `bytes ${start}-${end}/${total}`,
     'Accept-Ranges': 'bytes',
+    'Cache-Control': 'no-store',
   } })
 }
 self.addEventListener('fetch', (event) => {

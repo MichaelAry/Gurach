@@ -10,6 +10,7 @@ export function apiErrorResponse(
   code: string,
   message: string,
   incomingRequestId?: string | null,
+  visibility: 'public' | 'private' = 'public',
 ): Response {
   const requestId = incomingRequestId && REQUEST_ID_PATTERN.test(incomingRequestId)
     ? incomingRequestId
@@ -17,6 +18,16 @@ export function apiErrorResponse(
   const body: ApiErrorEnvelope = { error: { code, message, requestId } }
   return Response.json(body, {
     status,
-    headers: { 'Cache-Control': 'no-store', 'x-request-id': requestId },
+    headers: { 'Cache-Control': visibility === 'private' ? 'private, no-store' : 'no-store', 'x-request-id': requestId },
   })
+}
+
+/** Errors on session-scoped routes must never enter a shared or browser cache. */
+export function privateApiErrorResponse(
+  status: number,
+  code: string,
+  message: string,
+  incomingRequestId?: string | null,
+): Response {
+  return apiErrorResponse(status, code, message, incomingRequestId, 'private')
 }

@@ -8,7 +8,7 @@ interface RouteContext {
 
 export async function DELETE(request: NextRequest, { params }: RouteContext) {
   const rejected = checkBrowserMutation(request)
-  if (rejected) return rejected
+  if (rejected) { rejected.headers.set('Cache-Control', 'private, no-store'); return rejected }
   await connection()
   const { id } = await params
   return proxySessionBackend(`/comments/${encodeURIComponent(id)}`, {

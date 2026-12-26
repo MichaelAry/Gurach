@@ -107,16 +107,27 @@ const portNumber = port('PORT', 5000);
 
 const publicUrl = trimTrailingSlashes(validateHttpUrl('PUBLIC_URL', str('PUBLIC_URL', `http://localhost:${portNumber}`)).toString());
 
+const cacheEventUrlsRaw = optionalStr('CACHE_EVENT_URLS');
 const cacheEventUrl = optionalStr('CACHE_EVENT_URL');
+if (cacheEventUrlsRaw && cacheEventUrl) {
+  throw new Error('Set either CACHE_EVENT_URLS or CACHE_EVENT_URL, not both');
+}
+const cacheEventTargets = [...new Set(
+  (cacheEventUrlsRaw ?? cacheEventUrl ?? '')
+    .split(',')
+    .map((value) => value.trim())
+    .filter(Boolean)
+    .map((value, index) => validateHttpUrl(cacheEventUrlsRaw ? `CACHE_EVENT_URLS[${index}]` : 'CACHE_EVENT_URL', value).toString()),
+)];
+if (cacheEventTargets.length > 64) throw new Error('CACHE_EVENT_URLS must contain at most 64 unique targets');
 const cacheEventSecrets = validateSharedSecretRing('CACHE_EVENT_SECRET', loadSecretRing('CACHE_EVENT_SECRET'));
 const cacheEventSecret = cacheEventSecrets[0];
 const cacheEventPreviousSecret = cacheEventSecrets[1];
-if (Boolean(cacheEventUrl) !== Boolean(cacheEventSecret)) {
-  throw new Error('CACHE_EVENT_URL and CACHE_EVENT_SECRET must be configured together');
+if ((cacheEventTargets.length > 0) !== Boolean(cacheEventSecret)) {
+  throw new Error('CACHE_EVENT_URLS (or CACHE_EVENT_URL) and CACHE_EVENT_SECRET must be configured together');
 }
-if (cacheEventUrl) validateHttpUrl('CACHE_EVENT_URL', cacheEventUrl);
-if (IS_PRODUCTION && (!cacheEventUrl || !cacheEventSecret)) {
-  throw new Error('CACHE_EVENT_URL and CACHE_EVENT_SECRET are required in production for durable cache invalidation');
+if (IS_PRODUCTION && (!cacheEventTargets.length || !cacheEventSecret)) {
+  throw new Error('CACHE_EVENT_URLS (or CACHE_EVENT_URL) and CACHE_EVENT_SECRET are required in production for durable cache invalidation');
 }
 
 if (IS_PRODUCTION && !raw('PUBLIC_URL')) {
@@ -195,7 +206,8 @@ export const env = {
   maintenancePollIntervalMs: int('MAINTENANCE_POLL_INTERVAL_MS', 5_000),
 
   cacheEvents: {
-    callbackUrl: cacheEventUrl,
+    callbackUrl: cacheEventTargets[0],
+    targets: cacheEventTargets,
     secret: cacheEventSecret,
     previousSecret: cacheEventPreviousSecret,
   },

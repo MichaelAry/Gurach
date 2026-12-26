@@ -8,7 +8,7 @@ interface RouteContext {
 
 export async function POST(request: NextRequest, { params }: RouteContext) {
   const rejected = checkBrowserMutation(request)
-  if (rejected) return rejected
+  if (rejected) { rejected.headers.set('Cache-Control', 'private, no-store'); return rejected }
   const { id } = await params
   return proxySessionBackend(`/tracks/${encodeURIComponent(id)}/listen`, {
     method: 'POST',

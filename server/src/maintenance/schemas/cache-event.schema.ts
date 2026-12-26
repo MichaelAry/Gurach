@@ -7,6 +7,32 @@ export type CacheEventType = (typeof CACHE_EVENT_TYPES)[number];
 export const CACHE_EVENT_STATES = ['pending', 'delivered'] as const;
 export type CacheEventState = (typeof CACHE_EVENT_STATES)[number];
 
+export const CACHE_EVENT_DELIVERY_STATES = ['pending', 'delivered'] as const;
+export type CacheEventDeliveryStatus = (typeof CACHE_EVENT_DELIVERY_STATES)[number];
+
+@Schema({ _id: false, versionKey: false })
+export class CacheEventDelivery {
+  @Prop({ type: String, required: true, maxlength: 1024 })
+  url: string;
+
+  @Prop({ type: String, enum: CACHE_EVENT_DELIVERY_STATES, required: true, default: 'pending' })
+  state: CacheEventDeliveryStatus;
+
+  @Prop({ type: Number, min: 0, required: true, default: 0 })
+  attempts: number;
+
+  @Prop({ type: Date, required: true, default: Date.now })
+  nextAttemptAt: Date;
+
+  @Prop({ type: Date })
+  deliveredAt?: Date;
+
+  @Prop({ type: String, maxlength: 64 })
+  lastErrorCode?: string;
+}
+
+const CacheEventDeliverySchema = SchemaFactory.createForClass(CacheEventDelivery);
+
 @Schema({ collection: 'cacheevents', timestamps: true, versionKey: false })
 export class CacheEvent {
   @Prop({ type: String, required: true, immutable: true, maxlength: 128 })
@@ -45,6 +71,10 @@ export class CacheEvent {
   /** Originating HTTP request ID for end-to-end trace correlation; never exposed by the API. */
   @Prop({ type: String, maxlength: 128 })
   requestId?: string;
+
+  /** Per-Next-replica acknowledgements; legacy pending rows initialize on first claim. */
+  @Prop({ type: [CacheEventDeliverySchema], default: undefined })
+  deliveries?: CacheEventDelivery[];
 }
 
 export type CacheEventDocument = HydratedDocument<CacheEvent>;

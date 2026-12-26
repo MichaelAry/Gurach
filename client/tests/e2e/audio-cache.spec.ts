@@ -73,3 +73,98 @@ test('keeps a window near the middle of a long track and fetches uncached ranges
     return { status: response.status, bytes: (await response.arrayBuffer()).byteLength }
   }, url)).toEqual({ status: 206, bytes: 13 })
 })
+
+test('removes older cache versions and ignores non-audio private paths', async ({ page }) => {
+  await page.goto('/login')
+  await page.evaluate(async () => {
+    for (const name of ['gurach-audio-v0', 'gurach-audio-v1']) {
+      const cache = await caches.open(name)
+      await cache.put('/__old_cache__', new Response('old'))
+    }
+  })
+  await page.goto('/tracks')
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.ready
+    if (!navigator.serviceWorker.controller) await new Promise<void>((resolve) => navigator.serviceWorker.addEventListener('controllerchange', () => resolve(), { once: true }))
+    navigator.serviceWorker.controller!.postMessage({
+      type: 'audio-lookahead',
+      url: `${location.origin}/api/private`,
+      position: 0,
+      duration: 20,
+    })
+    navigator.serviceWorker.controller!.postMessage({
+      type: 'audio-lookahead',
+      url: `${location.origin}/static/picture/private.png`,
+      position: 0,
+      duration: 20,
+    })
+  })
+  await expect.poll(() => page.evaluate(async () => caches.keys())).toEqual(expect.not.arrayContaining(['gurach-audio-v0', 'gurach-audio-v1']))
+  await page.waitForTimeout(250)
+  expect(await page.evaluate(async () => {
+    if (!(await caches.has('gurach-audio-v2'))) return 0
+    return (await (await caches.open('gurach-audio-v2')).keys()).length
+  })).toBe(0)
+})
+
+test('revokes cached media online once the track is no longer available', async ({ page, context }) => {
+  await page.goto('/tracks')
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.ready
+    if (!navigator.serviceWorker.controller) await new Promise<void>((resolve) => navigator.serviceWorker.addEventListener('controllerchange', () => resolve(), { once: true }))
+  })
+  const audio = page.locator('audio')
+  await page.getByRole('button', { name: 'Играть Track 1', exact: true }).click()
+  await expect.poll(() => audio.evaluate((node: HTMLAudioElement) => node.readyState >= 2 && !node.paused)).toBe(true)
+  await audio.evaluate((node: HTMLAudioElement) => node.pause())
+  const url = (await audio.getAttribute('src'))!
+  await expect.poll(() => page.evaluate(async () => (await (await caches.open('gurach-audio-v2')).keys()).length)).toBeGreaterThanOrEqual(1)
+
+  await context.route(url, async (route) => {
+    if (route.request().method() === 'HEAD') await route.fulfill({ status: 404 })
+    else await route.continue()
+  })
+  const cdp = await context.newCDPSession(page)
+  await cdp.send('Network.enable')
+  await cdp.send('Network.setCacheDisabled', { cacheDisabled: true })
+  const status = await page.evaluate(async (url) => {
+    const response = await fetch(url, { headers: { Range: 'bytes=0-1023' } })
+    await response.body?.cancel()
+    return response.status
+  }, url)
+  expect(status).toBe(404)
+  expect(await page.evaluate(async (url) => {
+    const keys = await (await caches.open('gurach-audio-v2')).keys()
+    return keys.filter((entry) => new URL(entry.url).searchParams.get('url') === url).length
+  }, url)).toBe(0)
+})
+
+test('reuses public fragments after cookies are cleared without storing account data', async ({ page, context }) => {
+  await page.goto('/tracks')
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.ready
+    if (!navigator.serviceWorker.controller) await new Promise<void>((resolve) => navigator.serviceWorker.addEventListener('controllerchange', () => resolve(), { once: true }))
+  })
+  const audio = page.locator('audio')
+  await page.getByRole('button', { name: 'Играть Track 1', exact: true }).click()
+  await expect.poll(() => audio.evaluate((node: HTMLAudioElement) => node.readyState >= 2 && !node.paused)).toBe(true)
+  await audio.evaluate((node: HTMLAudioElement) => node.pause())
+  const url = (await audio.getAttribute('src'))!
+  await expect.poll(() => page.evaluate(async () => (await (await caches.open('gurach-audio-v2')).keys()).length)).toBeGreaterThanOrEqual(1)
+  expect(await page.evaluate(async () => {
+    const keys = await (await caches.open('gurach-audio-v2')).keys()
+    return keys.every((entry) => {
+      const original = new URL(entry.url).searchParams.get('url') ?? ''
+      const parsed = new URL(original)
+      return ['http:', 'https:'].includes(parsed.protocol) && parsed.pathname.startsWith('/static/audio/')
+    })
+  })).toBe(true)
+  await context.clearCookies()
+  await context.setOffline(true)
+  const result = await page.evaluate(async (url) => {
+    const response = await fetch(url, { headers: { Range: 'bytes=0-1023' } })
+    return { status: response.status, bytes: (await response.arrayBuffer()).byteLength, cacheControl: response.headers.get('Cache-Control') }
+  }, url)
+  expect(result).toEqual({ status: 206, bytes: 1024, cacheControl: 'no-store' })
+  await context.setOffline(false)
+})

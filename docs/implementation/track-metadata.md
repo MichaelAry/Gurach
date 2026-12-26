@@ -14,6 +14,8 @@ successful browser writes and authenticated durable cache-event callbacks.
 It immediately expires `tracks` and `track:<lowercase-id>`. Deletion additionally
 expires `track-comments:<id>`. Updates use a unique `<UUID-v4>:updated` event ID,
 so every committed edit can retry delivery independently after a lost response.
+Each configured Next replica has an independent delivery slot in the durable
+`cacheevents` outbox; see [cache consistency](cache-consistency.md).
 
 Public home releases and popular data share the `tracks` cache tag with the
 catalogue. The same helper therefore expires home data on publication, edits,
