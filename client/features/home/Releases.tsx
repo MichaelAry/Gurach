@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Button, Typography } from '@mui/material'
 import type { components } from '@/lib/api/schema'
 import { useTranslations } from '@/i18n/LocaleProvider'
@@ -8,6 +8,9 @@ import { BlockState } from './BlockState'
 import { MusicRows, Section } from './MusicSection'
 
 type HomeReleasesPage = components['schemas']['HomeReleasesPage']
+const subscribeHydration = () => () => {}
+// Do not let a click on the server-rendered button happen before React hydrates it.
+const useHydrated = () => useSyncExternalStore(subscribeHydration, () => true, () => false)
 
 function initialState(initialPage: HomeReleasesPage | null) {
   return { initialPage, page: initialPage, loading: false, error: initialPage === null }
@@ -16,6 +19,7 @@ function initialState(initialPage: HomeReleasesPage | null) {
 export function Releases({ initialPage }: { initialPage: HomeReleasesPage | null }) {
   const t = useTranslations('home')
   const [state, setState] = useState(() => initialState(initialPage))
+  const hydrated = useHydrated()
   const requestRef = useRef<AbortController | null>(null)
   if (state.initialPage !== initialPage) setState(initialState(initialPage))
 
@@ -54,7 +58,7 @@ export function Releases({ initialPage }: { initialPage: HomeReleasesPage | null
       {page?.items.length === 0 && <Typography color="text.secondary">{t('releasesEmpty')}</Typography>}
       <BlockState loading={loading} error={error} retry={loadPage} />
       {page?.nextCursor && !error && (
-        <Button disabled={loading} onClick={loadPage}>{t('more')}</Button>
+        <Button disabled={!hydrated || loading} onClick={loadPage}>{t('more')}</Button>
       )}
     </Section>
   )
