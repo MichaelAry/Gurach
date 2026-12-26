@@ -1,46 +1,79 @@
 const prefix = 'gurach:guest-artwork-wear:'
+const identityKey = 'gurach:guest-artwork-wear-identity'
+const maxSeen = 64
+const eventIdPattern = /^\d{16}:[0-9a-f-]{36}$/
 export const guestWearChanged = 'gurach:guest-artwork-wear-changed'
 
-export function guestWearIdentity(storage: Storage) {
-  const key = 'gurach:guest-artwork-wear-identity'
-  const existing = storage.getItem(key)
+export async function guestWearIdentity(storage: Storage) {
+  const existing = storage.getItem(identityKey)
   if (existing) return existing
-  const identity = crypto.randomUUID()
-  storage.setItem(key, identity)
-  return identity
+  const initialize = () => {
+    const stored = storage.getItem(identityKey)
+    if (stored) return stored
+    const identity = crypto.randomUUID()
+    storage.setItem(identityKey, identity)
+    return identity
+  }
+  return navigator.locks ? navigator.locks.request(identityKey, initialize) : initialize()
 }
 
 interface GuestWear {
+  version: 2
   seen: string[]
   count: number
+  discardedThrough: string
 }
 
 function readGuestWear(storage: Storage, trackId: string): GuestWear {
   const raw = storage.getItem(prefix + trackId)
-  if (!raw) return { seen: [], count: 0 }
+  if (!raw) return { version: 2, seen: [], count: 0, discardedThrough: '' }
   const data = JSON.parse(raw) as Partial<GuestWear> | null
-  if (!data || !Array.isArray(data.seen) || !data.seen.every(id => typeof id === 'string') ||
-      typeof data.count !== 'number' || !Number.isSafeInteger(data.count) || data.count < 0 || data.count > data.seen.length) {
+  if (!data || !Array.isArray(data.seen) || typeof data.count !== 'number' || !Number.isSafeInteger(data.count) || data.count < 0) {
     throw new Error('Invalid artwork wear data')
   }
-  return { seen: data.seen, count: data.count }
+  if (data.version === undefined) {
+    if (data.count > data.seen.length || !data.seen.every(id => typeof id === 'string')) throw new Error('Invalid artwork wear data')
+    // Bare UUIDs can only come from the old format. Preserve the count and retire those IDs.
+    return { version: 2, seen: [], count: data.count, discardedThrough: '' }
+  }
+  if (data.version !== 2 || typeof data.discardedThrough !== 'string' ||
+      (data.discardedThrough !== '' && !eventIdPattern.test(data.discardedThrough)) || data.seen.length > maxSeen) {
+    throw new Error('Invalid artwork wear data')
+  }
+  const { count, seen, discardedThrough } = data
+  if (!seen.every((id, index) => typeof id === 'string' && eventIdPattern.test(id) && id > (seen[index - 1] ?? discardedThrough))) {
+    throw new Error('Invalid artwork wear data')
+  }
+  return { version: 2, count, seen, discardedThrough }
 }
 
 export function guestWearCount(storage: Storage, trackId: string) {
   return readGuestWear(storage, trackId).count
 }
 
-export function updateGuestWear(storage: Storage, trackId: string, playbackId: string | null) {
+export function guestWearEventId(playbackId: string, qualifiedAt: number) {
+  return `${String(qualifiedAt).padStart(16, '0')}:${playbackId}`
+}
+
+export function updateGuestWear(storage: Storage, trackId: string, eventId: string | null) {
   const data = readGuestWear(storage, trackId)
-  if (playbackId && data.seen.includes(playbackId)) return false
-  const next = playbackId ? { seen: [...data.seen, playbackId], count: data.count + 1 } : { ...data, count: 0 }
-  storage.setItem(prefix + trackId, JSON.stringify(next))
+  if (eventId === null) {
+    data.count = 0
+  } else {
+    if (!eventIdPattern.test(eventId) || eventId <= data.discardedThrough || data.seen.includes(eventId)) return false
+    data.count = Math.min(data.count + 1, Number.MAX_SAFE_INTEGER)
+    data.seen.push(eventId)
+    data.seen.sort()
+    // The watermark keeps evicted IDs ineligible for replay, including after a reset.
+    if (data.seen.length > maxSeen) data.discardedThrough = data.seen.shift()!
+  }
+  storage.setItem(prefix + trackId, JSON.stringify(data))
   return true
 }
 
-export async function saveGuestWear(trackId: string, playbackId: string | null, isGuest: () => boolean) {
+export async function saveGuestWear(trackId: string, eventId: string | null, isGuest: () => boolean) {
   const save = () => {
-    if (isGuest() && updateGuestWear(window.localStorage, trackId, playbackId)) {
+    if (isGuest() && updateGuestWear(window.localStorage, trackId, eventId)) {
       window.dispatchEvent(new Event(guestWearChanged))
     }
   }

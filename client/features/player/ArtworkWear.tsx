@@ -63,7 +63,7 @@ function PersonalArtwork({ trackId, identity, record, artwork, decoration }: Pro
     const controller = new AbortController()
     const read = async () => {
       try {
-        const seed = identity ?? guestWearIdentity(window.localStorage)
+        const seed = identity ?? await guestWearIdentity(window.localStorage)
         const value = identity
           ? await accountWear(trackId, 'GET', AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]))
           : guestWearCount(window.localStorage, trackId)

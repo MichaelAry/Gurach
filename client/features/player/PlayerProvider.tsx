@@ -129,7 +129,8 @@ function AudioPlayer({ children, enabled, identity, storageWarning }: { children
   const lastPersistAt = useRef(0)
   const lastCacheAt = useRef(0)
   const session = useRef(0), counted = useRef<number | null>(null), intent = useRef<boolean | null>(null), savedTime = useRef<number | null>(null)
-  const listenProgress = useRef(new ListenProgress()), advancing = useRef(false), playbackId = useRef<string | null>(null)
+  const listenProgress = useRef(new ListenProgress()), advancing = useRef(false)
+  const qualifiedPlayback = useRef<{ id: string; at: number } | null>(null)
   const [playing, setPlaying] = useState(false)
   const [transportError, setTransportError] = useState<string | null>(null)
   const [progress, setProgress] = useState({ currentTime: 0, duration: 0 })
@@ -210,7 +211,7 @@ function AudioPlayer({ children, enabled, identity, storageWarning }: { children
     actionEpoch.current++; retryInFlight.current = false
     setOneOffEntry(null); setFullQueueEntry(null); setAudioError(null); setRetrying(false)
     source.current = null; intent.current = null; savedTime.current = null; counted.current = null
-    session.current++; listenProgress.current = new ListenProgress(); playbackId.current = null; advancing.current = false
+    session.current++; listenProgress.current = new ListenProgress(); qualifiedPlayback.current = null; advancing.current = false
     setPlaying(false); setProgress({ currentTime: 0, duration: 0 }); setTransportError(null)
     releaseGuestAudioLease()
   }, [identity])
@@ -224,7 +225,7 @@ function AudioPlayer({ children, enabled, identity, storageWarning }: { children
     audio.pause(); source.current = playbackEntryId; session.current++; lastCacheAt.current = 0
     counted.current = null
     setAudioError(null); setTransportError(null); retryInFlight.current = false; setRetrying(false)
-    listenProgress.current = new ListenProgress(); playbackId.current = null; advancing.current = false
+    listenProgress.current = new ListenProgress(); qualifiedPlayback.current = null; advancing.current = false
     audio.src = current.audio; audio.currentTime = 0; audio.load()
     if (resume) void playAudio()
   }, [playbackEntryId, current?.audio, enabled, identity, playAudio])
@@ -442,11 +443,12 @@ function AudioPlayer({ children, enabled, identity, storageWarning }: { children
     if (!listenProgress.current.qualifies(audio.duration) || counted.current === session.current || !isConfirmed(identity === 'guest' ? null : identity)) return
     const active = session.current
     counted.current = active
-    if (!playbackId.current) {
-      playbackId.current = crypto.randomUUID()
-      reportParasiteEvent({ type: 'listen', id: current._id, artist: current.artist, playbackId: playbackId.current })
+    if (!qualifiedPlayback.current) {
+      qualifiedPlayback.current = { id: crypto.randomUUID(), at: Date.now() }
+      reportParasiteEvent({ type: 'listen', id: current._id, artist: current.artist, playbackId: qualifiedPlayback.current.id })
     }
-    void recordListen(current._id, playbackId.current).then((ok) => { if (!ok && counted.current === active) counted.current = null })
+    const { id, at } = qualifiedPlayback.current
+    void recordListen(current._id, id, at).then((ok) => { if (!ok && counted.current === active) counted.current = null })
   }
   function suspendListen() {
     collectListen()
@@ -474,7 +476,7 @@ function AudioPlayer({ children, enabled, identity, storageWarning }: { children
       setAudioError(code === 3 || code === 4 ? localMessage('couldNotDecodeTheAudioOrTheFormatIs') : localMessage('couldNotLoadAudioCheckYourConnectionAndSelect'))
       if (identity === 'guest') releaseGuestAudioLease()
     }}
-    onEnded={() => { suspendListen(); setPlaying(false); session.current++; listenProgress.current = new ListenProgress(); playbackId.current = null; if (repeat === 'one' || (oneOffEntry && repeat === 'all')) restart(); else if (!oneOffEntry) next(); else if (identity === 'guest') releaseGuestAudioLease() }}
+    onEnded={() => { suspendListen(); setPlaying(false); session.current++; listenProgress.current = new ListenProgress(); qualifiedPlayback.current = null; if (repeat === 'one' || (oneOffEntry && repeat === 'all')) restart(); else if (!oneOffEntry) next(); else if (identity === 'guest') releaseGuestAudioLease() }}
     onEmptied={() => setProgress({ currentTime: 0, duration: 0 })}
     onTimeUpdate={() => { collectListen(); if (!audioRef.current?.paused) warmAudio(); setProgress((old) => ({ ...old, currentTime: audioRef.current?.currentTime ?? 0 })) }}
     onLoadedMetadata={() => { const audio = audioRef.current!; if (savedTime.current !== null && Number.isFinite(audio.duration)) { audio.currentTime = Math.min(savedTime.current, audio.duration); savedTime.current = null }; warmAudio(true); setProgress({ currentTime: audio.currentTime, duration: Number.isFinite(audio.duration) ? audio.duration : 0 }) }} />

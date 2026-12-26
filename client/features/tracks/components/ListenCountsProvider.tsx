@@ -7,13 +7,13 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { guestWearChanged, saveGuestWear } from '@/features/player/artworkWear'
+import { guestWearChanged, guestWearEventId, saveGuestWear } from '@/features/player/artworkWear'
 import { useViewer } from '@/features/auth/ViewerProvider'
 
 type ListenCountsContextValue = {
   counts: Record<string, number>
   revision: number
-  recordListen: (trackId: string, playbackId: string) => Promise<boolean>
+  recordListen: (trackId: string, playbackId: string, qualifiedAt: number) => Promise<boolean>
 }
 
 const ListenCountsContext = createContext<ListenCountsContextValue | null>(null)
@@ -24,11 +24,11 @@ export function ListenCountsProvider({ children }: { children: ReactNode }) {
   const [revision, setRevision] = useState(0)
   const { user, isConfirmed } = useViewer()
   const recordListen = useCallback(
-    async (trackId: string, playbackId: string): Promise<boolean> => {
+    async (trackId: string, playbackId: string, qualifiedAt: number): Promise<boolean> => {
       if (!isConfirmed(user?.id ?? null)) return false
       if (!user) {
         try {
-          await saveGuestWear(trackId, playbackId, () => isConfirmed(null))
+          await saveGuestWear(trackId, guestWearEventId(playbackId, qualifiedAt), () => isConfirmed(null))
         } catch {
           // Browser storage is optional for guest playback.
           window.dispatchEvent(new Event(guestWearChanged))
