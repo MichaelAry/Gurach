@@ -1741,12 +1741,9 @@ async function verifyRestoredLinks(
     const stats = await lstatOrUndefined(full);
     return Boolean(stats?.isFile() && !stats.isSymbolicLink());
   };
-  let trackRefs = 0;
-  let userRefs = 0;
   let mediaRefs = 0;
   for (const track of tracks) {
     if (track.ownerId !== undefined && track.ownerId !== null) {
-      userRefs += 1;
       if (!userIds.has(String(track.ownerId))) addDangling(issues, 'tracks.ownerId', 1);
     }
     if (track.lifecycle === 'active' || track.lifecycle === undefined) {
@@ -1766,24 +1763,20 @@ async function verifyRestoredLinks(
   }
   for (const comment of comments) {
     if (comment.migrationQuarantineId !== undefined) continue;
-    trackRefs += 1;
     if (!trackIds.has(String(comment.track_id))) addDangling(issues, 'comments.track_id', 1);
     if (comment.authorId !== undefined && comment.authorId !== null) {
-      userRefs += 1;
       if (!userIds.has(String(comment.authorId))) addDangling(issues, 'comments.authorId', 1);
     }
   }
   const checkUserId = async (collection: string, field: string): Promise<void> => {
     const rows = await db.collection(collection).find({ [field]: { $exists: true, $ne: null } }, { projection: { [field]: 1 } }).toArray();
     for (const row of rows) {
-      userRefs += 1;
       if (!userIds.has(String(row[field]))) addDangling(issues, `${collection}.${field}`, 1);
     }
   };
   const checkTrackId = async (collection: string, field: string): Promise<void> => {
     const rows = await db.collection(collection).find({ [field]: { $exists: true, $ne: null } }, { projection: { [field]: 1 } }).toArray();
     for (const row of rows) {
-      trackRefs += 1;
       if (!trackIds.has(String(row[field]))) addDangling(issues, `${collection}.${field}`, 1);
     }
   };
@@ -1812,7 +1805,6 @@ async function verifyRestoredLinks(
     .find({ $or: [{ kind: 'delete' }, { state: 'done', result: { $ne: 'failed' } }] }, { projection: { trackId: 1 } })
     .toArray();
   for (const operation of completedOperations) {
-    trackRefs += 1;
     if (!trackIds.has(String(operation.trackId))) addDangling(issues, 'mediaoperations.trackId', 1);
   }
 
@@ -1823,7 +1815,6 @@ async function verifyRestoredLinks(
       continue;
     }
     for (const entry of queue.entries as Document[]) {
-      trackRefs += 1;
       if (!trackIds.has(String(entry.trackId))) addDangling(issues, 'queues.entries.trackId', 1);
     }
   }
@@ -1834,13 +1825,11 @@ async function verifyRestoredLinks(
       continue;
     }
     for (const trackId of playlist.trackIds as unknown[]) {
-      trackRefs += 1;
       if (!trackIds.has(String(trackId))) addDangling(issues, 'playlists.trackIds', 1);
     }
   }
   const quarantined = await db.collection('comment_quarantine').find({}, { projection: { originalId: 1 } }).toArray();
   for (const row of quarantined) {
-    trackRefs += 1;
     if (!commentIds.has(String(row.originalId))) addDangling(issues, 'comment_quarantine.originalId', 1);
   }
   for (const collection of ['artworkwearresets', 'musicfindingentries']) {
@@ -1850,8 +1839,6 @@ async function verifyRestoredLinks(
       if (typeof entryId !== 'string') continue;
       const [userId, trackId] = entryId.split(':');
       if (userId !== undefined && trackId !== undefined) {
-        userRefs += 1;
-        trackRefs += 1;
         if (!userIds.has(userId)) addDangling(issues, `${collection}.userId`, 1);
         if (!trackIds.has(trackId)) addDangling(issues, `${collection}.trackId`, 1);
       }
