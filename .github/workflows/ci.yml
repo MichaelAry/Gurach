@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, integration/gur-01]
+    branches: [main, integration/gur-01, integration/prod]
   pull_request:
   workflow_dispatch:
 
