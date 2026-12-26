@@ -29,6 +29,8 @@ jobs:
             server/package-lock.json
       - name: Verify local installers in sandbox
         run: node scripts/verify-installers.mjs
+      - name: Verify release gate and safe rollback stand
+        run: node scripts/verify-release.mjs
       - name: Install independent packages
         run: |
           npm ci --prefix client

@@ -8,7 +8,55 @@ permissions:
   packages: write
 
 jobs:
+  # >>> PROD-25 release gate block (merge separately from PROD-02 steps) >>>
+  release-gate:
+    name: Release gate for exact SHA and protected confirmation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      release_sha: ${{ steps.gate.outputs.release_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+      - name: Verify tag, exact SHA, successful CI and protected confirmation
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: ${{ github.sha }}
+          RELEASE_APPROVAL_SHA: ${{ secrets.RELEASE_APPROVAL_SHA }}
+          RELEASE_DECISION_JSON: ${{ secrets.RELEASE_DECISION_JSON }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          test "$(git rev-parse "${GITHUB_REF}^{commit}")" = "$TARGET_SHA"
+          printf '%s' "$RELEASE_DECISION_JSON" > "$RUNNER_TEMP/release-decision.json"
+          node scripts/release-gate.mjs \
+            --scope workflow \
+            --sha "$TARGET_SHA" \
+            --ref "$GITHUB_REF" \
+            --verify-git-ref \
+            --environment release \
+            --approval-sha "$RELEASE_APPROVAL_SHA" \
+            --decision-file "$RUNNER_TEMP/release-decision.json" \
+            --ci-repo "$GITHUB_REPOSITORY" \
+            --ci-token "$GH_TOKEN" \
+            --require-installer
+          echo "release_sha=$TARGET_SHA" >> "$GITHUB_OUTPUT"
+      - name: Verify release gate left tracked files unchanged
+        run: git diff --exit-code
+  # <<< PROD-25 release gate block <<<
+
   release:
+    needs: release-gate
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
