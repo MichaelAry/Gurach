@@ -15,6 +15,21 @@ it('sends multipart with browser-generated boundary and CSRF header', async () =
   })
 })
 
+it('marks background uploads with both the canonical and ingress-safe header', async () => {
+  const body = new FormData()
+  const signal = new AbortController().signal
+  const operationId = '00000000-0000-4000-8000-000000000000'
+  vi.stubGlobal('fetch', vi.fn()
+    .mockResolvedValueOnce(Response.json({ operationId }, { status: 202 }))
+    .mockResolvedValueOnce(Response.json({ status: 'published', trackId: 'B'.repeat(24) })))
+  expect(await uploadTrack(body, signal, true)).toBe('b'.repeat(24))
+  expect(fetch).toHaveBeenNthCalledWith(1, '/api/tracks', {
+    method: 'POST', body, signal, credentials: 'same-origin',
+    headers: { 'X-Gurach-Request': '1', 'X-Gurach-Upload-Mode': 'background', 'X-Upload-Mode': 'background' },
+  })
+  expect(String(vi.mocked(fetch).mock.calls[1][0])).toBe(`/api/tracks/uploads/${operationId}`)
+})
+
 it.each([{}, { _id: 'javascript:alert(1)' }, { _id: '../login' }, null])('does not navigate using invalid success payload %j', async (payload) => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(payload, { status: 201 })))
   await expect(uploadTrack(new FormData(), new AbortController().signal)).rejects.toSatisfy((error: Error) => resolveMessage('ru', error.message).includes('Проверьте каталог'))

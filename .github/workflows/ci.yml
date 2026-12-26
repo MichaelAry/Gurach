@@ -50,6 +50,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y ffmpeg
       - name: Check PROD-03 service baseline
         run: node scripts/check-prod03.mjs
+      - name: Check PROD-22 stand guards and acceptance reports
+        run: node --test scripts/prod22.test.mjs
       - name: Client checks
         env:
           API_URL: http://127.0.0.1:5000

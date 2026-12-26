@@ -42,8 +42,14 @@ export async function POST(request: Request) {
       controller.enqueue(chunk)
     },
   }))
-  const mode = request.headers.get('x-gurach-upload-mode')
-  if (mode !== null && mode !== 'background') return privateApiErrorResponse(400, 'VALIDATION_ERROR', 'Unsupported upload mode', requestId)
+  const headerMode = request.headers.get('x-gurach-upload-mode')
+  const alternateMode = request.headers.get('x-upload-mode')
+  if ((headerMode !== null && headerMode !== 'background')
+    || (alternateMode !== null && alternateMode !== 'background')
+    || (headerMode !== null && alternateMode !== null && headerMode !== alternateMode)) {
+    return privateApiErrorResponse(400, 'VALIDATION_ERROR', 'Unsupported upload mode', requestId)
+  }
+  const mode = headerMode ?? alternateMode
   const response = await proxyBackend(mode === 'background' ? '/tracks/uploads' : '/tracks', {
     method: 'POST',
     body,

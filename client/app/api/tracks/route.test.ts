@@ -120,6 +120,27 @@ describe('track upload proxy', () => {
     expect(fetch).not.toHaveBeenCalled()
   })
 
+  it.each<[Record<string, string>, string]>([
+    [{ 'x-gurach-upload-mode': 'background' }, '/tracks/uploads'],
+    [{ 'x-upload-mode': 'background' }, '/tracks/uploads'],
+    [{ 'x-gurach-upload-mode': 'background', 'x-upload-mode': 'background' }, '/tracks/uploads'],
+    [{}, '/tracks'],
+  ])('routes upload mode headers %j to %s', async (headers, pathname) => {
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ operationId: '00000000-0000-4000-8000-000000000000' }, { status: 202 }))
+    const response = await POST(upload('body', headers))
+    expect(response.status).toBe(202)
+    expect(String(vi.mocked(fetch).mock.calls[0][0])).toMatch(new RegExp(`${pathname.replace('/', '\\/')}$`))
+  })
+
+  it.each<Record<string, string>>([
+    { 'x-gurach-upload-mode': 'inline' },
+    { 'x-upload-mode': 'foreground' },
+    { 'x-gurach-upload-mode': 'background', 'x-upload-mode': 'foreground' },
+  ])('rejects unsupported or conflicting upload mode headers %j', async (headers) => {
+    expect((await POST(upload('body', headers))).status).toBe(400)
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
   it('accepts declared payloads up to the shared 61 MiB ceiling', async () => {
     const response = await POST(upload('body', { 'content-length': String(61 * 1024 * 1024) }))
     expect(response.status).toBe(201)
