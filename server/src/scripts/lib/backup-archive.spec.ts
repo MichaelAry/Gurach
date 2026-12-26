@@ -259,7 +259,7 @@ describe('encrypted backup archive procedure (GnuPG OpenPGP sandbox)', () => {
       archiveFile: outputA,
       secretKeyFile: keyB.secretKey,
       outputDir: path.join(restoredDir, 'wrong-b-no-manifest'),
-    })).rejects.toThrow(/could not be decrypted/);
+    })).rejects.toThrow(/^Archive could not be decrypted with the supplied secret key \(exit \d+; [A-Z_,a-z=0-9 ]*NO_SECKEY[A-Z_,a-z=0-9 ]*\)$/);
     await expect(stat(path.join(restoredDir, 'wrong-b'))).rejects.toMatchObject({ code: 'ENOENT' });
 
     const postRotation = await createSyntheticBackup(root, 'synthetic-backup-b', 'synthetic audio payload B');

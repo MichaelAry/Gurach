@@ -314,6 +314,17 @@ function gpgVersion(gpgPath: string): string {
   return firstLine;
 }
 
+function gpgDecryptionStatus(output: string): string {
+  const statuses = new Set<string>();
+  for (const line of output.split('\n')) {
+    const status = /^\[GNUPG:\] (NO_SECKEY|DECRYPTION_FAILED|BAD_PASSPHRASE|MISSING_PASSPHRASE|BADMDC)(?: |$)/.exec(line);
+    if (status) statuses.add(status[1]);
+    const failure = /^\[GNUPG:\] (?:ERROR|FAILURE) (pkdecrypt_failed|decrypt) (\d{1,10})$/.exec(line);
+    if (failure) statuses.add(`${failure[1]}=${failure[2]}`);
+  }
+  return statuses.size ? `; ${[...statuses].join(', ')}` : '';
+}
+
 function importKey(gpgPath: string, home: string, keyFile: string, label: string): void {
   const result = run(gpgPath, [
     '--batch', '--no-tty', '--homedir', home, '--no-auto-check-trustdb',
@@ -558,15 +569,16 @@ export async function unsealBackup(options: UnsealBackupOptions): Promise<Unseal
     }
     const decrypt = run(tools.gpg, [
       '--batch', '--no-tty', '--homedir', secretHome, '--pinentry-mode', 'loopback',
-      '--passphrase', '', '--yes', '--output', tempTar, '--decrypt', archiveFile,
+      '--passphrase', '', '--status-fd', '1', '--yes', '--output', tempTar, '--decrypt', archiveFile,
     ]);
     if (decrypt.status !== 0) {
+      const diagnostic = `exit ${decrypt.status ?? 'unknown'}${gpgDecryptionStatus(decrypt.stdout)}`;
       const reason = `${decrypt.stderr}\n${decrypt.stdout}`.toLowerCase();
       if (reason.includes('no secret key') || reason.includes('decryption failed') ||
-        reason.includes('public key decryption failed')) {
-        throw new Error('Archive could not be decrypted with the supplied secret key');
+        reason.includes('public key decryption failed') || reason.includes('decryption_failed')) {
+        throw new Error(`Archive could not be decrypted with the supplied secret key (${diagnostic})`);
       }
-      throw new Error(`GnuPG archive decryption failed (exit ${decrypt.status ?? 'unknown'})`);
+      throw new Error(`GnuPG archive decryption failed (${diagnostic})`);
     }
     if (!(await lstatOrUndefined(tempTar))?.isFile()) throw new Error('GnuPG did not produce a decrypted archive');
 

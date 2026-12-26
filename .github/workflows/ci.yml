@@ -16,7 +16,8 @@ concurrency:
 jobs:
   static:
     name: Install, static checks, tests and builds
-    runs-on: ubuntu-latest
+    # Keep the OpenPGP recovery test on a runner without Ubuntu bug 2174038.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -60,6 +61,7 @@ jobs:
           npm run build --prefix client
       - name: Server checks
         run: |
+          gpg --version | sed -n '1,2p'
           npm test --prefix server
           npm run typecheck --prefix server
           npm run tools:check-config --prefix server
