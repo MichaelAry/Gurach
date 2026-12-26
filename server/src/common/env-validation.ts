@@ -99,20 +99,94 @@ export function parseCorsOrigins(name: string, raw: string | undefined, fallback
   return [...new Set(values.map((value) => validateCorsOrigin(name, value)))];
 }
 
-export function validateMongoUri(name: string, raw: string): string {
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    throw new Error(`Environment variable ${name} must be a valid MongoDB URI`);
+export interface ParsedMongoUri {
+  protocol: string;
+  username?: string;
+  password?: string;
+  hosts: string[];
+  database?: string;
+  query?: string;
+}
+
+export function parseMongoUri(raw: string): ParsedMongoUri {
+  if (!/^mongodb(?:\+srv)?:\/\//i.test(raw) || raw.length > 4096 || raw.includes('#') ||
+      Array.from(raw).some((character) => character.charCodeAt(0) <= 0x20 || character.charCodeAt(0) === 0x7f)) {
+    throw new Error('Invalid MongoDB URI');
   }
-  if (
-    !MONGO_PROTOCOLS.has(url.protocol) ||
-    !url.hostname ||
-    url.hash ||
-    (url.protocol === 'mongodb+srv:' && url.port !== '')
-  ) {
-    throw new Error(`Environment variable ${name} must be a MongoDB URI using mongodb:// or mongodb+srv://`);
+  const match = /^(mongodb(?:\+srv)?):\/\/([^/?#]*)(?:\/([^?#]*))?(?:\?([^#]*))?$/i.exec(raw);
+  if (!match || !match[2]) throw new Error('Invalid MongoDB URI');
+  const protocol = `${match[1].toLowerCase()}:`;
+  if (!MONGO_PROTOCOLS.has(protocol)) throw new Error('Invalid MongoDB URI');
+  const authority = match[2];
+  const at = authority.lastIndexOf('@');
+  let userinfo: string | undefined;
+  let hostPart = authority;
+  if (at >= 0) {
+    userinfo = authority.slice(0, at);
+    hostPart = authority.slice(at + 1);
+    if (!userinfo || !hostPart) throw new Error('Invalid MongoDB URI');
+  }
+  let username: string | undefined;
+  let password: string | undefined;
+  if (userinfo !== undefined) {
+    const separator = userinfo.indexOf(':');
+    const rawUser = separator < 0 ? userinfo : userinfo.slice(0, separator);
+    const rawPassword = separator < 0 ? undefined : userinfo.slice(separator + 1);
+    try {
+      username = decodeURIComponent(rawUser);
+      password = rawPassword === undefined ? undefined : decodeURIComponent(rawPassword);
+    } catch {
+      throw new Error('Invalid MongoDB URI');
+    }
+    if (!username) throw new Error('Invalid MongoDB URI');
+  }
+  const hosts = hostPart.split(',');
+  if (hosts.some(host => !host)) throw new Error('Invalid MongoDB URI');
+  if (protocol === 'mongodb+srv:') {
+    if (hosts.length !== 1 || !/^[A-Za-z0-9.-]+$/.test(hosts[0])) throw new Error('Invalid MongoDB URI');
+  } else {
+    for (const host of hosts) {
+      if (host.startsWith('[')) {
+        const end = host.indexOf(']');
+        if (end < 2) throw new Error('Invalid MongoDB URI');
+        const rest = host.slice(end + 1);
+        if (rest && (!/^:\d+$/.test(rest) || !validPort(rest.slice(1)))) throw new Error('Invalid MongoDB URI');
+      } else {
+        const separator = host.lastIndexOf(':');
+        const hostname = separator < 0 ? host : host.slice(0, separator);
+        if (!/^[A-Za-z0-9._-]+$/.test(hostname)) throw new Error('Invalid MongoDB URI');
+        if (separator >= 0 && !/^:\d+$/.test(host.slice(separator)) || (separator >= 0 && !validPort(host.slice(separator + 1)))) {
+          throw new Error('Invalid MongoDB URI');
+        }
+      }
+    }
+  }
+  let database: string | undefined;
+  if (match[3]) {
+    try { database = decodeURIComponent(match[3].split('/')[0]); } catch { throw new Error('Invalid MongoDB URI'); }
+  }
+  return {
+    protocol,
+    ...(username !== undefined ? { username } : {}),
+    ...(password !== undefined ? { password } : {}),
+    hosts,
+    ...(database ? { database } : {}),
+    ...(match[4] !== undefined ? { query: match[4] } : {}),
+  };
+}
+
+function validPort(raw: string): boolean {
+  if (!/^\d{1,5}$/.test(raw)) return false;
+  const port = Number(raw);
+  return Number.isSafeInteger(port) && port >= 1 && port <= 65535;
+}
+
+export function validateMongoUri(name: string, raw: string): string {
+  try {
+    const parsed = parseMongoUri(raw);
+    if (!MONGO_PROTOCOLS.has(parsed.protocol)) throw new Error('scheme');
+  } catch {
+    throw new Error(`Environment variable ${name} must be a valid MongoDB URI using mongodb:// or mongodb+srv://`);
   }
   return raw;
 }

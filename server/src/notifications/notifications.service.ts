@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException, ServiceUnavailableException, type OnModuleInit } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Types, type ClientSession, type Connection, type Model } from 'mongoose';
 import { createHash } from 'node:crypto';
@@ -41,17 +41,11 @@ const sameId = (value: Types.ObjectId | undefined, expected: Types.ObjectId | un
   Boolean(value && expected && String(value) === String(expected));
 
 @Injectable()
-export class NotificationsService implements OnModuleInit {
+export class NotificationsService {
   constructor(
     @InjectModel(Notification.name) private readonly notifications: Model<Notification>,
     @InjectConnection() private readonly connection: Connection,
   ) {}
-
-  async onModuleInit() {
-    // autoIndex is disabled; the unique event key must exist before writes begin.
-    await this.notifications.createCollection();
-    await this.notifications.createIndexes();
-  }
 
   /** Call only inside the source action's transaction. No private history is copied. */
   async record(event: Omit<Notification, 'readAt' | 'createdAt'>, session: ClientSession, createdAt = new Date()) {

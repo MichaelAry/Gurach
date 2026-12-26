@@ -10,7 +10,6 @@ import { ThrottlerStorage } from '@nestjs/throttler';
 import { InjectModel } from '@nestjs/mongoose';
 import { createHash, randomBytes } from 'node:crypto';
 import type { ClientSession, Model } from 'mongoose';
-import type { OnModuleInit } from '@nestjs/common';
 import type { PasswordHash } from './password.service.js';
 import { PasswordService } from './password.service.js';
 import { User, type UserDocument, normalizeUsername } from './schemas/user.schema.js';
@@ -86,7 +85,7 @@ function secretHash(value: string): string { return createHash('sha256').update(
 function validToken(token: unknown): token is string { return typeof token === 'string' && /^[A-Za-z0-9_-]{43}$/.test(token); }
 
 @Injectable()
-export class SessionService implements OnModuleInit {
+export class SessionService {
   private readonly loginAttempts = new Map<string, { count: number; until: number }>();
   constructor(
     @InjectModel(User.name) private readonly users: Model<User>,
@@ -94,21 +93,6 @@ export class SessionService implements OnModuleInit {
     private readonly passwords: PasswordService,
     @Optional() @Inject(ThrottlerStorage) private readonly throttlerStorage?: ThrottlerStorage,
   ) {}
-
-  async onModuleInit(): Promise<void> {
-    // autoIndex is disabled globally. Complete this before accepting registrations.
-    // createIndexes preserves existing indexes and fails startup if duplicates exist.
-    await this.users.createIndexes();
-    await this.sessions.createIndexes();
-    await this.challenges().createIndexes([
-      { key: { tokenHash: 1 }, name: 'mfa_challenge_token_unique', unique: true },
-      { key: { expiresAt: 1 }, name: 'mfa_challenge_expiry', expireAfterSeconds: 0 },
-    ]);
-    await this.confirmations().createIndexes([
-      { key: { tokenHash: 1 }, name: 'auth_confirmation_token_unique', unique: true },
-      { key: { expiresAt: 1 }, name: 'auth_confirmation_expiry', expireAfterSeconds: 0 },
-    ]);
-  }
 
   private challenges() { return this.users.db.collection<MfaChallengeRecord>('mfa_challenges'); }
   private confirmations() { return this.users.db.collection('auth_confirmations'); }

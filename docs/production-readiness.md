@@ -223,6 +223,8 @@ Keyring читается из приватного файла `0600` (`FIELD_ENC
 
 Срез реализации 26.12.2026: `BoundaryThrottlerGuard` и middleware медиа используют общий счётчик в MongoDB (`_gurach_rate_limits`) с атомарным обновлением по времени БД, TTL-индексом и локальным резервом процесса при сбое хранилища; `Retry-After`, лимиты маршрутов, попытки входа по аккаунту, статические GET/HEAD/Range и общий предел одновременных загрузок (`_gurach_upload_slots`) проверены на двух экземплярах Nest с изолированной Mongo. Входные ограничения прокси и утверждённые численные бюджеты остаются внешней конфигурацией и предметом PROD-05/19.
 
+Срез реализации 26.12.2026: DDL вынесен в миграцию `013-service-indexes` (индексы аккаунтов и TTL `_gurach_rate_limits`/`_gurach_upload_slots` из PROD-10); runtime стартует с `autoIndex: false`, `autoCreate: false` и без `createIndexes`. Настройки majority-записи, `retryWrites/retryReads`, пула и тайм-аутов задаются переменными `MONGODB_*`; роли разделены (`server/src/scripts/mongo-roles.ts`). На изолированном трёхузловом `rs0` проверены минимальные права приложения, потеря primary при записи очереди и фоновой активации, идемпотентный повтор и восстановление без рестарта; `/health/ready` остаётся read-only проверкой. Процедура стенда — [schema-evolution.md](execution/schema-evolution.md).
+
 ## Данные, обработка и доставка
 
 <a id="prod-11"></a>

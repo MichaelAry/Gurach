@@ -9,6 +9,8 @@ import { UserSchema } from '../auth/schemas/user.schema.js';
 import { SessionSchema } from '../auth/schemas/session.schema.js';
 import { QueueSchema } from '../queue/schemas/queue.schema.js';
 import { TrackSchema } from '../track/schemas/track.schema.js';
+import { AccountFavoriteSchema } from '../account/favorite.schema.js';
+import { AccountListenSchema } from '../account/listen.schema.js';
 import { migrationDefinitions } from '../scripts/migrations/registry.js';
 import { Public } from '../auth/session.guard.js';
 import { Controller, Get, Header, ServiceUnavailableException } from '@nestjs/common';
@@ -51,6 +53,7 @@ export class HealthController {
         ['tracks', TrackSchema], ['comments', CommentSchema], ['users', UserSchema],
         ['sessions', SessionSchema], ['queues', QueueSchema],
         ['mediaoperations', MediaOperationSchema], ['cacheevents', CacheEventSchema],
+        ['accountfavorites', AccountFavoriteSchema], ['accountlistens', AccountListenSchema],
       ];
       for (const [collection, schema] of schemas) {
         const indexes = await db.collection(collection).listIndexes().toArray();
@@ -69,7 +72,7 @@ export class HealthController {
         if (state?.status !== 'completed' || state.migrationVersion !== migration.version ||
             state.targetFingerprint !== fingerprint) throw new Error('Schema migration incomplete');
         // Index-only migrations perform bounded metadata reads; no runtime DDL.
-        if (['004-auth-indexes', '006-queue-indexes', '007-social-relations', '009-audio-fingerprint-indexes', '010-notification-indexes', '011-playlist-indexes'].includes(migration.id) &&
+        if (['004-auth-indexes', '006-queue-indexes', '007-social-relations', '009-audio-fingerprint-indexes', '010-notification-indexes', '011-playlist-indexes', '013-service-indexes'].includes(migration.id) &&
             (await migration.verify(db, 100)).issueCount !== 0) throw new Error('Critical index unavailable');
       }
       return { status: 'ok' };

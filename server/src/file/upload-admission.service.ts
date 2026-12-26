@@ -1,5 +1,5 @@
 import { InjectConnection } from '@nestjs/mongoose';
-import { Logger, Injectable, type OnModuleInit } from '@nestjs/common';
+import { Logger, Injectable } from '@nestjs/common';
 import type { Connection } from 'mongoose';
 import { reserveAccountQuota, releaseAccountQuota } from './account-quota.js';
 import { randomUUID } from 'node:crypto';
@@ -8,7 +8,6 @@ import type { UploadReservation } from './upload-reservation.js';
 import {
   UPLOAD_SLOT_HEARTBEAT_MS,
   acquireUploadSlot,
-  ensureUploadAdmissionIndexes,
   releaseUploadSlot,
   renewUploadSlot,
 } from './upload-admission-store.js';
@@ -24,20 +23,11 @@ function safeErrorCode(error: unknown): string {
 }
 
 @Injectable()
-export class UploadAdmissionService implements OnModuleInit {
+export class UploadAdmissionService {
   private active = 0;
   private readonly logger = new Logger(UploadAdmissionService.name);
   private lastSharedFailureLogAt = 0;
   constructor(@InjectConnection() private readonly connection?: Connection) {}
-
-  async onModuleInit(): Promise<void> {
-    if (!this.connection?.db) return;
-    try {
-      await ensureUploadAdmissionIndexes(this.connection);
-    } catch (error) {
-      this.logSharedFailure('index', error);
-    }
-  }
 
   private logSharedFailure(operation: string, error: unknown): void {
     const now = Date.now();

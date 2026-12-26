@@ -100,6 +100,11 @@ cp client/.env.example client/.env.local # опционально: адрес Ne
 | `MONGODB_PORT`          | порт MongoDB                                           | `27017`                   |
 | `MONGODB_DATABASE`      | имя базы                                               | `nest`                    |
 | `MONGODB_USER`, `MONGODB_PASSWORD`, `MONGODB_AUTH_SOURCE` | креды (опционально)     | —                         |
+| `MONGODB_APP_NAME`      | имя приложения драйвера                                 | `gurach-api`              |
+| `MONGODB_MAX_POOL_SIZE` / `MONGODB_MIN_POOL_SIZE` | пул соединений на процесс API              | `20` / `0`                |
+| `MONGODB_SERVER_SELECTION_TIMEOUT_MS` | ожидание writable primary при выборах      | `10000`                   |
+| `MONGODB_CONNECT_TIMEOUT_MS` / `MONGODB_SOCKET_TIMEOUT_MS` | тайм-ауты соединения и сокета  | `10000` / `30000`         |
+| `MONGODB_W_TIMEOUT_MS` / `MONGODB_WRITE_CONCERN` | wtimeout и `majority`/`1` (в prod только majority) | `10000` / `majority` |
 | `STATIC_DIR`            | каталог статики, относительно `server/`                 | `static`                  |
 | `MEDIA_STAGING_DIR`     | закрытый каталог приема файлов, вне `STATIC_DIR`        | `.local/media-staging`    |
 | `FFPROBE_PATH`          | путь к `ffprobe` из пакета FFmpeg                         | `ffprobe`                 |
@@ -327,14 +332,17 @@ sidecar-манифест, отпечатки и SHA-256. Подробности,
 
 - `010-notification-indexes` — индексы приватных уведомлений, см. [уведомления](execution/notifications.md).
 - `011-playlist-indexes` — индексы владельца плейлиста и токена ссылки.
+- `012-controlled-registration` — квоты, восстановление и индексы модерации.
+- `013-service-indexes` — индексы `accountfavorites`/`accountlistens` и TTL-индексы
+  `rate_limit_expiry`/`upload_admission_expiry` служебных коллекций PROD-10.
 - `012-controlled-registration` — миграция для управляемой регистрации, см.
   [инструкцию для оператора](implementation/controlled-registration.md).
 
-В [реестре](../server/src/scripts/migrations/registry.ts) 11 миграций в порядке 001, 002, 003, 004, 006–012. Номера 005 в реестре нет. Первые три готовят жизненный цикл треков, родителей комментариев и удаление старых обратных массивов. Вызовы создания индексов при запуске есть у SessionService, AccountService, HomeService и NotificationsService. Они не заполняют журнал миграций и не заменяют его проверку в [HealthController](../server/src/health/health.controller.ts).
+В [реестре](../server/src/scripts/migrations/registry.ts) 12 миграций в порядке 001, 002, 003, 004, 006–013. Номера 005 в реестре нет. Первые три готовят жизненный цикл треков, родителей комментариев и удаление старых обратных массивов. Runtime не создаёт коллекции и индексы при старте (`autoIndex: false`, `autoCreate: false`); DDL входит только в миграции. Проверка готовности в [HealthController](../server/src/health/health.controller.ts) читает состояние/индексы и не заменяет журнал миграций. Порядок ролей и границы DDL — в [schema-evolution](execution/schema-evolution.md).
 
 | Окружение | Как подготовить базу |
 |---|---|
-| Dev `gurach` | `node scripts/dev-db.mjs up` запускает replica set без миграций. Для пустой dev-базы пока нет штатного полного bootstrap через этот CLI. Решение запланировано в PROD-12. |
+| Dev `gurach` | `node scripts/dev-db.mjs up` запускает replica set без миграций. |
 | Тестовая копия `gurach_test_*` | Обычный runner разрешает применение с `--apply` на отдельной копии. Для интеграционных тестов используйте `test:isolated`. |
 | Стенд `gurach_staging_*` | Отдельный режим `--staging` с собственной ролью, приватным отчётом и подтверждением цели. Следуйте [регламенту](execution/migrations.md#staging-release-and-recovery). |
 | Локальная установка с Docker | [setup.mjs](../deploy/setup.mjs) применяет и проверяет миграции на пустой базе перед запуском. Если нужны новые миграции и уже есть данные, установка останавливается. |

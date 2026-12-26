@@ -1,4 +1,4 @@
-import { Logger, type OnApplicationShutdown, type OnModuleInit } from '@nestjs/common';
+import { Logger, type OnApplicationShutdown } from '@nestjs/common';
 import { ThrottlerStorageService, type ThrottlerStorage } from '@nestjs/throttler';
 import type { Connection } from 'mongoose';
 import { createHash } from 'node:crypto';
@@ -180,45 +180,25 @@ export function buildIncrementPipeline(ttl: number, limit: number, blockDuration
  * availability but only enforces per-instance limits while shared storage is
  * unreachable.
  */
-export class SharedThrottlerStorage implements ThrottlerStorage, OnModuleInit, OnApplicationShutdown {
+export class SharedThrottlerStorage implements ThrottlerStorage, OnApplicationShutdown {
   private readonly logger = new Logger(SharedThrottlerStorage.name);
   private readonly fallback = new ThrottlerStorageService();
   private readonly shared: boolean;
-  private indexAttemptedAt = 0;
-  private indexReady = false;
   private lastFailureLogAt = 0;
 
   constructor(private readonly connection: Connection) {
     this.shared = env.throttle.storage !== 'memory';
   }
 
-  async onModuleInit(): Promise<void> {
-    if (this.shared) await this.ensureIndexes();
-  }
-
   onApplicationShutdown(): void {
     this.fallback.onApplicationShutdown();
   }
 
+  // TTL index rate_limit_expiry is installed by migration 013-service-indexes; runtime never issues DDL.
   private collection() {
     const db = this.connection.db;
     if (!db) throw new Error('MongoDB connection is not ready for shared throttling');
     return db.collection<RateLimitDocument>(RATE_LIMIT_COLLECTION);
-  }
-
-  private async ensureIndexes(): Promise<void> {
-    if (!this.shared || this.indexReady) return;
-    if (Date.now() - this.indexAttemptedAt < 60_000) return;
-    this.indexAttemptedAt = Date.now();
-    try {
-      await this.collection().createIndex(
-        { expireAt: 1 },
-        { name: 'rate_limit_expiry', expireAfterSeconds: 0 },
-      );
-      this.indexReady = true;
-    } catch (error) {
-      this.logStorageError('index', error);
-    }
   }
 
   private logStorageError(operation: string, error: unknown): void {
@@ -236,7 +216,6 @@ export class SharedThrottlerStorage implements ThrottlerStorage, OnModuleInit, O
     throttlerName: string,
   ): Promise<ThrottlerStorageRecord> {
     if (!this.shared) return this.fallback.increment(key, ttl, limit, blockDuration, throttlerName);
-    if (!this.indexReady) void this.ensureIndexes();
     try {
       return await this.incrementShared(key, ttl, limit, blockDuration, throttlerName);
     } catch (error) {

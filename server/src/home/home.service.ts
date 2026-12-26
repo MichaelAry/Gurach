@@ -3,7 +3,6 @@ import {
   BadRequestException,
   Injectable,
   ServiceUnavailableException,
-  type OnModuleInit,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Types, type Model } from 'mongoose';
@@ -50,7 +49,7 @@ const ACTIVITY_QUERY_BATCH = 50;
 const ACTIVITY_MAX_CANDIDATE_ROWS = 2000;
 const ACTIVITY_EPOCH = new Date(0);
 @Injectable()
-export class HomeService implements OnModuleInit {
+export class HomeService {
   constructor(
     @InjectModel(Track.name) private readonly tracks: Model<Track>,
     @InjectModel(Comment.name) private readonly comments: Model<Comment>,
@@ -62,34 +61,6 @@ export class HomeService implements OnModuleInit {
     private readonly reader: TrackReadService,
     @InjectModel(AccountFavorite.name) private readonly favorites: Model<AccountFavorite>,
   ) {}
-  async onModuleInit() {
-    await Promise.all([
-      this.tracks.collection.createIndex(
-        { ownerId: 1, lifecycle: 1, _id: -1 },
-        { name: 'track_owner_activity' },
-      ),
-      this.comments.collection.createIndex(
-        { authorId: 1, _id: -1 },
-        { name: 'comment_author_activity' },
-      ),
-      this.comments.collection.createIndex(
-        { authorId: 1, createdAt: -1, _id: -1 },
-        { name: 'comment_author_timeline' },
-      ),
-      this.tracks.collection.createIndex(
-        { ownerId: 1, lifecycle: 1, publishedAt: -1, _id: -1 },
-        { name: 'track_owner_timeline' },
-      ),
-      this.listens.collection.createIndex(
-        { userId: 1, listenedAt: -1, _id: -1 },
-        { name: 'home_listen_signal' },
-      ),
-      this.listens.collection.createIndex(
-        { listenedAt: -1, trackId: 1 },
-        { name: 'listen_week_tracks' },
-      ),
-    ]);
-  }
   async releases(cursor?: string): Promise<HomeReleasesPage> {
     const scope = fingerprint('home:releases');
     let after: Types.ObjectId | null = null;

@@ -38,7 +38,7 @@ import { AuthModule } from './auth/auth.module.js';
     MaintenanceModule,
     ObservabilityModule,
     HealthModule,
-    MongooseModule.forRoot(env.mongodbUri, { autoIndex: false }),
+    MongooseModule.forRoot(env.mongodbUri, { ...env.mongoClientOptions, autoIndex: false, autoCreate: false }),
     ServeStaticModule.forRoot({
       rootPath: env.staticDir,
       serveRoot: '/static',

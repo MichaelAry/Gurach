@@ -2,7 +2,7 @@ import { MusicFindingEntry } from './music-finding.schema.js';
 import { ArtworkWearReset } from './artwork-wear-reset.schema.js';
 import { User } from '../auth/schemas/user.schema.js';
 import { AccountFavorite } from './favorite.schema.js';
-import { BadRequestException, Injectable, NotFoundException, type OnModuleInit } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Types, type Connection, type Model } from 'mongoose';
 import { createHash } from 'node:crypto';
@@ -18,7 +18,7 @@ import type { AccountHistoryPage, AccountStatistics, MusicFinding, RecordAccount
 import type { ListenResult, TrackListPage } from '../contracts/track.contract.js';
 
 @Injectable()
-export class AccountService implements OnModuleInit {
+export class AccountService {
   constructor(
     @InjectModel(User.name) private readonly users: Model<User>,
     @InjectModel(AccountFavorite.name) private readonly favoriteEntries: Model<AccountFavorite>,
@@ -30,15 +30,6 @@ export class AccountService implements OnModuleInit {
     @InjectModel(ArtworkWearReset.name) private readonly artworkWearResets: Model<ArtworkWearReset>,
     @InjectModel(MusicFindingEntry.name) private readonly musicFindings: Model<MusicFindingEntry>,
   ) {}
-
-  async onModuleInit() {
-    // autoIndex is disabled globally; provision the account collections' unique
-    // keys before accepting concurrent favorites and listen writes.
-    await this.favoriteEntries.createCollection();
-    await this.favoriteEntries.createIndexes();
-    await this.listens.createCollection();
-    await this.listens.createIndexes();
-  }
 
   async preferences(userId: string) {
     const user = await this.users.findOne({ _id: userId, disabled: false }).select('preferredLocale').lean().exec();

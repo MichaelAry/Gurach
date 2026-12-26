@@ -19,6 +19,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseSafeInteger, validateHttpUrl, validateMongoUri, validateOriginList } from './env-validation.js';
 import { loadSecretRing, validateSharedSecretRing } from './secrets.js';
+import { createMongoClientOptions, parseWriteConcernMode } from './mongo-options.js';
 
 /**
  * Корень каталога `server` и в dev (`src/common/env.ts`), и в prod
@@ -162,6 +163,17 @@ if (IS_PRODUCTION && !fieldKeyringFile && !fieldKeyringBase64) {
   throw new Error('FIELD_ENCRYPTION_KEYRING_FILE (preferred) or FIELD_ENCRYPTION_KEYRING_BASE64 is required in production to encrypt personal fields at rest');
 }
 
+const mongoAppName = str('MONGODB_APP_NAME', 'gurach-api');
+if (!/^[A-Za-z0-9._-]{1,64}$/.test(mongoAppName)) throw new Error('MONGODB_APP_NAME must contain 1–64 URL-safe characters');
+const mongoMaxPoolSize = parseSafeInteger('MONGODB_MAX_POOL_SIZE', raw('MONGODB_MAX_POOL_SIZE'), 20, 1, 200);
+const mongoMinPoolSize = parseSafeInteger('MONGODB_MIN_POOL_SIZE', raw('MONGODB_MIN_POOL_SIZE'), 0, 0, 200);
+if (mongoMinPoolSize > mongoMaxPoolSize) throw new Error('MONGODB_MIN_POOL_SIZE cannot exceed MONGODB_MAX_POOL_SIZE');
+const mongoServerSelectionTimeoutMs = parseSafeInteger('MONGODB_SERVER_SELECTION_TIMEOUT_MS', raw('MONGODB_SERVER_SELECTION_TIMEOUT_MS'), 10_000, 250, 120_000);
+const mongoConnectTimeoutMs = parseSafeInteger('MONGODB_CONNECT_TIMEOUT_MS', raw('MONGODB_CONNECT_TIMEOUT_MS'), 10_000, 250, 120_000);
+const mongoSocketTimeoutMs = parseSafeInteger('MONGODB_SOCKET_TIMEOUT_MS', raw('MONGODB_SOCKET_TIMEOUT_MS'), 30_000, 1_000, 300_000);
+const mongoWTimeoutMs = parseSafeInteger('MONGODB_W_TIMEOUT_MS', raw('MONGODB_W_TIMEOUT_MS'), 10_000, 250, 120_000);
+const mongoWriteConcernMode = parseWriteConcernMode(raw('MONGODB_WRITE_CONCERN'), IS_PRODUCTION);
+
 const shutdownDrainMs = parseSafeInteger('SHUTDOWN_DRAIN_MS', raw('SHUTDOWN_DRAIN_MS'), 10_000, 0, 120_000);
 const shutdownDrainDelayMs = parseSafeInteger('SHUTDOWN_DRAIN_DELAY_MS', raw('SHUTDOWN_DRAIN_DELAY_MS'), 1_000, 0, 60_000);
 if (shutdownDrainDelayMs > shutdownDrainMs) {
@@ -198,6 +210,16 @@ export const env = {
   },
 
   mongodbUri: buildMongoUri(),
+  mongoClientOptions: createMongoClientOptions({
+    appName: mongoAppName,
+    minPoolSize: mongoMinPoolSize,
+    maxPoolSize: mongoMaxPoolSize,
+    serverSelectionTimeoutMS: mongoServerSelectionTimeoutMs,
+    connectTimeoutMS: mongoConnectTimeoutMs,
+    socketTimeoutMS: mongoSocketTimeoutMs,
+    wTimeoutMS: mongoWTimeoutMs,
+    writeConcernMode: mongoWriteConcernMode,
+  }),
 
   /** Абсолютный путь к каталогу статики; относительный считается от server/. */
   staticDir: path.resolve(SERVER_ROOT, str('STATIC_DIR', 'static')),

@@ -17,9 +17,7 @@ interface UploadSlotsDocument {
   expireAt: Date;
 }
 
-let indexAttemptedAt = 0;
-let indexReady = false;
-
+// TTL index upload_admission_expiry is installed by migration 013-service-indexes; runtime never issues DDL.
 function collection(connection: Connection) {
   const db = connection.db;
   if (!db) throw new Error('MongoDB connection is not ready for upload admission');
@@ -28,17 +26,6 @@ function collection(connection: Connection) {
 
 function isDuplicateKey(error: unknown): boolean {
   return Boolean(error && typeof error === 'object' && 'code' in error && (error as { code?: unknown }).code === 11000);
-}
-
-export async function ensureUploadAdmissionIndexes(connection: Connection): Promise<void> {
-  if (indexReady) return;
-  if (Date.now() - indexAttemptedAt < 60_000) return;
-  indexAttemptedAt = Date.now();
-  await collection(connection).createIndex(
-    { expireAt: 1 },
-    { name: 'upload_admission_expiry', expireAfterSeconds: 0 },
-  );
-  indexReady = true;
 }
 
 /**

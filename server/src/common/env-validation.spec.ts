@@ -39,7 +39,11 @@ describe('environment validators', () => {
   it('accepts MongoDB schemes and rejects other URI schemes', () => {
     expect(validateMongoUri('MONGODB_URI', 'mongodb://user:secret@localhost:27017/gurach')).toContain('mongodb://');
     expect(validateMongoUri('MONGODB_URI', 'mongodb+srv://cluster.example.test/gurach')).toContain('mongodb+srv://');
+    expect(validateMongoUri('MONGODB_URI', 'mongodb://app:pw@db1.example.test:27017,db2.example.test:27017/gurach?replicaSet=rs0&authSource=gurach')).toContain('db2.example.test');
     expect(() => validateMongoUri('MONGODB_URI', 'http://user:secret@localhost')).toThrow(/MongoDB URI/);
+    expect(() => validateMongoUri('MONGODB_URI', 'mongodb://user:secret@host1:99999/db')).toThrow(/MongoDB URI/);
+    expect(() => validateMongoUri('MONGODB_URI', 'mongodb+srv://host1:27017/db')).toThrow(/MongoDB URI/);
+    expect(() => validateMongoUri('MONGODB_URI', 'mongodb://host1, /db')).toThrow(/MongoDB URI/);
   });
 
   it('requires exact HTTP(S) CORS origins and rejects wildcards or paths', () => {

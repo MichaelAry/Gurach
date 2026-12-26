@@ -23,7 +23,7 @@ async function main(): Promise<void> {
   }
   const password = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks));
   try {
-    await mongoose.connect(env.mongodbUri, { dbName: database, autoIndex: false });
+    await mongoose.connect(env.mongodbUri, { ...env.mongoClientOptions, dbName: database, autoIndex: false, autoCreate: false });
     await provisionAccount(mongoose.connection, { username, displayName, role: role as 'user' | 'admin', password, update });
     process.stdout.write(update ? 'Account updated; existing sessions revoked\n' : 'Account provisioned\n');
   } finally { await mongoose.disconnect(); }

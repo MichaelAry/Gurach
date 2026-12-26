@@ -12,7 +12,6 @@ export async function provisionAccount(connection: Connection, input: {
   if (!displayName || displayName.length > 64 || !['user', 'admin'].includes(input.role)) throw new Error('Invalid account fields');
   const users = connection.models[User.name] ?? connection.model(User.name, UserSchema);
   const sessions = connection.models[Session.name] ?? connection.model(Session.name, SessionSchema);
-  await users.createIndexes();
   if (!input.update && await users.exists({ username })) throw new ConflictException('Account already exists');
   const passwordHash = await new PasswordService().hash(input.password);
   if (!input.update) {

@@ -1,6 +1,6 @@
 # Схема данных Gurach
 
-Срез на 26.12.2026. Описание сверено с Mongoose-схемами в `server/src/**/*.schema.ts`, кодом обслуживания и миграциями `server/src/scripts/migrations/001`–`012`. Приложение работает с MongoDB в режиме replica set: транзакции используются для сессий, прослушиваний, дружбы, комментариев, публикации треков и учёта квот.
+Срез на 26.12.2026. Описание сверено с Mongoose-схемами в `server/src/**/*.schema.ts`, кодом обслуживания и миграциями `server/src/scripts/migrations/001`–`013` (без 005). Приложение работает с MongoDB в режиме replica set: транзакции используются для сессий, прослушиваний, дружбы, комментариев, публикации треков и учёта квот.
 
 Первоначальная картинка [DBScheme.png](../DBScheme.png) относится к первой версии из трёх коллекций `album`, `track` и `coment` и оставлена только как архив. Актуальное устройство описано ниже.
 
@@ -71,8 +71,8 @@
 
 | Коллекция | Назначение | Основные поля и индексы |
 |---|---|---|
-| `_gurach_rate_limits` | Общие для реплик счётчики частоты запросов и попыток входа | `_id` — SHA-256 от имени throttler и ключа трекера (сырые IP/аккаунт не хранятся), `hits`, `windowEndsAt`, `blockedUntil`, `expireAt`, `isBlocked`, `timeToExpire`, `timeToBlockExpire`. Атомарное обновление pipeline по времени MongoDB; TTL-индекс `rate_limit_expiry` по `expireAt`. При недоступности коллекции действует локальный резерв процесса. |
-| `_gurach_upload_slots` | Общий предел 2 одновременных загрузок и аренда на время запроса | `_id: 'global'`, `leases[]` (`token`, `ownerId`, `expiresAt`), `expireAt`. Аренда 60 с, heartbeat 20 с; освобождение при завершении, просроченные аренды удаляются при следующем захвате и TTL-индексом `upload_admission_expiry`. |
+| `_gurach_rate_limits` | Общие для реплик счётчики частоты запросов и попыток входа | `_id` — SHA-256 от имени throttler и ключа трекера (сырые IP/аккаунт не хранятся), `hits`, `windowEndsAt`, `blockedUntil`, `expireAt`, `isBlocked`, `timeToExpire`, `timeToBlockExpire`. Атомарное обновление pipeline по времени MongoDB; TTL-индекс `rate_limit_expiry` по `expireAt` устанавливает миграция `013-service-indexes`, runtime DDL не выполняет. При недоступности коллекции действует локальный резерв процесса. |
+| `_gurach_upload_slots` | Общий предел 2 одновременных загрузок и аренда на время запроса | `_id: 'global'`, `leases[]` (`token`, `ownerId`, `expiresAt`), `expireAt`. Аренда 60 с, heartbeat 20 с; освобождение при завершении, просроченные аренды удаляются при следующем захвате и TTL-индексом `upload_admission_expiry` из миграции `013-service-indexes`. |
 
 ## Связи и правила целостности
 

@@ -15,7 +15,7 @@ const users = connection.model(User.name, UserSchema);
 const sessions = connection.model(Session.name, SessionSchema);
 const service = new SessionService(users, sessions, new PasswordService());
 const username = `reg_${randomBytes(8).toString('hex')}`;
-beforeAll(async () => { Object.assign(env, { publicRegistration: true }); await connection.asPromise(); await service.onModuleInit(); await sessions.createIndexes(); });
+beforeAll(async () => { Object.assign(env, { publicRegistration: true }); await connection.asPromise(); await users.createIndexes(); await sessions.createIndexes(); });
 afterAll(async () => { Object.assign(env, { publicRegistration: false });
   const user = await users.findOne({ username });
   if (user) { await sessions.deleteMany({ userId: user._id }); await users.deleteOne({ _id: user._id }); }
